@@ -21,18 +21,38 @@ static struct pp {
     const char *path; u32 size; const u8 *head; int count;
     const u32 *off, *len, *old, *nlen, *nhash, *raw, *run, *rlen; const u8 *runs;
     const u32 *rid; int nrid; const u32 *rix, *ohash;
+    const u32 *fnlen, *fnew, *frun, *frlen, *anlen, *anew, *araw; u32 erun;   /* font only, accent only */
     const u8 *map; u8 on;
 } pps[] = {
-    {PICDIR "image_cmn_43.uxc", PC_SIZE, pc_head, PC_COUNT, pc_off, pc_len, pc_old, pc_nlen, pc_new, pc_raw, pc_run, pc_rlen, pc_runs, pc_rid, PC_NRID, pc_rix, pc_ohash, 0, 0},
-    {PICDIR "image_EVF.uxc", PE_SIZE, pe_head, PE_COUNT, pe_off, pe_len, pe_old, pe_nlen, pe_new, pe_raw, pe_run, pe_rlen, pe_runs, pe_rid, PE_NRID, pe_rix, pe_ohash, 0, 0},
-    {PICDIR "image_DSLR_Only_43.uxc", PD_SIZE, pd_head, PD_COUNT, pd_off, pd_len, pd_old, pd_nlen, pd_new, pd_raw, pd_run, pd_rlen, pd_runs, pd_rid, PD_NRID, pd_rix, pd_ohash, 0, 0},
-    {PICDIR "image_DSC_Only_43.uxc", PS_SIZE, ps_head, PS_COUNT, ps_off, ps_len, ps_old, ps_nlen, ps_new, ps_raw, ps_run, ps_rlen, ps_runs, ps_rid, PS_NRID, ps_rix, ps_ohash, 0, 0},
+    {PICDIR "image_cmn_43.uxc", PC_SIZE, pc_head, PC_COUNT, pc_off, pc_len, pc_old, pc_nlen, pc_new, pc_raw, pc_run, pc_rlen, pc_runs, pc_rid, PC_NRID, pc_rix, pc_ohash,
+     pc_fnlen, pc_fnew, pc_frun, pc_frlen, pc_anlen, pc_anew, pc_araw, PC_ERUN, 0, 0},
+    {PICDIR "image_EVF.uxc", PE_SIZE, pe_head, PE_COUNT, pe_off, pe_len, pe_old, pe_nlen, pe_new, pe_raw, pe_run, pe_rlen, pe_runs, pe_rid, PE_NRID, pe_rix, pe_ohash,
+     pe_fnlen, pe_fnew, pe_frun, pe_frlen, pe_anlen, pe_anew, pe_araw, PE_ERUN, 0, 0},
+    {PICDIR "image_DSLR_Only_43.uxc", PD_SIZE, pd_head, PD_COUNT, pd_off, pd_len, pd_old, pd_nlen, pd_new, pd_raw, pd_run, pd_rlen, pd_runs, pd_rid, PD_NRID, pd_rix, pd_ohash,
+     pd_fnlen, pd_fnew, pd_frun, pd_frlen, pd_anlen, pd_anew, pd_araw, PD_ERUN, 0, 0},
+    {PICDIR "image_DSC_Only_43.uxc", PS_SIZE, ps_head, PS_COUNT, ps_off, ps_len, ps_old, ps_nlen, ps_new, ps_raw, ps_run, ps_rlen, ps_runs, ps_rid, PS_NRID, ps_rix, ps_ohash,
+     ps_fnlen, ps_fnew, ps_frun, ps_frlen, ps_anlen, ps_anew, ps_araw, PS_ERUN, 0, 0},
 };
 #define NPP ((int)(sizeof pps / sizeof pps[0]))
+/* Which way the pictures are done, from the font and accentcolor switches (A7HACKS.INI, see a7hacks.c "the
+ * switches"): 0 both (our lettering, the accent in green), 1 the font only (our lettering, Sony's colours), 2 the
+ * accent only (Sony's lettering, the accent in green), 3 none (both off: the files only held, see font()). Chosen
+ * when the font patcher starts. A picture already done
+ * another way (the switches changed, the camera not started again since) stays as it is: Sony's picture isn't
+ * here to go back to, so the other way only gets the ones still Sony's (status qN); a cold start does them all. */
+static int picvar;
+static u32 picother;                     /* pictures ours another way (picvar), left as they are (status qN) */
+static u32 picgone;                      /* of those, the ones this way leaves alone (picsgone, once) */
+static u32 pnlen(const struct pp *P, int i) { return picvar == 3 ? 0 : picvar == 1 ? P->fnlen[i] : picvar == 2 ? P->anlen[i] : P->nlen[i]; }
+static u32 pnhash(const struct pp *P, int i) { return picvar == 1 ? P->fnew[i] : picvar == 2 ? P->anew[i] : P->nhash[i]; }
+/* the size unpacked, with the colour flags of this way (font only: none) */
+static u32 praw(const struct pp *P, int i) { return picvar == 1 ? P->raw[i] & 0x1fffffffu : picvar == 2 ? P->araw[i] : P->raw[i]; }
+static u32 prun(const struct pp *P, int i) { return picvar == 1 ? P->frun[i] : picvar == 2 ? P->erun : P->run[i]; }
+static u32 prlen(const struct pp *P, int i) { return picvar == 1 ? P->frlen[i] : picvar == 2 ? 4u : P->rlen[i]; }
 static u8 pbad[NPP][PIC_MAXCOUNT];       /* pictures that didn't come out as expected: left alone */
 static u8 pok[NPP][PIC_MAXCOUNT];        /* pictures found ours (their pages are locked, so they stay): not hashed again
                                             while the rest are being done */
-static u8 pbuf[PIC_MAXRAW + 16], pout[PIC_MAXRAW + PIC_MAXRAW / 8 + 4096], prun[PIC_MAXRUNS + 16];
+static u8 pbuf[PIC_MAXRAW + 16], pout[PIC_MAXRAW + PIC_MAXRAW / 8 + 4096], prunb[PIC_MAXRUNS + 16];
 static int picflush;                     /* the label store also gives up its copies of the pictures we change */
 /* how a picture is packed, from its _nlen: top bit the cheapest way, the next one the medium way, else quick */
 #define PIC_HOW(nl) ((nl) >> 31 ? LZ_CHEAPEST : (nl) >> 30 & 1 ? LZ_MEDIUM : LZ_QUICK)
@@ -58,14 +78,22 @@ static int picmap(int k, int lock) {
     }
     return 0;
 }
-/* picture i of file k in RAM: 1 = ours, 0 = the original (by its hash), -1 = something else */
+/* is picture i of file k packed as nl (length and how), hash h in RAM (zeros after it)? */
+static int picis(const struct pp *P, int i, u32 nl, u32 h) {
+    const u8 *p = P->map + P->off[i];
+    u32 n = nl & 0x3fffffffu;
+    if (!nl || n > P->len[i]) return 0;
+    for (u32 j = n; j < P->len[i]; j++) if (p[j]) return 0;
+    return pfnv(p, n) == h;
+}
+/* picture i of file k in RAM: 1 = ours (this way: picvar), 0 = the original (by its hash), 2 = ours another way,
+ * -1 = something else */
 static int picstate(int k, int i) {
     const struct pp *P = &pps[k];
-    const u8 *p = P->map + P->off[i];
-    u32 n = P->nlen[i] & 0x3fffffffu, z = 1;
-    for (u32 j = n; j < P->len[i]; j++) if (p[j]) { z = 0; break; }
-    if (z && pfnv(p, n) == P->nhash[i]) return 1;
-    if (pfnv(p, P->len[i]) == P->old[i]) return 0;
+    if (picis(P, i, pnlen(P, i), pnhash(P, i))) return 1;
+    if (pfnv(P->map + P->off[i], P->len[i]) == P->old[i]) return 0;
+    if (picis(P, i, P->nlen[i], P->nhash[i]) || picis(P, i, P->fnlen[i], P->fnew[i]) || picis(P, i, P->anlen[i], P->anew[i]))
+        return 2;
     return -1;
 }
 /* the pixels of an unpacked picture (raw bytes, RGBA4444) the way we change them: fully transparent ones colour 0,
@@ -85,12 +113,12 @@ static void picprep(u8 *b, u32 raw, u32 R) {
 /* makes picture i of file k ours: 0 done, -1 it didn't come out as expected (nothing written), -2 write error */
 static int picset(int k, int i) {
     const struct pp *P = &pps[k];
-    u32 raw = P->raw[i] & 0x1fffffffu;
+    u32 R = praw(P, i), raw = R & 0x1fffffffu;
     if (raw > PIC_MAXRAW || lz_decode(P->map + P->off[i], (int)P->len[i], pbuf, (int)raw) != (int)raw) return -1;
-    picprep(pbuf, raw, P->raw[i]);             /* clear; Sony's orange in another hue (top bit of _raw) */
-    u32 rl = P->rlen[i];
-    if (rl > PIC_MAXRUNS || lz_decode(P->runs + P->run[i], 0x7fffffff, prun, (int)rl) != (int)rl) return -1;
-    const u8 *q = prun, *qe = prun + rl;
+    picprep(pbuf, raw, R);                     /* clear; Sony's orange in another hue (top bit of _raw) */
+    u32 rl = prlen(P, i);
+    if (rl > PIC_MAXRUNS || lz_decode(P->runs + prun(P, i), 0x7fffffff, prunb, (int)rl) != (int)rl) return -1;
+    const u8 *q = prunb, *qe = prunb + rl;
     u32 pos = 0;
     for (;;) {
         if (q + 4 > qe) return -1;
@@ -100,8 +128,9 @@ static int picset(int k, int i) {
         if ((pos + cnt) * 2 > raw || q + 2 * cnt > qe) return -1;
         for (u32 j = 0; j < cnt; j++, pos++, q += 2) { pbuf[2 * pos] = q[0]; pbuf[2 * pos + 1] = q[1]; }
     }
-    int n = lz_encode(pbuf, (int)raw, pout, PIC_HOW(P->nlen[i]));
-    if ((u32)n != (P->nlen[i] & 0x3fffffffu) || pfnv(pout, (u32)n) != P->nhash[i]) return -1;
+    u32 nl = pnlen(P, i);
+    int n = lz_encode(pbuf, (int)raw, pout, PIC_HOW(nl));
+    if ((u32)n != (nl & 0x3fffffffu) || pfnv(pout, (u32)n) != pnhash(P, i)) return -1;
     u32 va = (u32)(unsigned long)(P->map + P->off[i]);
     hold(1);                                   /* a stop waits until the picture is written whole */
     if (vrw(mypid, va, pout, n, 1) <= 0) { hold(0); return -2; }
@@ -114,17 +143,37 @@ static int picset(int k, int i) {
     return picstate(k, i) == 1 ? 0 : -2;
 }
 /* maps and locks the picture files that are exactly the ones we know: how many */
+/* which way each picture is in RAM, as picsopen found it: bit 0 both, 1 font only, 2 accent only (the same bytes
+ * can be more than one way: a picture with only lettering is the same both and font only), bit 3 Sony's */
+static u8 pway[NPP][PIC_MAXCOUNT];
+static u32 picheld;                      /* looks pictures in RAM have: 1 our lettering, 2 the accent (picsopen) */
 static int picsopen(void) {
-    int n = 0;
+    int n = 0; picheld = 0;
     for (int k = 0; k < NPP; k++) {
-        pps[k].on = 0;
-        for (int i = 0; i < pps[k].count; i++) pbad[k][i] = pok[k][i] = 0;
+        struct pp *P = &pps[k];
+        P->on = 0;
+        for (int i = 0; i < P->count; i++) pbad[k][i] = pok[k][i] = 0;
         if (picmap(k, 1) < 0) continue;
-        int ok = 1;
-        for (int i = 0; ok && i < pps[k].count; i++) if (picstate(k, i) < 0) ok = 0;
-        if (ok) { pps[k].on = 1; n++; } else picunmap(k);
+        int ok = 1; u32 held = 0;
+        for (int i = 0; ok && i < P->count; i++) {
+            int m0 = picis(P, i, P->nlen[i], P->nhash[i]);
+            int m1 = P->fnlen[i] == P->nlen[i] && P->fnew[i] == P->nhash[i] ? m0 : picis(P, i, P->fnlen[i], P->fnew[i]);
+            int m2 = P->anlen[i] == P->nlen[i] && P->anew[i] == P->nhash[i] ? m0 : picis(P, i, P->anlen[i], P->anew[i]);
+            int s = !m0 && !m1 && !m2 && pfnv(P->map + P->off[i], P->len[i]) == P->old[i];
+            if (!m0 && !m1 && !m2 && !s) ok = 0;
+            pway[k][i] = (u8)(m0 | m1 << 1 | m2 << 2 | s << 3);
+            if ((m0 && P->fnlen[i]) || m1) held |= 1;
+            if ((m0 && P->anlen[i]) || m2) held |= 2;
+        }
+        if (ok) { P->on = 1; n++; picheld |= held; } else picunmap(k);
     }
     return n;
+}
+/* once picvar is chosen: the pictures ours another way that this way leaves alone (status q) */
+static void picsgone(void) {
+    picgone = 0;
+    for (int k = 0; k < NPP; k++) if (pps[k].on)
+        for (int i = 0; i < pps[k].count; i++) if (!pnlen(&pps[k], i) && (pway[k][i] & 7)) picgone++;
 }
 /* puts our pictures in place where they aren't yet, at most budget of them this time: how many are ours;
  * *left: how many still to do. Hashing every picture each time cost more than the pictures themselves (15 MB,
@@ -136,19 +185,19 @@ static int picsopen(void) {
 static int picfirstin;                   /* the first PIC_NFIRST of pic_ord (the ones seen most) are all in */
 static int picslice;                     /* the slice the next budget-0 call looks at */
 static u32 picsdo(int budget, int *left) {
-    u32 done = 0; *left = 0; int check = budget == 0, firstleft = 0, slice = picslice;
+    u32 done = 0, other = 0; *left = 0; int check = budget == 0, firstleft = 0, slice = picslice;
     if (check) picslice = (picslice + 1) % PIC_SLICES;
     for (int t = 0; t < PIC_NORD; t++) {            /* in the order of order.txt: the ones seen most first */
         int k = (int)(pic_ord[t] >> 16), i = (int)(pic_ord[t] & 0xffff), l0 = *left;
-        if (!pps[k].on) continue;
+        if (!pps[k].on || !pnlen(&pps[k], i)) continue;   /* this way the picture stays Sony's */
         do {
-            if (pbad[k][i]) break;
+            if (pbad[k][i]) { if (pbad[k][i] == 2) other++; break; }
             if (pok[k][i] && (!check || t % PIC_SLICES != slice)) { done++; break; }
             if (!check && budget <= 0) { (*left)++; break; }
             int st = picstate(k, i);
             pok[k][i] = st == 1;
             if (st == 1) { done++; break; }
-            if (st < 0) { pbad[k][i] = 1; break; }
+            if (st < 0 || st == 2) { pbad[k][i] = st == 2 ? 2 : 1; if (st == 2) other++; break; }
             if (budget <= 0) { (*left)++; break; }
             budget--;
             int r = picset(k, i);
@@ -157,15 +206,19 @@ static u32 picsdo(int budget, int *left) {
         if (t < PIC_NFIRST && *left != l0) firstleft++;
     }
     picfirstin = !firstleft;
+    picother = other + picgone;
     return done;
 }
-/* --font-restore: how many of our pictures are still in place (they go at the next start of the camera) */
+/* --font-restore: how many of our pictures are still in place, any way (they go at the next start of the camera) */
 static int picsnew(void) {
     int n = 0;
     for (int k = 0; k < NPP; k++) {
-        if (picmap(k, 0) < 0) continue;
-        for (int i = 0; i < pps[k].count; i++) if (picstate(k, i) == 1) n++;
-        picunmap(k);
+        /* a file the font patcher holds (picsopen: mapped and locked) is looked at there: mapping it again here
+         * and unmapping that would leave pps[k].map 0, and the patcher without its pictures */
+        int held = pps[k].map != 0;
+        if (!held && picmap(k, 0) < 0) continue;
+        for (int i = 0; i < pps[k].count; i++) { int st = picstate(k, i); if (st == 1 || st == 2) n++; }
+        if (!held) picunmap(k);
     }
     return n;
 }
@@ -176,7 +229,7 @@ static int picfind(u32 id) {
         int lo = 0, hi = pps[k].nrid - 1;
         while (lo <= hi) {
             int m = (lo + hi) >> 1; u32 v = pps[k].rid[m];
-            if (v == id) return k << 16 | (int)pps[k].rix[m];
+            if (v == id) return pnlen(&pps[k], (int)pps[k].rix[m]) ? k << 16 | (int)pps[k].rix[m] : -1;
             if (v < id) lo = m + 1; else hi = m - 1;
         }
     }
@@ -199,7 +252,7 @@ static int texwrite(int ki, u32 pa, u32 tw, u32 th) {
     int k = ki >> 16, i = ki & 0xffff;
     const struct pp *P = &pps[k];
     if (pbad[k][i] || picstate(k, i) != 1) return 0;
-    u32 raw = P->raw[i] & 0x1fffffffu;
+    u32 raw = praw(P, i) & 0x1fffffffu;
     if (!tw || !th || (tw & 7) || (th & 7) || tw * th * 2 != raw || raw > PIC_MAXRAW || (pa & 3)) return 0;
     if (pa < RAM_LO || pa - RAM_LO > RAM_SIZE - raw) return 0;
     if (sfd == -2) sfd = sc(SYS_OPEN, (long)"/dev/stream", 2 | 0x101000 /* O_RDWR | O_SYNC */, 0, 0, 0);
@@ -452,6 +505,8 @@ static int h24ours(const struct h24p *P, const u8 *q) {
 static u32 irisfl, irisin;              /* irisin: the focal length the label has been given (status iN) */
 static u32 pkin;                        /* 0x1YYCBCR: the peaking colour that is in (status k), 0: Sony's */
 static int tzin, tzinon;                /* the offset the files get (status z), tzinon: ours is in */
+static u32 h24in, layin;                /* places of the 24 hour time, of the DISP layouts, ours (status h, d) */
+static u32 pkold;                       /* the peaking colour clock24 just took out (Sony's back), 0x1YYCBCR */
 static int clock24(int on) {
     static u8 b[4096];
     int ok[NH24F];
@@ -486,7 +541,7 @@ static int clock24(int on) {
         ok[f] = good && pfnv(b, 4096) == F->hash;
     }
     /* what each place should hold */
-    int n = 0, bad = 0;
+    int n = 0, bad = 0; u32 h24c = 0, layc = 0;
     /* Sony's back first, last place first (the template before its string); then ours, in order (the string
      * before the template), so a half done change is still a sensible text */
     for (int pass = 0; pass < 2; pass++)
@@ -495,9 +550,12 @@ static int clock24(int on) {
             const struct h24p *P = &h24ps[k];
             struct h24f *F = &h24fs[P->f];
             if (FSKIND(P->kind) != h24fsgrp) continue;    /* the other loop's */
-            int mine = (P->kind == H24 || P->kind == LAY) ? on : P->kind == IRIS_S ? 0
-                     : (P->kind == PKC || P->kind == PKL) ? (on && pkon)
-                     : (P->kind == TZC || P->kind == TZL) ? (on && tzon) : (on && irisfl > 0 && irisfl < 10000);
+            /* each by its switch (a7hacks.c, "the switches"): off, Sony's */
+            int mine = P->kind == H24 ? (on && (sw & SW_TIME24)) : P->kind == LAY ? (on && (sw & SW_DISP))
+                     : P->kind == IRIS_S ? 0
+                     : (P->kind == PKC || P->kind == PKL) ? (on && pkon && (sw & SW_PEAKING))
+                     : (P->kind == TZC || P->kind == TZL) ? (on && tzon && (sw & SW_FS))
+                     : (on && (sw & SW_LENS) && irisfl > 0 && irisfl < 10000);
             if (mine != pass) continue;
             if (!ok[P->f]) { bad = -2; continue; }        /* not the library we know: leave it */
             const u8 *want = !mine ? P->old : P->kind == PKL ? pkw : P->kind == TZL ? tzw : P->nw;
@@ -506,6 +564,8 @@ static int clock24(int on) {
             for (int j = 0; j < P->n; j++) if (q[j] != want[j]) same = 0;
             if (!same) {
                 int r = 1;
+                if (P->kind == PKL && !mine && h24ours(P, q))        /* our colour goes: which one it was */
+                    pkold = 0x1000000u | (u32)q[2] << 16 | (u32)q[1] << 8 | q[0];
                 hold(1);
                 if (P->kind == IRIS_W || P->kind == PKL || P->kind == TZC || P->kind == TZL)
                     r = vrw(mypid, (u32)(unsigned long)q, (u8 *)want, P->n, 1);   /* one aligned word */
@@ -519,8 +579,9 @@ static int clock24(int on) {
                 /* the call to our code is Sony's again: a moment before our code goes, should the UI be in it */
                 if (P->kind == IRIS_W && !mine) { long ts[2] = {0, 200000000}; sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0); }
             }
-            if (P->kind == H24 || P->kind == LAY) n += on;
+            if ((P->kind == H24 || P->kind == LAY) && mine) { n++; if (P->kind == H24) h24c++; else layc++; }
         }
+    if (!h24fsgrp) { h24in = h24c; layin = layc; }
     irisin = 0;                                  /* every iris place ours: the label says so */
     { int t = 0, all = 0; for (int k = 0; k < NH24P; k++) { const struct h24p *P = &h24ps[k];
           if (P->kind != IRIS_T && P->kind != IRIS_W) continue;

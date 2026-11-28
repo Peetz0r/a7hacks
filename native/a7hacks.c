@@ -52,11 +52,13 @@
  * after putting Univers back. The icon font /usr/share/app/Sony_DI_Icons.ttf gets the same treatment: the
  * lettering inside its icons (AWB, MF, ISO ...) is redrawn in Comic Relief Bold, each icon keeping its own bytes
  * (font/icons/); so do the camera's pictures (pics.c), and the orange accent colour turns green (pictures and
- * color_cmn.uxc, style_cmn.uxc). --text-only leaves the icons, pictures and colours alone, and so does the patcher for a file
- * that isn't exactly the one this was made for (status gets "noicons" / "nopics"). Status (on N [cM | nocache]
- * [tK | nolabels] [pP[/T] | nopics] [aA] [noicons] | partial N/M [pP/T] | off [pics] | badfile | error ...; M = cached
- * characters marked; P/T: pictures done of how many, while they are still being done; hH: the time in 24 hours
- * (pics.c, clock24) in H places; iI: live view shows the focal length I instead of F--; kYYCBCR: focus peaking's
+ * color_cmn.uxc, style_cmn.uxc). Each by its switch (font, accentcolor, ...: see "the switches" below); the patcher
+ * leaves a file alone that isn't exactly the one this was made for (status gets "noicons" / "nopics"). Status (on N
+ * [cM | nocache] [tK | nolabels] [pP[/T] | nopics] [qQ] [aA] [noicons] | partial N/M [pP/T] | off [pics] | badfile |
+ * error ...; M = cached characters marked; P/T: pictures done of how many, while they are still being done; Q:
+ * pictures left as another way did them (font or accentcolor switched since the camera started); hH: the time in 24
+ * hours (pics.c, clock24) in H places; dD: DISP Level with the histogram, D places; iI: live view shows the focal
+ * length I instead of F--; kYYCBCR: focus peaking's
  * "Custom" colour (Sony's Yellow) is ours, in Y, Cb, Cr (from /android/dev/a7hacks.pk); fF, sS: seconds from the
  * patcher's start until the font, and the pictures, were all in) goes to
  * /android/dev/a7hacks.ft. A stop (SIGTERM, the app's Restart) is held off while
@@ -106,6 +108,7 @@ static long sc6(long n, long a, long b, long c, long d, long e, long f) {
 #define SSFILE "/android/dev/a7hacks.ss"
 #define PKFILE "/android/dev/a7hacks.pk"
 #define CKSTATUS "/android/dev/a7hacks.ck"
+#define SWFILE "/android/dev/a7hacks.on"
 #define UDATE "/proc/udm/udate"
 #define ALARMDEV "/dev/alarm"
 #define RAM_LO 0x80000000u     /* physical RAM: 1 GB from 0x80000000 */
@@ -118,6 +121,7 @@ long sc6(long n, long a, long b, long c, long d, long e, long f);
 #define UISTATUS "a7hacks.ui"
 #define FTSTATUS "a7hacks.ft"
 #define FSSTATUS "a7hacks.fs"
+#define SWFILE "a7hacks.on"
 #ifndef FONTFILE
 #define FONTFILE "font.ltt"
 #endif
@@ -271,6 +275,52 @@ static void statusto(const char *path, const char *tmp, const char *s) {
 }
 static void exstatus(const char *s) { statusto(EXSTATUS, EXSTATUS ".t", s); }
 
+/* ---- the switches ----
+ * Which groups of changes are wanted: A7HACKS.INI's [config] (font, accentcolor, time24, manuallens, displevel, peaking,
+ * filesystem; the app reads it), as the names of the groups that are on in /android/dev/a7hacks.on (RAM), written
+ * by the app, e.g. "font accent time24 manuallens displevel peaking filesystem". No file: all on (so before the
+ * app has read A7HACKS.INI, and when a loop is started by hand). Each loop reads it when it starts and puts the
+ * camera's own back for a group that is off; the app starts a loop again when its switches change, or runs its
+ * restore when all of them are off. Only the pictures can't go back (see pics.c, picvar).
+ *   font        the UI font, the icons' lettering, the lettering in the pictures (and their warning signs)
+ *   accentcolor Sony's orange in green: the pictures (warnings red, the level blue) and the text colours
+ *   time24      the time in 24 hours with Y-M-D dates (pics.c clock24, H24)
+ *   manuallens  the focal length where live view says F-- (IRIS_*), ISO AUTO's focal length (--exposure-patcher),
+ *               the menu label "Manual Focal Length" (--label-patcher); the app: the lens info for the EXIF
+ *   displevel   DISP's Level with the histogram (LAY)
+ *   peaking     focus peaking's Custom colour (PKC, PKL, the label "Custom")
+ *   filesystem  SD card file names in any case, the files' offset from UTC (--fs-patcher) */
+#define SW_FONT 1u
+#define SW_ACCENT 2u
+#define SW_TIME24 4u
+#define SW_LENS 8u
+#define SW_DISP 16u
+#define SW_PEAKING 32u
+#define SW_FS 64u
+#define SW_ALL 127u
+static const char *const swnames[] = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem"};
+static u32 sw = SW_ALL;
+static u32 swkept;                        /* switched off, but kept on: see font() (status wf, wa) */
+static void swread(void) {
+    char t[160];
+    int f = sc(SYS_OPEN, (long)SWFILE, 0, 0, 0, 0);
+    if (f < 0) { sw = SW_ALL; return; }
+    int n = sc(SYS_READ, f, (long)t, sizeof t - 1, 0, 0);
+    sc(SYS_CLOSE, f, 0, 0, 0, 0);
+    if (n < 0) { sw = SW_ALL; return; }
+    u32 v = 0;
+    for (int i = 0; i < n; ) {
+        while (i < n && (t[i] == ' ' || t[i] == '\n' || t[i] == '\r' || t[i] == '\t')) i++;
+        int j = i; while (j < n && t[j] != ' ' && t[j] != '\n' && t[j] != '\r' && t[j] != '\t') j++;
+        for (unsigned g = 0; g < sizeof swnames / sizeof swnames[0]; g++) {
+            int k = 0; while (swnames[g][k] && i + k < j && t[i + k] == swnames[g][k]) k++;
+            if (!swnames[g][k] && i + k == j) v |= 1u << g;
+        }
+        i = j;
+    }
+    sw = v;
+}
+
 /* SteadyShot focal length from the sampler's bk.elf output ("... data:\n1C,00,"), 0 if unavailable */
 static u32 steadyshot(void) {
     char t[256];
@@ -290,7 +340,11 @@ static u32 steadyshot(void) {
     return v < 10000 ? v : 0;
 }
 
-static int exposure(void) {
+/* keep: run forever (--exposure-patcher); 0: put the camera's own back and end (--exposure-restore), as the
+ * patcher does with the manuallens switch off */
+static int exposure(int keep) {
+    swread();
+    int off = !keep || !(sw & SW_LENS);
     fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
     if (fd < 0) { exstatus("error open /dev/mem"); out("error open /dev/mem"); return 2; }
     int ok = checksigs();
@@ -312,7 +366,7 @@ static int exposure(void) {
         if (!patched && !same(site, site_orig, 4)) { exstatus("badsite"); out("badsite"); return 3; }
         u32 mm = steadyshot();
         int lens = rd32(mnt) != 0;
-        u32 want = (!lens && mm > 0) ? mm : 0;
+        u32 want = (!off && !lens && mm > 0) ? mm : 0;
         char st[24]; int k = 0;
         if (want) {
             u8 v[2] = {(u8)want, (u8)(want >> 8)};
@@ -331,6 +385,7 @@ static int exposure(void) {
         int changed = 0;
         for (int i = 0; ; i++) { if (st[i] != last[i]) { changed = 1; break; } if (!st[i]) break; }
         if (changed) { exstatus(st); for (int i = 0; i <= k; i++) last[i] = st[i]; }
+        if (off) { out(st); return 0; }
 #ifdef HOST
         return 0;      /* test build: one pass */
 #endif
@@ -604,13 +659,16 @@ static int labstate(int pid, u32 va, int l) {
     if (r <= 0) return r;
     return same(b, L->nw, L->n) ? 2 : same(b, L->old, L->n) ? 3 : 0;
 }
-/* like labstate, but writes the new text over the old: 1 = renamed just now */
+/* is label l wanted (its switch: manuallens for the focal length's, peaking for "Custom")? */
+static int labwant(int l) { return (sw & (l == 0 ? SW_LENS : SW_PEAKING)) != 0; }
+/* like labstate, but writes the text wanted (labwant: ours, else Sony's) over the other: 1 = changed just now */
 static int labfix(int pid, u32 va, int l) {
-    int r = labstate(pid, va, l);
-    if (r != 3) return r;
-    r = vrw(pid, va + 4, (u8 *)labs[l].nw + 4, labs[l].n - 4, 1);    /* the text only, the id stays */
+    int r = labstate(pid, va, l), w = labwant(l);
+    if (r != (w ? 3 : 2)) return r;
+    const u8 *t = w ? labs[l].nw : labs[l].old;
+    r = vrw(pid, va + 4, (u8 *)t + 4, labs[l].n - 4, 1);    /* the text only, the id stays */
     if (r <= 0) return r;
-    return labstate(pid, va, l) == 2 ? 1 : -2;
+    return labstate(pid, va, l) == (w ? 2 : 3) ? 1 : -2;
 }
 
 static void uistatus(const char *s) { statusto(UISTATUS, UISTATUS ".t", s); }
@@ -628,6 +686,7 @@ static int scatn(char *b, int k, u32 v) {
 static int hostticks;
 #endif
 static int label(void) {
+    swread();
     fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
     if (fd < 0) { uistatus("error open /dev/mem"); out("error open /dev/mem"); return 2; }
     char last[40]; last[0] = 0;
@@ -647,7 +706,7 @@ static int label(void) {
             scanpid(plist[0], 0);
             if (labsfound()) { next = t + 150; wait = 5; }
         }
-        int on = 0, err = 0;
+        int on = 0, err = 0;              /* on: the copies that read as their switch wants */
         for (int i = 0; i < nhits; ) {
             int r = labfix(hpid[i], hva[i], hlab[i]);
             if (r == -2) { err = 1; i++; continue; }
@@ -706,7 +765,7 @@ static struct pf {
     {ICONFILE, IP_SIZE, ip_head, IP_COUNT, ip_off, ip_len, ip_dlen, ip_oldhash, ip_new, ip_src, 0},
 };
 #define NPF ((int)(sizeof pfs / sizeof pfs[0]))
-static u8 act[NPF];               /* the files the font patcher looks after (--text-only: the UI font only) */
+static u8 act[NPF];               /* the files the font patcher looks after (font switched off: none of them) */
 static int mypid;
 
 static void ftstatus(const char *s) { statusto(FTSTATUS, FTSTATUS ".t", s); }
@@ -1561,8 +1620,10 @@ static int cacheshow(int mark) {
  * nobody has them locked); the UI's next reads then come from flash again. Returns how many ranges are still new. */
 static int picsleft;            /* --font-restore: pictures still new (the UI keeps the picture files mapped, so their pages
                                    only go at the next start) */
+static int fontwas;                     /* fontoff: font ranges that were ours when it began */
 static int fontoff(void) {
     int left = 0;
+    fontwas = -1;
     for (int tries = 0; tries < 10; tries++) {
         left = 0; picsleft = picsnew();
         for (int f = 0; f < NPF; f++) {
@@ -1574,6 +1635,7 @@ static int fontoff(void) {
             }
             fontunmap(f);
         }
+        if (fontwas < 0) fontwas = left > 0 ? left : 0;
         if (left <= 0) return left;
         int h = sc(SYS_OPEN, (long)DROPCACHES, 1, 0, 0, 0);
         if (h >= 0) { sc(SYS_WRITE, h, (long)"1\n", 2, 0, 0); sc(SYS_CLOSE, h, 0, 0, 0, 0); }
@@ -1598,7 +1660,7 @@ static u8 tpg[4096];
 static int texpaint(u32 res, u32 tpa, u32 dim) {
     int ki = picfind(0x1a000000u | (res & 0xffffff));
     if (ki < 0) return 0;
-    u32 raw = pps[ki >> 16].raw[ki & 0xffff] & 0x1fffffffu;
+    u32 raw = praw(&pps[ki >> 16], ki & 0xffff) & 0x1fffffffu;
     int in = 0;
     for (int s_ = 0; s_ < nst; s_++) if (tpa >= stpa[s_] && stlen[s_] >= raw && tpa - stpa[s_] <= stlen[s_] - raw) in = 1;
     if (!in) return 0;
@@ -1644,7 +1706,7 @@ static int census1(u32 res, u32 tpa, u32 dim) {
     int ki = picfind(0x1a000000u | (res & 0xffffff));
     if (ki < 0) return 0;
     int k = ki >> 16, i = ki & 0xffff;
-    u32 raw = pps[k].raw[i] & 0x1fffffffu, tw = dim & 0xffff, th = dim >> 16;
+    u32 raw = praw(&pps[k], i) & 0x1fffffffu, tw = dim & 0xffff, th = dim >> 16;
     if (!tw || !th || tw * th * 2 != raw || raw > PIC_MAXRAW || (tpa & 3)) return 0;
     if (tpa < RAM_LO || tpa - RAM_LO > RAM_SIZE - raw) return 0;
     for (int j = 0; j < ntx; j++) if (txpa[j] == tpa) return 0;
@@ -1708,15 +1770,16 @@ static int bench(void) {
         if (np <= sizeof vec && sc(SYS_MINCORE, (long)P->map, P->size, (long)vec, 0, 0) == 0)
             for (u32 j = 0; j < np; j++) { pages++; res += vec[j] & 1; }
         for (int i = 0; i < P->count; i++) {
-            u32 R = P->raw[i], raw = R & 0x1fffffffu;
+            if (!pnlen(P, i)) continue;
+            u32 R = praw(P, i), raw = R & 0x1fffffffu;
             u32 a = usnow();
             if (lz_decode(P->map + P->off[i], (int)P->len[i], pbuf, (int)raw) != (int)raw) continue;
             u32 b = usnow();
             picprep(pbuf, raw, R);
             u32 c = usnow();
-            u32 rl = P->rlen[i];
-            if (rl <= PIC_MAXRUNS && lz_decode(P->runs + P->run[i], 0x7fffffff, prun, (int)rl) == (int)rl) {
-                const u8 *q = prun, *qe = prun + rl; u32 pos = 0;
+            u32 rl = prlen(P, i);
+            if (rl <= PIC_MAXRUNS && lz_decode(P->runs + prun(P, i), 0x7fffffff, prunb, (int)rl) == (int)rl) {
+                const u8 *q = prunb, *qe = prunb + rl; u32 pos = 0;
                 while (q + 4 <= qe) {
                     u32 sk = q[0] | q[1] << 8, cn = q[2] | q[3] << 8; q += 4;
                     if (!sk && !cn) break;
@@ -1726,14 +1789,14 @@ static int bench(void) {
                 }
             }
             u32 d = usnow();
-            int m = lz_encode(pbuf, (int)raw, pout, PIC_HOW(P->nlen[i]));
+            int m = lz_encode(pbuf, (int)raw, pout, PIC_HOW(pnlen(P, i)));
             u32 e = usnow();
             volatile u32 h = pfnv(pout, (u32)m) ^ pfnv(P->map + P->off[i], P->len[i]); (void)h;
             u32 f = usnow();
             vrw(mypid, (u32)(unsigned long)benchw, pout, m, 1);
             u32 g = usnow();
             tt[0] += b - a; tt[1] += c - b; tt[2] += d - c; tt[3] += e - d; tt[4] += f - e; tt[5] += g - f;
-            if (P->nlen[i] >> 31) { slow += e - d; nslow++; }
+            if (pnlen(P, i) >> 31) { slow += e - d; nslow++; }
             n++; bytes += raw;
         }
         picunmap(k);
@@ -1876,14 +1939,13 @@ static void pkshow(u32 was, u32 now, int full) {
     sc(SYS_MUNMAP, m, 0x1000, 0, 0, 0);
 }
 /* a new colour from the app: into the lookup (clock24), and onto the screen if it shows the one before */
-static int h24n;
 #define PKSONY 0x1d21092u                /* Sony's Yellow: Y 0xd2, Cb 0x10, Cr 0x92 */
 static u32 pkfirst, pkchg;              /* the colour before a run of changes (for the full pass), when it last changed */
 static u32 pkin_t;                      /* when ours came in (0: it isn't) */
 static void pkupdate(void) {
     u32 was = pkin, now = secs();
     if (pkread()) {
-        h24n = clock24(1);
+        clock24(1);
         /* Sony's Yellow (only that menu colour gives it) stands for ours when ours comes in or goes */
         u32 from = was ? was : PKSONY, to = pkin ? pkin : PKSONY;
         if (from != to && (was || pkin)) {
@@ -1913,7 +1975,7 @@ static void pkupdate(void) {
     }
 }
 static void ftreport(char *st, char *last, int left, int done, int total, int cache, int labels, int pics,
-                     u32 pdone, int pleft, int acc, int icons, int noicons) {
+                     u32 pdone, int pleft, int acc, int noicons) {
     int k = 0;
     if (!left) {
         k = scat(st, k, "on "); k = scatn(st, k, (u32)done);
@@ -1927,13 +1989,17 @@ static void ftreport(char *st, char *last, int left, int done, int total, int ca
         if (pleft) { k = scat(st, k, "/"); k = scatn(st, k, pdone + (u32)pleft); }
     }
     if (!left) {
-        if (pics && acc > 0) { k = scat(st, k, " a"); k = scatn(st, k, (u32)acc); }
-        if (pics && h24n > 0) { k = scat(st, k, " h"); k = scatn(st, k, (u32)h24n); }
-        if (pics && irisin > 0) { k = scat(st, k, " i"); k = scatn(st, k, irisin); }
-        if (!pics && icons) k = scat(st, k, " nopics");
-        if (pics && pkin) { k = scat(st, k, " k"); char x[7]; for (int i = 0; i < 6; i++) x[i] = "0123456789abcdef"[(pkin >> (20 - 4 * i)) & 15]; x[6] = 0; k = scat(st, k, x); }
+        if (acc > 0) { k = scat(st, k, " a"); k = scatn(st, k, (u32)acc); }
+        if (h24in > 0) { k = scat(st, k, " h"); k = scatn(st, k, h24in); }
+        if (layin > 0) { k = scat(st, k, " d"); k = scatn(st, k, layin); }
+        if (irisin > 0) { k = scat(st, k, " i"); k = scatn(st, k, irisin); }
+        if (!pics && (sw & (SW_FONT | SW_ACCENT))) k = scat(st, k, " nopics");
+        if (pics && picother) { k = scat(st, k, " q"); k = scatn(st, k, picother); }
+        if (swkept & SW_FONT) k = scat(st, k, " wf");
+        if (swkept & SW_ACCENT) k = scat(st, k, " wa");
+        if (pkin) { k = scat(st, k, " k"); char x[7]; for (int i = 0; i < 6; i++) x[i] = "0123456789abcdef"[(pkin >> (20 - 4 * i)) & 15]; x[6] = 0; k = scat(st, k, x); }
         if (pics && texd >= 0) { k = scat(st, k, " g"); k = scatn(st, k, (u32)(texd + (texe > 0 ? texe : 0))); }
-        if (noicons && icons) k = scat(st, k, " noicons");
+        if (noicons) k = scat(st, k, " noicons");
         if (tookf) { k = scat(st, k, " f"); k = scatn(st, k, tookf); }
         if (tookp) { k = scat(st, k, " s"); k = scatn(st, k, tookp); }
     }
@@ -2001,12 +2067,28 @@ static int fucase(int on) {
     fuin = on;
     return on;
 }
-static int font(int on, int icons) {
+/* focus peaking's colour, Sony's again (clock24 put Sony's lookup back over ours, pkold): Sony's Yellow on the
+ * screen too, where ours was */
+static void pkgone(void) {
+    if (!pkold) return;
+    u32 w = pkold; pkold = 0;
+    if (pkav < 0) pkav = checksigs() > 0;
+    pkshow(w, PKSONY, 1);
+}
+static int font(int on) {
     if (!on) {
         ftstatus("restoring");
         mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
         fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
-        if (fd >= 0) { colours(0); clock24(0); }   /* the text accent colour and the 12 hour time back to Sony's */
+        pkav = -1;
+        /* the text accent colour, the 12 hour time, ... back to Sony's (the peaking colour on screen too) */
+        if (fd >= 0) { colours(0); clock24(0); pkgone(); }
+        /* The font goes back by dropping the file cache (read again from flash). Not while pictures of ours are in
+         * RAM: nothing would hold their pages any more, and one read again from flash next to one still ours makes
+         * a picture half Sony's, half ours, which the camera can't unpack (it restarted, scrolling a list of such
+         * pictures). They go at the next start of the camera, and the font with them; the font patcher, with the
+         * font switched off, puts the font back while it holds the pictures. */
+        if ((picsleft = picsnew()) > 0) { ftstatus("off pics font"); out("off pics font"); return 0; }
         int left = fontoff();
         if (left == 0) {                 /* and the UI's cached Comic glyphs go stale */
             fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
@@ -2015,25 +2097,38 @@ static int font(int on, int icons) {
         const char *e = left == 0 ? (picsleft ? "off pics" : "off") : left == -2 ? "badfile" : left < 0 ? "error open font" : "error still in RAM";
         ftstatus(e); out(e); return left == 0 ? 0 : 2;
     }
+    swread();
     fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
     if (fd < 0) { ftstatus("error open /dev/mem"); out("error open /dev/mem"); return 2; }
-    int r = fontmap(0, 1);
-    if (r < 0) {
-        const char *e = r == -1 ? "error open font" : r == -2 ? "badfile" : r == -3 ? "error map" : "error lock";
-        ftstatus(e); out(e); return r == -2 ? 3 : 2;
-    }
     mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
-    for (int i = 0; i < pfs[0].count; i++)
-        if (frange(0, i) < 0) { ftstatus("badfile"); out("badfile"); return 3; }   /* not the file we know: touch nothing */
-    /* the icons and the pictures: each file only if it is exactly the one we know too */
-    int noicons = !icons, pics = 0;
-    act[0] = 1; act[1] = 0;
-    if (icons) {
+    act[0] = act[1] = 0;
+    int noicons = 0, pics = 0;
+    /* the pictures first, each file only if it is exactly the one we know: their pages stay locked for as long as
+     * this runs, whatever the switches, since ours can't go back (a page read again from flash next to one of
+     * ours: a broken picture). What they show in RAM now stays: a font or accentcolor switched off while our pictures
+     * with it are in RAM stays on (the font, the text colours too, so they all match) until the camera starts
+     * afresh (status wf, wa); then the pictures our lettering, the accent, both, or (both off) none */
+    pics = picsopen();
+    if ((picheld & 1) && !(sw & SW_FONT)) { sw |= SW_FONT; swkept |= SW_FONT; }
+    if ((picheld & 2) && !(sw & SW_ACCENT)) { sw |= SW_ACCENT; swkept |= SW_ACCENT; }
+    picvar = (sw & SW_FONT) && (sw & SW_ACCENT) ? 0 : (sw & SW_FONT) ? 1 : (sw & SW_ACCENT) ? 2 : 3;
+    picsgone();
+    if (sw & SW_FONT) {
+        int r = fontmap(0, 1);
+        if (r < 0) {
+            const char *e = r == -1 ? "error open font" : r == -2 ? "badfile" : r == -3 ? "error map" : "error lock";
+            ftstatus(e); out(e); return r == -2 ? 3 : 2;
+        }
+        for (int i = 0; i < pfs[0].count; i++)
+            if (frange(0, i) < 0) { ftstatus("badfile"); out("badfile"); return 3; }   /* not the file we know: touch nothing */
+        act[0] = 1;
+        /* the icons: only if it is exactly the file we know too */
         int ok = fontmap(1, 1) == 0;
         for (int i = 0; ok && i < pfs[1].count; i++) if (frange(1, i) < 0) ok = 0;
         if (ok) act[1] = 1; else { noicons = 1; fontunmap(1); }
-        pics = picsopen();
-    }
+    } else if (fontoff() == 0 && fontwas > 0) { flushcache(); labelflush(1); }   /* the font switched off: the
+                                       camera's own (and what the UI drew in Comic, drawn again; the pictures held) */
+    if (!(sw & SW_ACCENT)) colours(0);                          /* the text colours: Sony's */
     int total = 0;
     for (int f = 0; f < NPF; f++) if (act[f]) total += pfs[f].count;
     picflush = 0;                     /* the label store gives up its copies of our pictures once all are in */
@@ -2041,6 +2136,7 @@ static int font(int on, int icons) {
     texd = -2; u32 texd2 = 0;         /* textures brought up to date (-2: not looked yet, -1: can't), next look */
     texe = -1;                        /* -1: the first pictures aren't all in yet */
     int mountok = checksigs() > 0;    /* the camera's code is the one we know: MOUNT (the lens mount) can be read */
+    int lens = (sw & SW_LENS) != 0, peak = (sw & SW_PEAKING) != 0;
     pkav = mountok;                   /* and the peaking colour copies in av-cam */
     u32 t0 = secs(); tookf = tookp = 0;   /* for the time it takes (fF, sS in the status) */
     sc(SYS_NICE, 19, 0, 0, 0, 0);     /* the camera comes first: unpacking and packing pictures takes a while */
@@ -2063,10 +2159,11 @@ static int font(int on, int icons) {
                 done++; left--; wrote = 1;
             }
         }
-        int acc = pics ? colours(1) : 0;      /* the text accent colour too */
-        irisfl = pics && mountok ? manualfl() : 0;   /* a lens that tells no aperture: its focal length for F-- */
-        if (pics) pkupdate();                 /* the peaking colour for Custom (and Sony's copies of it) */
-        h24n = pics ? clock24(1) : 0;         /* and the time in 24 hours */
+        int acc = (sw & SW_ACCENT) ? colours(1) : 0;   /* the text accent colour too */
+        irisfl = lens && mountok ? manualfl() : 0;    /* a lens that tells no aperture: its focal length for F-- */
+        if (peak) pkupdate();                 /* the peaking colour for Custom (and Sony's copies of it) */
+        clock24(1);                           /* and the time in 24 hours, the DISP layouts, ... (each its switch) */
+        if (!peak) pkgone();                  /* peaking switched off: Sony's Yellow on screen too */
         int pleft = 0;
         if (pics && pics_state != 2) {         /* a batch at a time; once all are in, the label store's copies go */
             pdone = picsdo(PIC_BATCH, &pleft);
@@ -2097,7 +2194,7 @@ static int font(int on, int icons) {
         if (!tookf && !left) { tookf = secs() - t0; if (!tookf) tookf = 1; }
         if (!tookp && pics && pics_state == 2) { tookp = secs() - t0; if (!tookp) tookp = 1; }
         char st[80];
-        ftreport(st, last, left, done, total, cache, labels, pics, pdone, pleft, acc, icons, noicons);
+        ftreport(st, last, left, done, total, cache, labels, pics, pdone, pleft, acc, noicons);
 #ifdef HOST
         out(st); out(" | ");
         if (++hostticks >= HOST_TICKS) return 0;
@@ -2110,20 +2207,20 @@ static int font(int on, int icons) {
         /* while pictures are left only a moment (nice 19 already lets the camera go first): a quarter second
          * after every batch was about 50 s of the patcher's time */
         long ts[2] = {pleft ? 0 : left ? 1 : 10, pleft ? 10000000 : 0};
-        if (ts[0] == 10 && pics) {
+        if (ts[0] == 10 && (lens || peak)) {
             /* the 10 s between passes a second at a time (a quarter: the colour, while the app's picker moves): a
              * new focal length (the SteadyShot setting, read every second) gets to the label at once, so it's there
              * when the camera next draws it, and a new peaking colour to the camera */
             for (int w = 0; w < 40; w++) {
                 long q[2] = {0, 250000000};
                 sc(SYS_NANOSLEEP, (long)q, 0, 0, 0, 0);
-                u32 nf = mountok && (w & 3) == 3 ? manualfl() : irisfl, pk = pkin;
+                u32 nf = lens && mountok && (w & 3) == 3 ? manualfl() : irisfl, pk = pkin;
                 int ch = nf != irisfl;
-                if (ch) { irisfl = nf; h24n = clock24(1); }
-                pkupdate();
+                if (ch) { irisfl = nf; clock24(1); }
+                if (peak) pkupdate();
                 if (ch || pk != pkin) {
                     char st2[80];
-                    ftreport(st2, last, left, done, total, cache, labels, pics, pdone, pleft, acc, icons, noicons);
+                    ftreport(st2, last, left, done, total, cache, labels, pics, pdone, pleft, acc, noicons);
                 }
             }
         } else sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0);
@@ -2153,6 +2250,8 @@ static int fsreport(char *st, int t, int c) {
     return fuin && (tzinon || !tzon);
 }
 static int fspatch(int on) {
+    swread();
+    if (!(sw & SW_FS)) on = 0;                     /* switched off: the camera's own back, and done */
     mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
     fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
     if (fd < 0) { fsstatus("error open /dev/mem"); out("error open /dev/mem"); return 2; }
@@ -2791,11 +2890,13 @@ static const char usage[] =
     "      lens name as hex bytes (at most 64). Numbers are decimal.\n"
     "  liba7hacks.so --lens-read id                  show the block\n"
     "  liba7hacks.so --exposure-patcher              run forever: exposure focal length (see the source)\n"
+    "  liba7hacks.so --exposure-restore              exposure focal length: put the camera's own back\n"
     "  liba7hacks.so --label-patcher                 run forever: menu label (see the source)\n"
     "  liba7hacks.so --label-find [--all]            menu label, read only: show where the label is\n"
-    "  liba7hacks.so --font-patcher [--text-only]    run forever: UI font, icon and picture lettering, accent colour\n"
-    "                                                (--text-only: the UI font only)\n"
-    "  liba7hacks.so --font-restore                  UI font: put the camera's own back\n"
+    "  liba7hacks.so --font-patcher                  run forever: UI font, icon and picture lettering, accent colour,\n"
+    "                                                24 hour time, F--, DISP Level, peaking colour (each as switched)\n"
+    "  liba7hacks.so --font-restore                  all of those: put the camera's own back (the pictures: at the\n"
+    "                                                next start of the camera)\n"
     "  liba7hacks.so --fs-patcher                    run forever: SD card file names in any case, files' UTC offset\n"
     "  liba7hacks.so --fs-restore                    those two: put the camera's own back\n"
     "  liba7hacks.so --set-clock                     Linux's clock: set it from the camera's own (see the source)\n"
@@ -2823,6 +2924,9 @@ static const char usage[] =
     "                                                stale; --list: and list, with pictures, the glyphs drawn since;\n"
     "                                                --all: look in every process, not just the UI)\n"
     "\n"
+    "The patchers do what /android/dev/a7hacks.on switches on (the app writes it from A7HACKS.INI; no file: all;\n"
+    "see \"the switches\" in native/a7hacks.c).\n"
+    "\n"
     "Each mode is described in native/a7hacks.c: the comment at the top, and the one above its code. The answer\n"
     "is one line on stdout (the lens modes also write it to /android/dev/a7hacks.st); the patchers report to\n"
     "/android/dev/a7hacks.*.\n"
@@ -2835,10 +2939,11 @@ static int run(int argc, char **argv) {
     const char *o2 = argc >= 3 ? argv[2] : "";
     if (argc == 2 && (eq(o, "--help") || eq(o, "-h"))) { say(usage); return 0; }
     if (argc == 2 && eq(o, "--version")) { out(built); out(" UTC"); return 0; }
-    if (argc == 2 && eq(o, "--exposure-patcher")) return exposure();
+    if (argc == 2 && eq(o, "--exposure-patcher")) return exposure(1);
+    if (argc == 2 && eq(o, "--exposure-restore")) return exposure(0);
     if (argc == 2 && eq(o, "--label-patcher")) return label();
-    if (eq(o, "--font-patcher") && (argc == 2 || (argc == 3 && eq(o2, "--text-only")))) return font(1, argc == 2);
-    if (argc == 2 && eq(o, "--font-restore")) return font(0, 1);
+    if (argc == 2 && eq(o, "--font-patcher")) return font(1);
+    if (argc == 2 && eq(o, "--font-restore")) return font(0);
     if (argc == 2 && eq(o, "--fs-patcher")) return fspatch(1);
     if (argc == 2 && eq(o, "--fs-restore")) return fspatch(0);
     if (argc == 2 && eq(o, "--set-clock")) return setclock();

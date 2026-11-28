@@ -58,7 +58,7 @@ final class SummerTime {
         staleOffset = null;
         mismatches = 0;
         inUse = zone == null ? "not used" : null;
-        if (zone == null) AppLog.add("summer time: left alone (no timezone in A7HACKS.INI)");
+        if (zone == null) AppLog.add("summer time: left alone (summertime off, or no timezone in A7HACKS.INI)");
     }
 
     /**

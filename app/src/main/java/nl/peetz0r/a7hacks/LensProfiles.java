@@ -20,13 +20,21 @@ import java.util.TreeMap;
  * model -> EXIF LensModel (at most 64 bytes), aperture -> MaxApertureValue. Both are optional; the focal length
  * itself always comes from the section name. Other keys are ignored.
  *
- * Options go in a [config] section, each on (the default) or off:
+ * Options go in a [config] section: the switches, each on (the default) or off (Switches.java says what each
+ * one does):
  *
  *   [config]
- *   font = on           # the menu font: Comic Relief (off: the camera's own)
- *   icons = on          # lettering inside the icons and the camera's pictures (AWB, MF, ISO, focal lengths,
- *                       # page numbers, ...) in Comic Relief, with font = on; changing either takes effect at
- *                       # the next start of the camera
+ *   font = on           # Comic Relief: the menu font, the icons' and the pictures' lettering
+ *   accentcolor = on    # Sony's orange accent in green (pictures and text)
+ *   time24 = on         # the time in 24 hours
+ *   manuallens = on     # manual lens: EXIF lens info, ISO AUTO, the focal length for F--, "Manual Focal Length"
+ *   displevel = on      # DISP's Level with the histogram
+ *   peaking = on        # focus peaking's "Custom" colour instead of Yellow
+ *   filesystem = on     # SD card: file names in any case, files' offset from UTC
+ *   summertime = on     # the summer time switch (with a timezone, below)
+ *
+ * A change takes effect when the card goes back in (or at Restart); the pictures (font, accentcolor) only fully once the
+ * camera starts afresh (battery and USB out).
  *
  * and one that isn't on or off:
  *

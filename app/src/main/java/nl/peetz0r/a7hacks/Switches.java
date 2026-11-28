@@ -1,0 +1,82 @@
+package nl.peetz0r.a7hacks;
+
+import java.util.Map;
+
+/**
+ * The switches in A7HACKS.INI's [config]: which groups of changes are wanted, each on (the default) or off:
+ *
+ *   font        the UI font, the icons' lettering, the lettering in the pictures: Comic Relief
+ *   accentcolor Sony's orange accent in green (warnings red, the level blue): pictures and text colours
+ *   time24      the time in 24 hours, with the date as set
+ *   manuallens  manual lens: the lens info in the EXIF, ISO AUTO's focal length, the focal length where live
+ *               view says F--, the menu label "Manual Focal Length"
+ *   displevel   DISP's Level shows the histogram too
+ *   peaking     focus peaking: the colour "Custom" instead of Yellow
+ *   filesystem  SD card: file names in any case, the files' offset from UTC
+ *   summertime  the summer time switch, kept as the timezone's rules say (only with a timezone)
+ *
+ * The helper gets all but summertime (the app's own) as the names of the ones on, in /android/dev/a7hacks.on
+ * (see "the switches" in native/a7hacks.c). Pure Java, so it can be tested on a PC.
+ */
+final class Switches {
+    static final String[] NAMES = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem", "summertime"};
+    static final int FONT = 0, ACCENT = 1, TIME24 = 2, LENS = 3, DISP = 4, PEAKING = 5, FS = 6, SUMMER = 7;
+    /** what the font loop looks after */
+    static final int[] FONT_LOOP = {FONT, ACCENT, TIME24, LENS, DISP, PEAKING};
+    /** what the label loop looks after */
+    static final int[] LABEL_LOOP = {LENS, PEAKING};
+
+    private final boolean[] on = new boolean[NAMES.length];
+
+    /** Every switch on (no A7HACKS.INI, or none of them in it). */
+    static Switches all() {
+        Switches s = new Switches();
+        for (int g = 0; g < s.on.length; g++) s.on[g] = true;
+        return s;
+    }
+
+    /** From the [config] options: each on, off or missing (on); anything else is logged and counts as on. */
+    static Switches from(Map<String, String> options, Log log) {
+        Switches s = all();
+        for (int g = 0; g < NAMES.length; g++) {
+            String v = options.get(NAMES[g]);
+            if (v == null || v.equals("on")) continue;
+            if (v.equals("off")) s.on[g] = false;
+            else log.log("A7HACKS.INI: " + NAMES[g] + " = " + v + "? (on or off), using on");
+        }
+        return s;
+    }
+
+    interface Log { void log(String line); }
+
+    boolean get(int g) { return on[g]; }
+
+    /** any of these on? */
+    boolean any(int[] gs) {
+        for (int g : gs) if (on[g]) return true;
+        return false;
+    }
+
+    /** these the same in o (null: not the same)? */
+    boolean same(Switches o, int[] gs) {
+        if (o == null) return false;
+        for (int g : gs) if (on[g] != o.on[g]) return false;
+        return true;
+    }
+
+    /** the helper's file: the names of the ones on, but summertime */
+    String words() {
+        StringBuilder b = new StringBuilder();
+        for (int g = 0; g < NAMES.length; g++)
+            if (on[g] && g != SUMMER) b.append(b.length() > 0 ? " " : "").append(NAMES[g]);
+        return b.toString();
+    }
+
+    /** "accent, time24" (the ones off), or "" */
+    String offList() {
+        StringBuilder b = new StringBuilder();
+        for (int g = 0; g < NAMES.length; g++)
+            if (!on[g]) b.append(b.length() > 0 ? ", " : "").append(NAMES[g]);
+        return b.toString();
+    }
+}

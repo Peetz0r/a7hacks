@@ -50,9 +50,33 @@ public class Starter {
         Shell.exec(cmd);
     }
 
-    /** Stops the root loop in the pid file /android/dev/a7hacks.KIND.p (its changes stay in place). */
+    /** Stops the root loop in the pid file /android/dev/a7hacks.KIND.p (its changes stay in place), and takes its
+     *  status away: the next one's comes from the loop started next, not the one stopped. */
     private static void stopLoop(String kind) throws NativeException {
-        Shell.exec("cd /android/dev;read p<a7hacks." + kind + ".p;[ -n \"$p\" ]&&kill $p;rm -f a7hacks." + kind + ".p");
+        Shell.exec("cd /android/dev;read p<a7hacks." + kind + ".p;[ -n \"$p\" ]&&kill $p;rm -f a7hacks." + kind + ".p a7hacks." + kind);
+    }
+
+    /** Stops the root loop KIND and runs "tool option" once, which puts the camera's own back (and waits for it). */
+    private static void restoreLoop(String tool, String option, String kind) throws NativeException {
+        String cmd = "cd /android/dev;read p<a7hacks." + kind + ".p;[ -n \"$p\" ]&&kill $p;rm -f a7hacks." + kind + ".p a7hacks." + kind + ";"
+            + tool + " " + option + " >/dev/null 2>&1";
+        if (cmd.length() > MAX_COMMAND) throw new NativeException("command too long");
+        Shell.exec(cmd);
+    }
+
+    /**
+     * The switches (A7HACKS.INI [config], see Switches): the names of the ones on, for the helper's loops, in
+     * /dev/a7hacks.on (RAM). Each loop reads it when it starts; no file: everything on.
+     */
+    static void writeSwitches(String words) throws NativeException {
+        String cmd = "cd /android/dev;echo " + words + ">a7hacks.on.t;mv a7hacks.on.t a7hacks.on";
+        if (cmd.length() > MAX_COMMAND) throw new NativeException("command too long");
+        Shell.exec(cmd);
+    }
+
+    /** No switches file: a loop started now does everything (until A7HACKS.INI is read and says otherwise). */
+    static void clearSwitches() throws NativeException {
+        Shell.exec("rm -f /android/dev/a7hacks.on");
     }
 
     /**
@@ -70,6 +94,11 @@ public class Starter {
     /** Stops the exposure loop (its change stays in place until a new loop or a reboot takes over). */
     static void stopExposure() throws NativeException {
         stopLoop("ex");
+    }
+
+    /** Stops the exposure loop and puts the camera's own call back (manuallens off). */
+    static void exposureOff(String tool) throws NativeException {
+        restoreLoop(tool, "--exposure-restore", "ex");
     }
 
     /** The exposure loop's last status line, or null. */
@@ -104,8 +133,8 @@ public class Starter {
      * and keeps them there, and marks the characters the UI had already drawn (and kept) as stale, so they get
      * drawn again. It does the same for the lettering inside the icons (Sony_DI_Icons.ttf) and in the camera's
      * pictures (the image_*.uxc files: focal lengths, page numbers, AWB, ISO, ...), and turns the orange accent
-     * colour green (the pictures and color_cmn.uxc), unless icons is false ("--font-patcher --text-only"). The
-     * labels the camera had already drawn and kept as pictures (menu items, page numbers, icons) are taken out
+     * colour green (the pictures and color_cmn.uxc), and the smaller patches (24 hour time, F--, DISP Level, the
+     * peaking colour): each as the switches say (writeSwitches). The labels the camera had already drawn and kept as pictures (menu items, page numbers, icons) are taken out
      * of its store, so they get drawn again in the new font when next shown. "--font-restore" puts the camera's
      * own back. Status in /dev/a7hacks.ft:
      * "on N [cM | nocache] [tK | nolabels] [pP | nopics] [aA] [noicons]" | "off [pics]" |
@@ -113,8 +142,8 @@ public class Starter {
      */
     static final File FONT_STATUS = new File("/dev/a7hacks.ft");
 
-    static void startFont(String tool, boolean icons) throws NativeException {
-        startLoop(tool, icons ? "--font-patcher" : "--font-patcher --text-only", "ft");
+    static void startFont(String tool) throws NativeException {
+        startLoop(tool, "--font-patcher", "ft");
     }
 
     /** Stops the font loop, leaving its changes in place (the supervisor starts a new loop, which finds them done
@@ -123,13 +152,6 @@ public class Starter {
         stopLoop("ft");
     }
 
-    /** Stops the font loop and puts the camera's own font back. */
-    static void fontOff(String tool) throws NativeException {
-        String cmd = "cd /android/dev;read p<a7hacks.ft.p;[ -n \"$p\" ]&&kill $p;rm -f a7hacks.ft.p;"
-            + tool + " --font-restore >/dev/null 2>&1";
-        if (cmd.length() > MAX_COMMAND) throw new NativeException("command too long");
-        Shell.exec(cmd);
-    }
 
     /** The font loop's last status line, or null. */
     static String fontStatus() {
@@ -151,6 +173,11 @@ public class Starter {
     /** Stops the file system loop, leaving its changes in place (a new one finds them done and carries on). */
     static void stopFs() throws NativeException {
         stopLoop("fs");
+    }
+
+    /** Stops the file system loop and puts the camera's own back (filesystem off). */
+    static void fsOff(String tool) throws NativeException {
+        restoreLoop(tool, "--fs-restore", "fs");
     }
 
     /** The file system loop's last status line, or null (its first pass isn't done yet). */
@@ -213,6 +240,14 @@ public class Starter {
      *  A7HACKS.INI is read) a7hacks.ini or A7hacks.ini as a PC may save it is found too. */
     static File[] configFiles(File sd) {
         return new File[] {new File(sd, "A7HACKS.INI")};
+    }
+
+    /** The settings file's name as it is on the card (any case: listing a directory works without the file system
+     *  loop's patch, only opening needs it), or null if there is none. */
+    static String configName(File sd) {
+        String[] names = sd.list();
+        if (names != null) for (String n : names) if (n.equalsIgnoreCase("A7HACKS.INI")) return n;
+        return null;
     }
 
     /**

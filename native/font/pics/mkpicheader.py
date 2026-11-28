@@ -1,7 +1,8 @@
 """usage: python3 mkpicheader.py ../../picpatch.h  PC image_cmn_43.uxc.pics.json  PE image_EVF.uxc.pics.json
           PD image_DSLR_Only_43.uxc.pics.json  PS image_DSC_Only_43.uxc.pics.json
 The pictures the font patcher (a7hacks --font-patcher) changes, per file: where each one's data area is and how long, a hash of the original data,
-the new data's length and hash, its size unpacked, and our pixels (runs: u16 skip, u16 count, the pixels;
+the new data's length and hash, its size unpacked, and our pixels; the same again for the font only and the accent
+only ways (runs: u16 skip, u16 count, the pixels;
 ending with 0, 0; packed with the same LZ77 as the pictures, and shared between pictures that are the same).
 No pixels of Sony's are in here: only the ones we drew. Needs uxclz (cc -O2 -DUXCLZ_MAIN -x c ../../uxclz.c)."""
 import sys as _sys
@@ -45,6 +46,15 @@ for k in range(0, len(args), 2):
         r = bytes.fromhex(x[6]); maxruns = max(maxruns, len(r)); rlen.append(len(r))
         if r not in seen: seen[r] = len(runs); runs += pack(r)
         run.append(seen[r])
+    # the font only way: its own pixels (shared with the others where they are the same); the accent only way has
+    # none (the empty runs, as the pictures that only change colour)
+    frun = []; frlen = []
+    for x in P:
+        r = bytes.fromhex(x[9][2]) if x[9] else b'\0\0\0\0'; maxruns = max(maxruns, len(r)); frlen.append(len(r))
+        if r not in seen: seen[r] = len(runs); runs += pack(r)
+        frun.append(seen[r])
+    e = b'\0\0\0\0'
+    if e not in seen: seen[e] = len(runs); runs += pack(e)
     ids = sorted({x[7] for x in P})
     recs = {r['id']: r for r in uxc.records(os.path.basename(pj)[:-len('.pics.json')])[1]}
     allpics += [(k // 2, i, x, recs[x[7]]) for i, x in enumerate(P)]
@@ -62,6 +72,15 @@ for k in range(0, len(args), 2):
             arr(lo + '_new', 'u32', [x[4] for x in P], 8), arr(lo + '_raw', 'u32', [x[5] for x in P], 12),
             arr(lo + '_ohash', 'u32', ohash, 8),
             arr(lo + '_run', 'u32', run, 12), arr(lo + '_rlen', 'u32', rlen, 12), arr(lo + '_runs', 'u8', list(runs), 32),
+            '/* the font only way (Sony\'s colours; _fnlen 0: the picture stays Sony\'s that way) and the accent only way',
+            '   (Sony\'s lettering, no pixels of ours: _ERUN, the empty runs; _anlen 0: stays Sony\'s) */',
+            arr(lo + '_fnlen', 'u32', [x[9][0] if x[9] else 0 for x in P], 12),
+            arr(lo + '_fnew', 'u32', [x[9][1] if x[9] else 0 for x in P], 8),
+            arr(lo + '_frun', 'u32', frun, 12), arr(lo + '_frlen', 'u32', frlen, 12),
+            arr(lo + '_anlen', 'u32', [x[10][0] if x[10] else 0 for x in P], 12),
+            arr(lo + '_anew', 'u32', [x[10][1] if x[10] else 0 for x in P], 8),
+            arr(lo + '_araw', 'u32', [(x[5] & 0x1fffffff) | (x[10][2] if x[10] else 0) for x in P], 12),
+            '#define %s_ERUN %du' % (pre, seen[e]),
             '#define %s_NRID %d' % (pre, len(ids)), arr(lo + '_rid', 'u32', ids, 8),
             arr(lo + '_rix', 'u32', [next(j for j, x in enumerate(P) if x[7] == v) for v in ids], 12)]   # id -> picture
     print(pre, len(P), 'pictures', len(runs), 'bytes')

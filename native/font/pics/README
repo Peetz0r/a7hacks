@@ -36,6 +36,10 @@ Scripts
   mkpics.py   builds image_*.uxc.pics.json: per picture, only the pixels we drew (in the camera's order),
               the length and hash of the new picture packed by ../../uxclz.c (quick mode where it fits,
               else medium (a longer search), else the cheapest), and a hash of the original; Sony's own pixels are not in it
+              Each picture three ways, for A7HACKS.INI's font and accentcolor switches: both (our lettering, the
+              accent in green), font only (our lettering in Sony's colours) and accent only (Sony's lettering,
+              the accent in green; no pixels of ours). Only the pictures with lettering and the accent have three
+              different ones; a picture with only one of them stays Sony's the other way
   mkpicheader.py  turns those into ../../picpatch.h for a7hacks.c (the font patcher unpacks the original from the file in RAM,
               puts our pixels in, packs it and writes it only if length and hash come out as computed here)
   order.txt   the order the camera does them in (seen most first: what --pic-census found on screen, the

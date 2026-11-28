@@ -24,15 +24,17 @@ public class StartService extends Service {
     static volatile long lastClockTry = 0;
     static volatile long lastFsTry = 0;
     static volatile long lastSummerTry = 0;
-    /** From A7HACKS.INI [config] font: true = Comic Relief, false = the camera's own; null until A7HACKS.INI is read. */
-    static volatile Boolean fontWanted = null;
-    /** From A7HACKS.INI [config] icons: false = keep the icons' own lettering. */
-    static volatile boolean iconsWanted = true;
+    /** From A7HACKS.INI [config]: the switches (see Switches); null until A7HACKS.INI is read. */
+    static volatile Switches switches = null;
+    /** The switches the helper's loops were last given (kept over a Restart, to see what went off); null: none yet. */
+    static Switches applied = null;
     /** From A7HACKS.INI [config] timezone: an IANA time zone name for the summer time switch; null: leave it. */
     static volatile String timezoneWanted = null;
     static volatile boolean restartRequested = false;
     /** Lens profiles from A7HACKS.INI, read once (again after Restart); null until read. */
     static volatile TreeMap<Integer, LensProfiles.Profile> profiles = null;
+    /** The lens profiles last read from a file (kept while A7HACKS.INI can't be opened). */
+    static volatile TreeMap<Integer, LensProfiles.Profile> lastProfiles = null;
 
     // Java-side log of service events (start, failures) in the app's private storage, not on the SD card.
     // Readable from the Linux side at /android/data/data/nl.peetz0r.a7hacks/files/a7hacks.log
@@ -78,7 +80,7 @@ public class StartService extends Service {
 
     /**
      * Restart button: stops the root sampler and all three liba7hacks.so loops (--exposure-patcher, --label-patcher, --font-patcher); the
-     * supervisor then starts new ones, reads A7HACKS.INI again (so a changed font or icons option takes effect)
+     * supervisor then starts new ones, reads A7HACKS.INI again (so a changed switch takes effect)
      * and writes the lens info afresh. Call from a background thread (the root exec call may block briefly).
      * (A card put back in does only the A7HACKS.INI and lens info part of this: see supervise().)
      */
@@ -121,15 +123,6 @@ public class StartService extends Service {
         synchronized (StartService.class) { lastStart = 0; }
     }
 
-    /** A [config] option: on (the default) or off; anything else is logged and counts as on. */
-    private static boolean onOff(java.util.Map<String, String> options, String key) {
-        String v = options.get(key);
-        if (v == null || v.equals("on")) return true;
-        if (v.equals("off")) return false;
-        AppLog.add("A7HACKS.INI: " + key + " = " + v + "? (on or off), using on");
-        return true;
-    }
-
     /** Reads A7HACKS.INI once the SD card is there. Returns false while there is no card. */
     static boolean loadProfiles() {
         File sd = Starter.sdRoot();
@@ -137,24 +130,70 @@ public class StartService extends Service {
         File[] files = Starter.configFiles(sd);
         TreeMap<Integer, LensProfiles.Profile> p = LensProfiles.loadAll(files);
         java.util.Map<String, String> options = LensProfiles.loadOptions(files);
-        fontWanted = onOff(options, "font");
-        iconsWanted = onOff(options, "icons");
-        timezoneWanted = options.get("timezone");
-        profiles = p;
         File used = null;
         for (File f : files) if (f.isFile()) { used = f; break; }
-        if (used != null) AppLog.add("read " + used.getName() + ": " + p.size() + " lenses");
-        else {
-            // Without the file system loop's patch the camera's SD card layer only opens names stored in
-            // capitals: a7hacks.ini, as a PC may save it, is listed but can't be opened. Say so instead of only
-            // "not there".
-            String hidden = null;
-            String[] names = sd.list();
-            if (names != null) for (String n : names) if (n.equalsIgnoreCase("a7hacks.ini")) { hidden = n; break; }
-            AppLog.add(hidden == null ? "no A7HACKS.INI on the SD card"
-                : hidden + " is on the SD card in another case, which the camera can't open now (file system: "
-                    + Starter.fsStatus() + "): rename it to A7HACKS.INI on a PC");
+        // Without the file system loop's patch the camera's SD card layer only opens names stored in capitals:
+        // a7hacks.ini, as a PC may save it, is listed but can't be opened. Then what was read before stays (the
+        // switches, the lenses), if anything was; and say so instead of only "not there".
+        String hidden = used == null ? Starter.configName(sd) : null;
+        if (hidden != null && switches != null) {
+            profiles = lastProfiles != null ? lastProfiles : p;
+            AppLog.add(hidden + " is on the SD card in another case, which the camera can't open now (file system: "
+                + Starter.fsStatus() + "): keeping what it said before");
+            return true;
         }
+        switches = used != null ? Switches.from(options, new Switches.Log() {
+            public void log(String line) { AppLog.add(line); }
+        }) : Switches.all();
+        timezoneWanted = options.get("timezone");
+        profiles = p;
+        lastProfiles = p;
+        if (used != null) AppLog.add("read " + used.getName() + ": " + p.size() + " lenses");
+        else AppLog.add(hidden == null ? "no A7HACKS.INI on the SD card"
+            : hidden + " is on the SD card in another case, which the camera can't open now (file system: "
+                + Starter.fsStatus() + "): rename it to A7HACKS.INI on a PC");
+        return true;
+    }
+
+    /**
+     * Hands the switches to the helper (Starter.writeSwitches) and its loops: a loop whose switches changed is stopped,
+     * so that the supervisor starts it again with the new ones (each loop puts back, when it starts, what is off);
+     * one with all of them off isn't started again, and its restore runs once instead (not the font loop, which
+     * always runs: our pictures can't go back, and it keeps them whole). The first time (applied
+     * null) every loop counts as changed. Returns false if the helper couldn't be told (try again).
+     */
+    static boolean applySwitches(Switches sw, String tool, LensWriter.Tool lens, boolean fsRuns) {
+        Switches was = applied;
+        try {
+            Starter.writeSwitches(sw.words());
+        } catch (Throwable t) {
+            AppLog.add("could not hand the switches to the helper: " + t);
+            return false;
+        }
+        String off = sw.offList();
+        if (was == null || !off.equals(was.offList()))
+            AppLog.add(off.length() == 0 ? "A7HACKS.INI: all switches on" : "A7HACKS.INI: switched off: " + off);
+        try {
+            // the font loop runs whatever its switches (it holds the pictures: see a7hacks.c, font)
+            if (!sw.same(was, Switches.FONT_LOOP)) { Starter.stopFont(); lastFontTry = 0; }   // again at once
+            if (!sw.same(was, Switches.LABEL_LOOP)) { Starter.stopLabel(); lastLabelTry = 0; }   // puts back what is off
+            int[] lensOnly = {Switches.LENS};
+            if (!sw.same(was, lensOnly)) {
+                if (sw.get(Switches.LENS)) { Starter.stopExposure(); lastExposureTry = 0; lastSamplerTry = 0; }
+                else {
+                    Starter.exposureOff(tool);
+                    Starter.stopSampler();
+                    String a = lens.run(LensBlock.OFF);
+                    if (!a.startsWith("off") && !a.startsWith("same") && !a.startsWith("disabled"))
+                        AppLog.add("lens info: switching it off: " + a);
+                }
+            }
+            // the file system loop runs (from before A7HACKS.INI, or from before a restart) unless it's off now
+            if (!sw.get(Switches.FS) && (fsRuns || was == null || was.get(Switches.FS))) Starter.fsOff(tool);
+        } catch (Throwable t) {
+            AppLog.add("switches: " + t);
+        }
+        applied = sw;
         return true;
     }
 
@@ -256,10 +295,15 @@ public class StartService extends Service {
         boolean cardIn = false, cardSeen = false;   // a card put (back) in: A7HACKS.INI and the tzdata read again
         String summerZone = null;              // the timezone the summer time was configured with
         long fsStarted = 0;                    // when the file system loop was first started (0: not yet)
+        long iniFs = 0;                        // when it was started for reading A7HACKS.INI (0: not for this read)
         String fsLogged = null;                // its status as last logged
         final String clockOld = Starter.clockStatus();   // an answer from before (a restart): not news
         AppLog.add("started");
         boolean peakingDone = false;           // focus peaking's custom colour handed to the helper (after A7HACKS.INI)
+        boolean labelRan = false;              // the label loop has run (so it is the one to put Sony's labels back)
+        String picturesOld = null;             // the "qN" last logged
+        boolean dispLogged = false;
+        String keptLogged = "";                // the font loop's "wf" / "wa" last logged
         while (true) {
             try {
                 if (restartRequested) {
@@ -278,6 +322,9 @@ public class StartService extends Service {
                     irisLogged = null;
                     summerConfigured = false;
                     fsStarted = 0;
+                    dispLogged = false;
+                    picturesOld = null;
+                    keptLogged = "";
                 }
                 // a card put back in (the owner may have changed A7HACKS.INI or put tzdata on it on a PC): read
                 // A7HACKS.INI again and write the lens info afresh, as Restart does, but leave the root loops running
@@ -341,9 +388,49 @@ public class StartService extends Service {
                     else if (!ck.startsWith("clock same"))
                         AppLog.add("clock: " + ck);
                 }
-                // 0b. the file system patches (the SD card's file names in any case; files' times with their offset
-                //     from UTC): a root loop of their own, started like the others (again after an update)
-                if (SystemClock.elapsedRealtime() - lastFsTry > 30000) {
+                // 0b. A7HACKS.INI and the file system patches (the SD card's file names in any case; files' times
+                //     with their offset from UTC: a root loop of their own, its switch "filesystem"). Which goes first
+                //     depends on the card (a directory listing works without the patch, opening a name not stored in
+                //     capitals doesn't): A7HACKS.INI in capitals is read first, and decides; a7hacks.ini in another
+                //     case needs the patch first (everything on until it is read: no switches file), and is read once
+                //     the loop's first pass is done, or after 10 s without (then it can't be opened).
+                Switches sw = switches;
+                if (profiles == null) {
+                    String name = Starter.configName(Starter.sdRoot());
+                    if (name != null && !name.equals("A7HACKS.INI") && !Starter.caseBlind()) {
+                        if (iniFs == 0) {          // this read: the patch first (filesystem on for it, the rest as they are)
+                            iniFs = SystemClock.elapsedRealtime();
+                            if (fsStarted == 0) fsStarted = iniFs;
+                            lastFsTry = iniFs;
+                            try {
+                                Switches a = applied;
+                                if (a == null) Starter.clearSwitches();
+                                else Starter.writeSwitches(a.words() + (a.get(Switches.FS) ? "" : " filesystem"));
+                                Starter.startFs(tool.path());
+                            } catch (Throwable t) {
+                                jlog(ctx, "file system loop start failed: " + t);
+                            }
+                        }
+                        if (!Starter.caseBlind() && SystemClock.elapsedRealtime() - iniFs < 10000) {
+                            try { Thread.sleep(200); } catch (InterruptedException e) { return; }
+                            continue;
+                        }
+                    }
+                    boolean fsRuns = fsStarted != 0 || iniFs != 0;
+                    iniFs = 0;
+                    loadProfiles();
+                    sw = switches;
+                    if (sw == null || !applySwitches(sw, tool.path(), tool, fsRuns)) {
+                        profiles = null;           // the helper wasn't told: read it again in a moment
+                        try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
+                        continue;
+                    }
+                    if (!peakingDone) {                // focus peaking's custom colour, for the helper (RAM: gone at
+                        PeakingColor.apply(ctx);       // a reboot); before the font loop, which reads it
+                        peakingDone = true;
+                    }
+                }
+                if (sw.get(Switches.FS) && SystemClock.elapsedRealtime() - lastFsTry > 30000) {
                     lastFsTry = SystemClock.elapsedRealtime();
                     if (fsStarted == 0) fsStarted = lastFsTry;
                     try {
@@ -357,21 +444,9 @@ public class StartService extends Service {
                     fsLogged = fs;
                     AppLog.add(fsText(fs));
                 }
-                // 0c. A7HACKS.INI, once the file system loop's first pass is done (so a7hacks.ini, as a PC may save
-                //     it, is found), or after 10 s without (then only A7HACKS.INI in capitals is)
-                if (profiles == null) {
-                    if (fs == null && SystemClock.elapsedRealtime() - fsStarted < 10000) {
-                        try { Thread.sleep(200); } catch (InterruptedException e) { return; }
-                        continue;
-                    }
-                    loadProfiles();
-                    if (!peakingDone) {                // focus peaking's custom colour, for the helper (RAM: gone at
-                        PeakingColor.apply(ctx);       // a reboot); before the font loop, which reads it
-                        peakingDone = true;
-                    }
-                }
+                boolean lensOn = sw.get(Switches.LENS);
                 // 1. root sampler (retry: the root channel may not be ready right at boot)
-                if (!setting.isFresh() && SystemClock.elapsedRealtime() - lastSamplerTry > 30000) {
+                if (lensOn && !setting.isFresh() && SystemClock.elapsedRealtime() - lastSamplerTry > 30000) {
                     lastSamplerTry = SystemClock.elapsedRealtime();
                     try {
                         Starter.startSampler();
@@ -382,7 +457,7 @@ public class StartService extends Service {
                     }
                 }
                 // 1b. exposure loop (ISO AUTO minimum shutter speed); starting it again is a no-op while it runs
-                if (!exposureStopped && SystemClock.elapsedRealtime() - lastExposureTry > 30000) {
+                if (lensOn && !exposureStopped && SystemClock.elapsedRealtime() - lastExposureTry > 30000) {
                     lastExposureTry = SystemClock.elapsedRealtime();
                     try {
                         Starter.startExposure(tool.path());
@@ -410,9 +485,11 @@ public class StartService extends Service {
                         exposureKind = kind;
                     }
                 }
-                // 1c. menu label loop ("SteadyS. Focal Len." -> "Manual Focal Length"); also a no-op while it runs
-                if (SystemClock.elapsedRealtime() - lastLabelTry > 30000) {
+                // 1c. menu label loop ("SteadyS. Focal Len." -> "Manual Focal Length", peaking's "Yellow" -> "Custom");
+                //     also a no-op while it runs. With both switches off only if it ran before (it puts them back).
+                if ((sw.any(Switches.LABEL_LOOP) || labelRan) && SystemClock.elapsedRealtime() - lastLabelTry > 30000) {
                     lastLabelTry = SystemClock.elapsedRealtime();
+                    labelRan = true;
                     try {
                         Starter.startLabel(tool.path());
                     } catch (Throwable t) {
@@ -425,7 +502,10 @@ public class StartService extends Service {
                     if (!kind.equals(labelKind)) {
                         if (kind.equals("on")) {
                             String n = lb.substring(3).trim();
-                            AppLog.add("menu item \"SteadyS. Focal Len.\" renamed to \"Manual Focal Length\""
+                            String what = (lensOn ? "\"SteadyS. Focal Len.\" reads \"Manual Focal Length\"" : "")
+                                + (lensOn && sw.get(Switches.PEAKING) ? ", " : "")
+                                + (sw.get(Switches.PEAKING) ? "peaking's \"Yellow\" reads \"Custom\"" : "");
+                            AppLog.add((what.length() > 0 ? "menu labels: " + what : "menu labels: the camera's own")
                                 + (n.equals("1") ? "" : " (" + n + " copies)"));
                         } else if (kind.equals("waiting")) {
                             AppLog.add("menu label: the English menu text isn't in the camera's memory (another language?);"
@@ -438,29 +518,30 @@ public class StartService extends Service {
                         labelKind = kind;
                     }
                 }
-                // 1d. UI font (A7HACKS.INI can switch it off)
-                Boolean fw = fontWanted;
+                // 1d. the font loop: UI font, pictures, accent colour, 24 hour time, F--, DISP Level, peaking colour
+                //     (each by its switch; it runs with all of them off too: it holds our pictures, which can't go back)
                 String ft = Starter.fontStatus();
-                if (fw != null && !fontStopped) {
-                    if (fw) {
-                        if (SystemClock.elapsedRealtime() - lastFontTry > 30000) {
-                            lastFontTry = SystemClock.elapsedRealtime();
-                            try {
-                                Starter.startFont(tool.path(), iconsWanted);
-                            } catch (Throwable t) {
-                                jlog(ctx, "font loop start failed: " + t);
-                            }
-                        }
-                    } else if (ft != null && (ft.startsWith("on") || ft.startsWith("partial"))) {
-                        try {
-                            Starter.fontOff(tool.path());
-                        } catch (Throwable t) {
-                            jlog(ctx, "font off failed: " + t);
-                        }
+                if (!fontStopped && SystemClock.elapsedRealtime() - lastFontTry > 30000) {
+                    lastFontTry = SystemClock.elapsedRealtime();
+                    try {
+                        Starter.startFont(tool.path());
+                    } catch (Throwable t) {
+                        jlog(ctx, "font loop start failed: " + t);
                     }
                 }
                 // the pictures (and the accent colour) once they're all in: "pN" (while they're still being
                 // done it reads "pN/T", which the screen shows as progress)
+                // a font or accentcolor switched off whose pictures are still in RAM stays on until a fresh start ("wf", "wa")
+                String fts = ft == null ? "" : " " + ft + " ";
+                boolean fontOn = sw.get(Switches.FONT) || fts.contains(" wf "), accentOn = sw.get(Switches.ACCENT) || fts.contains(" wa ");
+                String kept = (fts.contains(" wf ") ? "f" : "") + (fts.contains(" wa ") ? "a" : "");
+                if (ft != null && ft.startsWith("on ") && !kept.equals(keptLogged)) {
+                    keptLogged = kept;
+                    if (kept.length() > 0)
+                        AppLog.add((kept.equals("fa") ? "font and accentcolor" : kept.equals("f") ? "font" : "accentcolor")
+                            + ": switched off, but kept on until the camera starts afresh (battery and USB out), so that"
+                            + " the text matches the pictures, which can't go back before then");
+                }
                 if (ft != null && ft.startsWith("on ")) {
                     String took = "";              // "sS": how long the patcher took to get the pictures in
                     for (String w : ft.split(" "))
@@ -468,10 +549,19 @@ public class StartService extends Service {
                             took = " (in " + took(Integer.parseInt(w.substring(1))) + ")";
                     for (String w : ft.split(" ")) {
                         if (w.length() > 1 && w.charAt(0) == 'p' && Character.isDigit(w.charAt(1)) && w.indexOf('/') < 0
-                                && !w.equals(picturesLogged)) {
+                                && !w.equals(picturesLogged) && (fontOn || accentOn)) {
                             picturesLogged = w;
+                            boolean f = fontOn, a = accentOn;
                             AppLog.add("pictures: " + w.substring(1) + " of the camera's pictures (focal lengths, page"
-                                + " numbers, AWB, ISO, ...) now have their lettering in Comic Relief and the accent colour in green" + took);
+                                + " numbers, AWB, ISO, ...) now have " + (f ? "their lettering in Comic Relief" : "")
+                                + (f && a ? " and " : "") + (a ? "the accent colour in green" : "") + took);
+                        } else if (w.length() > 1 && w.charAt(0) == 'q' && Character.isDigit(w.charAt(1)) && !w.equals(picturesOld)) {
+                            picturesOld = w;
+                            AppLog.add("pictures: " + w.substring(1) + " keep the look they had before the font or accentcolor"
+                                + " switch changed, until the camera starts afresh (battery and USB out)");
+                        } else if (w.length() > 1 && w.charAt(0) == 'd' && Character.isDigit(w.charAt(1)) && !dispLogged) {
+                            dispLogged = true;
+                            AppLog.add("DISP: Level shows the histogram too");
                         } else if (w.length() > 1 && w.charAt(0) == 'i' && Character.isDigit(w.charAt(1)) && !w.equals(irisLogged)) {
                             irisLogged = w;
                             AppLog.add("live view: the focal length (" + w.substring(1) + " mm) where the aperture would be (F--)");
@@ -488,7 +578,9 @@ public class StartService extends Service {
                     String kind = ft.startsWith("on ") ? "on" : ft.startsWith("partial") ? "partial"
                         : ft.startsWith("off") ? "off" : ft;
                     if (!kind.equals(fontKind)) {
-                        if (kind.equals("on")) {
+                        if (kind.equals("on") && !fontOn) {
+                            // the UI font is switched off: nothing to say about it
+                        } else if (kind.equals("on")) {
                             // "on N", "on N cM" (M cached characters marked for drawing again), "on N nocache",
                             // each possibly followed by "noicons" (the icon font isn't the one this was made for)
                             String[] f = ft.split(" ");
@@ -536,12 +628,12 @@ public class StartService extends Service {
                         fontKind = kind;
                     }
                 }
-                // 2. the lens info
-                writer.tick(SystemClock.elapsedRealtime());
+                // 2. the lens info (manuallens; off: applySwitches switched it off)
+                if (lensOn) writer.tick(SystemClock.elapsedRealtime());
                 // 3. summer time (A7HACKS.INI timezone): handed to its own thread (reading the built-in tzdata
                 //    takes the camera some 17 s, and nothing else needs to wait for it), then once a minute, once
                 //    Linux's clock is the camera's
-                String tzw = timezoneWanted;
+                String tzw = sw.get(Switches.SUMMER) ? timezoneWanted : null;
                 if (!summerConfigured || (tzw == null ? summerZone != null : !tzw.equals(summerZone))) {
                     summer.configure(tzw);
                     summerZone = tzw;

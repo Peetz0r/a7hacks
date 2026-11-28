@@ -34,6 +34,8 @@ final class SummerTime {
     /** For the info dialog: the tzdata in use, "2026f (built in)" or "2027a (TZDATA.TGZ)"; "not used" without a
      *  timezone in A7HACKS.INI; null until it is read. */
     static volatile String inUse;
+    /** every zone and link name of the tzdata read (for the settings' time zone lists, which then needn't read it) */
+    static volatile java.util.List<String> zoneNames;
 
     private final Context ctx;
     private String zone;                 // from A7HACKS.INI; null: leave the camera alone
@@ -250,6 +252,7 @@ final class SummerTime {
                 }
                 source = best.getName() + " on the SD card";
                 inUse = tz.version + " (" + best.getName() + ")";
+                zoneNames = tz.names();
                 return true;
             } catch (IOException e) {
                 AppLog.add("summer time: " + best.getName() + " on the SD card: " + e.getMessage()
@@ -269,6 +272,7 @@ final class SummerTime {
             }
             source = "built in";
             inUse = tz.version + " (built in)";
+            zoneNames = tz.names();
             return true;
         } catch (IOException e) {
             AppLog.add("summer time: the built-in tzdata: " + e.getMessage());

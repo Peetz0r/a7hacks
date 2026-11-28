@@ -117,7 +117,7 @@ public class MainActivity extends Activity {
             }
         });
         bottom.addView(peaking);
-        // restart and info: icons from the system (public since API 1, so the camera's Android has them)
+        // restart, settings and info: icons from the system (public since API 1, so the camera's Android has them)
         View restart = iconButton(android.R.drawable.ic_menu_rotate, "Restart");
         restart.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
@@ -127,7 +127,12 @@ public class MainActivity extends Activity {
             }
         });
         bottom.addView(restart);
-        View info = iconButton(android.R.drawable.ic_menu_info_details, "Info");
+        View settings = iconButton(android.R.drawable.ic_menu_preferences, "Settings");
+        settings.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { startActivity(new Intent(MainActivity.this, SettingsActivity.class)); }
+        });
+        bottom.addView(settings);
+                View info = iconButton(android.R.drawable.ic_menu_info_details, "Info");
         info.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { About.show(MainActivity.this); }
         });

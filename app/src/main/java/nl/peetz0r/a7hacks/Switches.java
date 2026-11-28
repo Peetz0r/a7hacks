@@ -51,6 +51,8 @@ final class Switches {
 
     boolean get(int g) { return on[g]; }
 
+    void set(int g, boolean v) { on[g] = v; }
+
     /** any of these on? */
     boolean any(int[] gs) {
         for (int g : gs) if (on[g]) return true;

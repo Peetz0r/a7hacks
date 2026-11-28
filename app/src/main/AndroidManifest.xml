@@ -18,6 +18,10 @@
             </intent-filter>
         </activity>
 
+        <activity android:name="nl.peetz0r.a7hacks.SettingsActivity"
+                  android:label="Settings"
+                  android:theme="@style/A7hacks" />
+
         <service android:name="nl.peetz0r.a7hacks.StartService" />
 
         <receiver android:name="nl.peetz0r.a7hacks.StartReceiver" android:exported="true">

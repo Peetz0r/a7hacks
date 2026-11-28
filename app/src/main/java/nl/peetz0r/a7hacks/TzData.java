@@ -106,6 +106,50 @@ final class TzData {
         return null;
     }
 
+    /** Only the zone and link names (Zone NAME ..., Link TARGET NAME), sorted, from a tarball or a zic input file:
+     *  without the rules, and straight from the bytes (Strings only for the names: the camera's Java stops every
+     *  thread, the screen's too, to clear away garbage, and a String per line of tzdata was a lot of it). */
+    static List<String> names(InputStream in) throws IOException {
+        java.io.BufferedInputStream b = new java.io.BufferedInputStream(in);
+        char k = kind(b);
+        java.util.Collection<byte[]> files;
+        if (k != 'z') files = untarBytes(k == 'g' ? new GZIPInputStream(b) : b, false).values();
+        else files = java.util.Collections.singletonList(readText(b, MAX_FILE).getBytes("UTF-8"));
+        java.util.TreeSet<String> n = new java.util.TreeSet<String>();
+        for (byte[] d : files) {
+            for (int i = 0; i < d.length; ) {
+                int e = i;                                  // the line i..e
+                while (e < d.length && d[e] != '\n') e++;
+                int kw = word(d, i, e, "Zone") || word(d, i, e, "Z") ? 1 : word(d, i, e, "Link") || word(d, i, e, "L") ? 2 : 0;
+                if (kw > 0) {
+                    int p = i, f = 0, s0 = -1, s1 = -1;     // the field wanted: 1 for Zone, 2 for Link
+                    while (p < e && f <= kw) {
+                        while (p < e && blank(d[p])) p++;
+                        if (p >= e || d[p] == '#') break;
+                        int q = p;
+                        while (q < e && !blank(d[q]) && d[q] != '#') q++;
+                        if (f == kw) { s0 = p; s1 = q; }
+                        f++;
+                        p = q;
+                    }
+                    if (s0 >= 0) n.add(new String(d, s0, s1 - s0, "ISO-8859-1"));
+                }
+                i = e + 1;
+            }
+        }
+        return new ArrayList<String>(n);
+    }
+
+    private static boolean blank(byte c) { return c == ' ' || c == '\t' || c == '\r' || c == '\f'; }
+
+    /** does line i..e start with keyword w, then a blank? */
+    private static boolean word(byte[] d, int i, int e, String w) {
+        int n = w.length();
+        if (e - i <= n) return false;
+        for (int j = 0; j < n; j++) if (d[i + j] != w.charAt(j)) return false;
+        return blank(d[i + n]);
+    }
+
     private static TzData readTarball(InputStream in) throws IOException {
         Map<String, String> files = untar(in, false);
         String v = files.get("version");
@@ -120,9 +164,17 @@ final class TzData {
         return t;
     }
 
-    /** The files we want from a tar stream, by name (without directories). versionOnly: stop at "version". */
+    /** The files we want from a tar stream, by name (without directories), as text. versionOnly: stop at "version". */
     private static Map<String, String> untar(InputStream in, boolean versionOnly) throws IOException {
         Map<String, String> out = new HashMap<String, String>();
+        for (Map.Entry<String, byte[]> e : untarBytes(in, versionOnly).entrySet())
+            out.put(e.getKey(), new String(e.getValue(), "UTF-8"));
+        return out;
+    }
+
+    /** The same, as bytes. */
+    private static Map<String, byte[]> untarBytes(InputStream in, boolean versionOnly) throws IOException {
+        Map<String, byte[]> out = new HashMap<String, byte[]>();
         byte[] h = new byte[512];
         long total = 0;
         while (true) {
@@ -148,7 +200,7 @@ final class TzData {
                 if (total > MAX_TOTAL) throw new IOException("tarball too big");
                 byte[] data = new byte[(int) size];
                 if (!readFully(in, data)) throw new IOException("tarball cut short");
-                out.put(base, new String(data, "UTF-8"));
+                out.put(base, data);
                 skip(in, padded - size);
                 if (versionOnly && base.equals("version")) break;
             } else skip(in, padded);

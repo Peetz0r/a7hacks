@@ -45,18 +45,27 @@ final class PeakingColor {
 
     private PeakingColor() {}
 
+    /** The app's settings. MODE_MULTI_PROCESS: Android looks whether the file changed since it was read (and reads
+     *  it again if so) at every call, not only at the first one of a process. A process started while the camera
+     *  installs the app can't read it for a moment; without this it would go on without the colour for good (the
+     *  peaking colour then came back only when the app was started again). */
+    @SuppressWarnings("deprecation")
+    private static SharedPreferences prefs(Context c) {
+        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE | Context.MODE_MULTI_PROCESS);
+    }
+
     /** the custom colour (RGB, opaque), or Sony's Yellow if none is set */
     static int get(Context c) {
-        SharedPreferences p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        SharedPreferences p = prefs(c);
         return p.contains(KEY) ? p.getInt(KEY, SONY_YELLOW) | 0xFF000000 : SONY_YELLOW;
     }
 
     static boolean isSet(Context c) {
-        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).contains(KEY);
+        return prefs(c).contains(KEY);
     }
 
     private static void save(Context c, int rgb) {
-        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY, rgb | 0xFF000000).commit();
+        prefs(c).edit().putInt(KEY, rgb | 0xFF000000).commit();
     }
 
     /** BT.601 Y, Cb, Cr (limited range, as the camera uses them) of an RGB colour: 0xYYCBCR */

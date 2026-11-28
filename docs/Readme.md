@@ -19,15 +19,17 @@ When you use Aperture Priority mode with Auto-ISO, it should select a best shutt
 * Keep a list of lenses in a file on the SD card, and look up not just the focal length but also the name and widest aperture for that lens, and let the camera write that to the EXIF data.
 * Fix the system clock. Sony has built their own clock driver, but they left the system clock at 1970-01-01 00:01:05 (yes, not exactly 00:00).
     + The system clock isn't used for anything, but it's nice to have it correct anyway.
+    + The app has a plain regular clock to look at :)
 * Screenshot tool for the native UI (CLI for now, separate OSD and Live view).
 * 24h notation was only used with D-M-Y notation, is now also used with Y-M-D notation.
 * Ships with a recent timezone database (tzdata 2026f) and allows you to upgrade by putting TZDATA.TGZ on the SD card
 * Fix Sony's filesystem driver glue layers:
-	+ Write timezone fields
-	+ Allow lowercase filenames
-	+ Allow filenames longer than 8.3 (paths up to 60 characters)
+	+ Write timezone fields to exFAT metadata
+	+ Allow lowercase filenames to be opened
+	+ It still doesn't filenames longer than 8.3
 * Update the Level view to also have the Histogram on the same screen.
 	+ [People have](https://www.dpreview.com/forums/threads/a7i-evf-with-both-histogram-and-level.4822662/) [been asking](https://www.reddit.com/r/SonyAlpha/comments/vx4vjy/comment/n5l3lb5/) [for this ](https://ca.community.sony.com/s/question/0D54O00006v8fOQSAY/sony-a7-series-incorporate-histogram-and-level-on-same-screen?language=en_US) [across many](https://www.reddit.com/r/SonyAlpha/comments/1hnrdmb/level_and_hist_on_displayevf_with_a6700/) [Sony Alpha](https://www.dpreview.com/forums/threads/showing-both-level-and-histogram-in-viewfinder-for-a6400.4430248/#post-63143887) [models for](https://www.dpreview.com/forums/threads/a6500-histogram-and-level-at-same-time.4115862/) [14 years](https://www.dpreview.com/forums/threads/no-level-and-histogram-at-the-same-time-nex7.3234071/)!
+* Custom color for focus peaking
 
 
 ## Customisations
@@ -48,21 +50,25 @@ Warning: these are silly, but they can be disabled
 4. The view on the EVF with all the settings and icons
 
 ## Configuration
-Create a file `A7HACKS.INI` (the filename has to be all caps!) with the following contents on the SD card root:
+Create a file `A7hacks.ini` with the following contents on the SD card root:
 ```
 [config]
-font = on                         # menu font in Comic Relief; off: the camera's own (Univers)
-icons = on                        # lettering in the icons and pictures in Comic Relief (needs font = on)
-timezone = Europe/Amsterdam       # your timezone, if you want automatic DST functionality
+font = on                         # Univers → Comic Relief
+accentcolor = on                  # Orange → Green (warnings red, level blue)
+time24 = on                       # 24 h time notation regardless of selected date notation
+manuallens = on                   # Features that make vintage/adapted lenses more usable
+displevel = on                    # DISP mode Level also shows Histogram
+peaking = on                      # Custom Focus Peaking color
+filesystem = on                   # File names are case insensitive and preserving, file times are timezone aware
+summertime = on                   # Automatically toggle DST for your timezone
+timezone = Europe/Amsterdam       # Your timezone
 
-[135]                             # focal length of the lens, this has to be a value available in the menu
-model = Yashica ML 135mm f/2.8    # name of the lens as it should appear in the EXIF field LensModel
-aperture = 2.8                    # widest aperture of the lens, appears in the EXIF field MaxApertureValue
+[135]                             # Focal length of the lens, this has to be a value available in the menu
+model = Yashica ML 135mm f/2.8    # Name of the lens as it should appear in the EXIF field LensModel
+aperture = 2.8                    # Widest aperture of the lens, appears in the EXIF field MaxApertureValue
 ```
 
 All settings are optional, the `[config]` settings default to `on`. Values cannot contain `#` anywhere.
-
-Note: you can't disable the color change separately from the icons.
 
 ## Installation
 

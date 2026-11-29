@@ -35,10 +35,12 @@ def char_polys(font, ch):
     if ord(ch) not in cm: return None
     gs = font.getGlyphSet(); p = Flat(gs); gs[cm[ord(ch)]].draw(p)
     return [q for q in p.polys if len(q) > 2]
-REFS = [os.environ.get('UNIVERS', ''),
-        '/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed-Bold.ttf',
-        '/usr/share/fonts/truetype/liberation/LiberationSansNarrow-Bold.ttf',
-        '/usr/share/fonts/truetype/crosextra/Carlito-Bold.ttf']
+def sysfont(name):
+    """a font of the system's by its file name, wherever the distribution keeps it (Debian, Fedora, ...)"""
+    import glob
+    return (glob.glob('/usr/share/fonts/**/' + name, recursive=True) or [name])[0]
+REFS = [os.environ.get('UNIVERS', ''), sysfont('DejaVuSansCondensed-Bold.ttf'),
+        sysfont('LiberationSansNarrow-Bold.ttf'), sysfont('Carlito-Bold.ttf')]
 CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/+%()&?!'
 refs = []    # (char, raster, aspect)
 import io

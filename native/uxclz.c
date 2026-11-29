@@ -4,7 +4,8 @@
  * 3..16, 32, 64; distance 1..4095 in the other 12 bits), ended by a match of distance 0.
  * The encoder picks the cheapest way to say each block (literal 9 bits, match 17 bits), so a picture whose
  * lettering we redraw still fits in the room the original had; or, much faster, the quick way (greedy), which
- * is used wherever that fits too, or else the same with a longer search (medium: most of the rest fit that way). Used by a7hacks (--font-patcher) and, built on its own with
+ * is used wherever that fits too, or else the same with a longer search (medium: most of the rest fit that way).
+ * Used by a7hacks (--font-patcher) and, built on its own with
  * -DUXCLZ_MAIN, by font/pics/mkpics.py, so both produce the same bytes. */
 #ifndef UXCLZ_C
 #define UXCLZ_C

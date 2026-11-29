@@ -219,8 +219,8 @@ final class PeakingColor {
             bars[i] = s;
             LinearLayout line = new LinearLayout(a);
             line.setGravity(Gravity.CENTER_VERTICAL);
-            line.addView(l, new LinearLayout.LayoutParams(110, LinearLayout.LayoutParams.WRAP_CONTENT));
-            line.addView(s, new LinearLayout.LayoutParams(300, LinearLayout.LayoutParams.WRAP_CONTENT));
+            line.addView(l, new LinearLayout.LayoutParams(120, LinearLayout.LayoutParams.WRAP_CONTENT));
+            line.addView(s, new LinearLayout.LayoutParams(320, LinearLayout.LayoutParams.WRAP_CONTENT));
             sliders.addView(line);
         }
 
@@ -285,7 +285,7 @@ final class PeakingColor {
         box.addView(buttons, bp);
 
         // the title smaller than the info dialog's (the same title view, the text at 80%)
-        CharSequence t = Fonts.styled(a, "Focus Peaking Custom Color");
+        CharSequence t = Fonts.styled(a, "Custom focus peaking color");
         SpannableString title = new SpannableString(t);
         title.setSpan(new RelativeSizeSpan(0.8f), 0, title.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 

@@ -243,8 +243,8 @@ public class MainActivity extends Activity {
         if (fontTotal > 0 && fontDone >= 0) { done += fontDone; total += fontTotal; label.append("Font ").append(fontDone).append('/').append(fontTotal); }
         if (picTotal > 0 && picDone >= 0) {
             done += picDone; total += picTotal;
-            if (label.length() > 0) label.append("  ");
-            label.append("Pictures ").append(picDone).append('/').append(picTotal);
+            if (label.length() > 0) label.append("\n");
+            label.append("Icons ").append(picDone).append('/').append(picTotal);
         }
         if (total <= 0) {
             progressLabel.setVisibility(View.INVISIBLE);

@@ -42,6 +42,7 @@ final class Fonts {
         Typeface f = bold ? comicBold(t.getContext()) : comic(t.getContext());
         if (f != null) t.setTypeface(f);
         else if (bold) t.setTypeface(null, Typeface.BOLD);
+        t.setTextScaleX(1.0f);
     }
 
     /** text in Comic as styled text, for views we can't set a typeface on (titles) */
@@ -63,7 +64,10 @@ final class Fonts {
         for (int id : ids) {
             if (id == 0) continue;
             View v = a.getWindow().getDecorView().findViewById(id);
-            if (v instanceof TextView) ((TextView) v).setTypeface(f);
+            if (v instanceof TextView) {
+                ((TextView) v).setTypeface(f);
+                ((TextView) v).setTextScaleX(1.0f);
+            }
         }
     }
 
@@ -75,6 +79,7 @@ final class Fonts {
             Typeface old = p.getTypeface();
             int style = old != null ? old.getStyle() & ~face.getStyle() : 0;
             p.setTypeface(face);
+            p.setTextScaleX(1.0f);
             if ((style & Typeface.BOLD) != 0) p.setFakeBoldText(true);
         }
         @Override public void updateDrawState(TextPaint p) { apply(p); }

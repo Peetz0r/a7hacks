@@ -43,12 +43,12 @@ public class SettingsActivity extends Activity {
     /** the switches that take effect at once, in this order, and their labels */
     private static final int[] NOW = {Switches.TIME24, Switches.LENS, Switches.DISP, Switches.PEAKING, Switches.FS,
         Switches.SUMMER};
-    private static final String[] NOW_LABELS = {"Time in 24 hours", "Manual lens: lens info, ISO AUTO, focal length for F--",
-        "DISP Level with the histogram", "Focus peaking color Custom", "SD card: file names in any case, offset from UTC",
-        "Summer time, by the time zone's rules"};
+    private static final String[] NOW_LABELS = {"24-hour clock", "Vintage lens improvements",
+        "Histogram on Level display", "Custom focus peaking color", "Filesystem driver fixes",
+        "Automatic DST setting"};
     /** the ones that need a cold boot (the pictures can't go back before) */
     private static final int[] COLD = {Switches.FONT, Switches.ACCENT};
-    private static final String[] COLD_LABELS = {"Comic Relief font", "Green accent color"};
+    private static final String[] COLD_LABELS = {"Comic font", "Green accent color"};
 
     private final CheckBox[] boxes = new CheckBox[Switches.NAMES.length];
     private Picker areaList, placeList;

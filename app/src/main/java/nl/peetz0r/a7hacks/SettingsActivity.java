@@ -62,6 +62,7 @@ public class SettingsActivity extends Activity {
     private String text;                 // A7HACKS.INI as it is now (null: there is none)
     private String unreadable;           // its name, when it is there but can't be read
     private Button apply;
+    private Button cancel;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -96,6 +97,16 @@ public class SettingsActivity extends Activity {
         apply.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { apply(); }
         });
+
+        cancel = new Button(this);
+        cancel.setText("Cancel");
+        Fonts.comic(cancel, false);
+        cancel.setLayerType(View.LAYER_TYPE_SOFTWARE, null);     // see About's OK: an even focused background
+        cancel.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { finish(); }
+        });
+
+        bottom.addView(cancel);
         bottom.addView(apply);
         root.addView(bottom);
         setContentView(root);

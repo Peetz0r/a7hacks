@@ -13,8 +13,9 @@ android {
 
     defaultConfig {
         applicationId 'nl.peetz0r.a7hacks'
-        minSdk 10
-        targetSdk 16
+        //noinspection ExpiredTargetSdkVersion
+        targetSdk 16 // 4.1.0 ~ 4.1.2
+        minSdk 14    // 4.0   ~ 4.0.2
         versionCode 1
         versionName '1.0'
         // when the app was built, in UTC (yyyy-MM-dd HH:mm:ss); the info dialog shows it in local time

@@ -11,9 +11,11 @@ import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ListPopupWindow;
 import android.widget.ListView;
+import android.widget.RelativeLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -45,7 +47,7 @@ public class SettingsActivity extends Activity {
         Switches.SUMMER};
     private static final String[] NOW_LABELS = {"24-hour clock", "Vintage lens improvements",
         "Histogram on Level display", "Custom focus peaking color", "Filesystem driver fixes",
-        "Automatic DST setting"};
+        "Automatically set DST"};
     /** the ones that need a cold boot (the pictures can't go back before) */
     private static final int[] COLD = {Switches.FONT, Switches.ACCENT};
     private static final String[] COLD_LABELS = {"Comic font", "Green accent color"};
@@ -70,12 +72,14 @@ public class SettingsActivity extends Activity {
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(16, 4, 16, 4);
         list.addView(header("Settings"));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        p.setMargins(0, -8, 0, -12);
         for (int i = 0; i < NOW.length; i++) {
-            list.addView(box(NOW[i], NOW_LABELS[i], sw));
+            list.addView(box(NOW[i], NOW_LABELS[i], sw), p);
             if (NOW[i] == Switches.SUMMER) list.addView(zoneRow());
         }
-        list.addView(header("These settings require a cold boot"));
-        for (int i = 0; i < COLD.length; i++) list.addView(box(COLD[i], COLD_LABELS[i], sw));
+        list.addView(header("Disabling these settings requires a cold boot"));
+        for (int i = 0; i < COLD.length; i++) list.addView(box(COLD[i], COLD_LABELS[i], sw), p);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
 
@@ -162,6 +166,7 @@ public class SettingsActivity extends Activity {
     private TextView header(String s) {
         TextView t = new TextView(this, null, android.R.attr.listSeparatorTextViewStyle);   // Holo's section header
         t.setText(s);
+        t.setAllCaps(false);
         Fonts.comic(t, true);
         return t;
     }
@@ -197,7 +202,7 @@ public class SettingsActivity extends Activity {
             public void run() {
                 List<String> places = zones.get(areaList.selected());
                 if (places == null) places = new ArrayList<String>();
-                placeList.set(places, places.indexOf(placeList.selected()) >= 0 ? places.indexOf(placeList.selected()) : 0);
+                placeList.set(places, Math.max(places.indexOf(placeList.selected()), 0));
             }
         };
         return row;
@@ -303,7 +308,7 @@ public class SettingsActivity extends Activity {
 
     /** a list in Comic Relief, like the rest */
     private ArrayAdapter<String> adapter(List<String> items) {
-        return new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, items) {
+        return new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, items) {
             @Override
             public View getView(int pos, View v, ViewGroup parent) {
                 TextView t = (TextView) super.getView(pos, v, parent);

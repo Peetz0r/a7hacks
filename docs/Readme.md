@@ -2,6 +2,10 @@
 
 This is an app for my camera that makes it better (and adds some silly customisations).
 
+#### Disclaimer: Although I do my best to make this app and its patches as safe as possible, I cannot guarantee that it will never brick a camera. Proceed on your own risk!
+
+## Introduction
+
 My camera is a Sony α7 II, a full-frame mirrorless camera from 2014. It probably doesn't work on any other model or even firmware versions (I run 4.01) without modifications.
 
 I got this camera used for relatively cheap, and I use it mostly with even cheaper vintage manual lenses. These contain no electronics. While they work very well, they leave the camera in a slightly degraded state. Occasionally I use newer lenses but on a dumb adapter, so that's effectively the same.
@@ -11,6 +15,8 @@ The built-in sensor stabilisation needs to know the lens' focal length to work p
 But that value isn't used for other things. Most notably, it doesn't write anything useful to the EXIF data so I can't find and organize my photos per lens. That's annoying. This prompted me to start this project, but while working on it I decided to do more.
 
 When you use Aperture Priority mode with Auto-ISO, it should select a best shutter speed based on your lens' focal length and then use the ISO to make the exposure correct. But it stuck to 1/60th. Which made this mode near useless with longer lenses, and I had to use Manual (with Auto-ISO) in situations where I wanted Aperture priority.
+
+Those frustrations lead me to this project, and while working on it I found a bunch of other fixes and improvements and customisations that I could implement.
 
 ## Improvements
 * The sensor stabilisation setting is renamed to *Manual Focal Length* to make it look and feel more generic since we're using that setting for more purposes
@@ -26,7 +32,7 @@ When you use Aperture Priority mode with Auto-ISO, it should select a best shutt
 * Fix Sony's filesystem driver glue layers:
 	+ Write timezone fields to exFAT metadata
 	+ Allow lowercase filenames to be opened
-	+ It still doesn't filenames longer than 8.3
+	+ (It still doesn't allow filenames longer than 8.3)
 * Update the Level view to also have the Histogram on the same screen.
 	+ [People have](https://www.dpreview.com/forums/threads/a7i-evf-with-both-histogram-and-level.4822662/) [been asking](https://www.reddit.com/r/SonyAlpha/comments/vx4vjy/comment/n5l3lb5/) [for this ](https://ca.community.sony.com/s/question/0D54O00006v8fOQSAY/sony-a7-series-incorporate-histogram-and-level-on-same-screen?language=en_US) [across many](https://www.reddit.com/r/SonyAlpha/comments/1hnrdmb/level_and_hist_on_displayevf_with_a6700/) [Sony Alpha](https://www.dpreview.com/forums/threads/showing-both-level-and-histogram-in-viewfinder-for-a6400.4430248/#post-63143887) [models for](https://www.dpreview.com/forums/threads/a6500-histogram-and-level-at-same-time.4115862/) [14 years](https://www.dpreview.com/forums/threads/no-level-and-histogram-at-the-same-time-nex7.3234071/)!
 * Custom color for focus peaking
@@ -73,6 +79,20 @@ All settings are optional, the `[config]` settings default to `on`. Values canno
 ## Installation
 
 You'll need tools from the [PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE/) project to install this app. See the [Usage chapter in their readme](https://github.com/ma1co/Sony-PMCA-RE#usage).
+
+## In case of emergency
+It shouldn't happen, but if the camera ever freezes or keeps rebooting, you can try this.
+
+1. Turn off the camera with the power switch.
+2. Remove the battery, SD card, and any USB cable.
+3. Turn on the camera without SD card. The patcher should not run.
+4. Optionally remove the app using `Menu -> Application List -> Application Management`.
+
+The app doesn't change any system files and only runs in-memory patches. So, acold boot should always restore the camera to stock. However, the app autostarts and then quickly starts patching again. If any patch leads to a crash, then that behaviour could effectively result in a reboot loop.
+
+So for safety, the app checks the precense of the SD card first, and refuses to run if it isn't. So ejecting the card and rebooting works as an emergency stop button.
+
+However, the power switch doesn't reboot the camera. It only suspends or wakes it. So you'll have to **pull the battery to actually reboot the camera.** And it can remain suspended when powered from USB, so unplug that too.
 
 ## Some background
 

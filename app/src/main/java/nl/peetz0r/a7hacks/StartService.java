@@ -298,7 +298,7 @@ public class StartService extends Service {
         long iniFs = 0;                        // when it was started for reading A7HACKS.INI (0: not for this read)
         String fsLogged = null;                // its status as last logged
         final String clockOld = Starter.clockStatus();   // an answer from before (a restart): not news
-        AppLog.add("started");
+        AppLog.add("Services started");
         boolean peakingDone = false;           // focus peaking's custom colour handed to the helper (after A7HACKS.INI)
         long lastPeakingCheck = 0;             // when its file was last looked for
         boolean labelRan = false;              // the label loop has run (so it is the one to put Sony's labels back)
@@ -334,7 +334,7 @@ public class StartService extends Service {
                 cardIn = in;
                 if (in) cardSeen = true;
                 if (cardBack && profiles != null) {
-                    AppLog.add("SD card back: reading A7HACKS.INI again");
+                    AppLog.add("SD card back: reading A7HACKS.INI");
                     profiles = null;
                     writer = new LensWriter(setting, lookup, tool, log);
                     loggedStopped = false;
@@ -345,7 +345,7 @@ public class StartService extends Service {
                 // (log times right from the start), the file system patches, A7HACKS.INI, and the rest.
                 if (!in) {
                     if (!loggedWaitSd) {
-                        AppLog.add("waiting for the SD card: nothing starts without one");
+                        AppLog.add("waiting for the SD card");
                         loggedWaitSd = true;
                     }
                     try { Thread.sleep(1000); } catch (InterruptedException e) { return; }

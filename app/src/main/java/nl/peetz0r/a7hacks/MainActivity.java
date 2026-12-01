@@ -67,6 +67,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        // Having this line makes the activity do its first
+        // render earlier, improving perceptual performance
+        AppLog.add("MainActivity started");
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(16, 12, 16, 12);
@@ -79,7 +84,7 @@ public class MainActivity extends Activity {
         frame.setPadding(1, 1, 1, 1);
         final ScrollView sv = new ScrollView(this);
         logScroll = sv;
-        sv.setBackgroundColor(0xFF101010);
+        sv.setBackgroundColor(0xFF202020);
         logView = new TextView(this);
         logView.setTextSize(12);
         logView.setTypeface(Fonts.mono(this));             // the log: a monospaced font (Fira Mono)
@@ -146,6 +151,7 @@ public class MainActivity extends Activity {
             bar.setDisplayShowTitleEnabled(true);
             clock = new TextView(this);
             Fonts.comic(clock, false);
+            clock.setTextColor(0xFFFFFFFF);
             clock.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);   // as the title (Holo's action bar title: 18sp)
             clock.setPadding(0, 0, 16, 0);
             bar.setCustomView(clock, new ActionBar.LayoutParams(ActionBar.LayoutParams.WRAP_CONTENT,
@@ -208,7 +214,11 @@ public class MainActivity extends Activity {
             shownLog = v;
             logView.setText(AppLog.text());
             logScroll.post(new Runnable() {
-                public void run() { logScroll.fullScroll(View.FOCUS_DOWN); }
+                public void run() {
+                    // do not use fullScroll(View.FOCUS_DOWN), it steals focus which is especially
+                    // annoying with button navigation on a non-touch device
+                    logScroll.smoothScrollBy(0, 1000); // 1000 should be enough. probably. who knows.
+                }
             });
         }
     }

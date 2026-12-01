@@ -18,6 +18,10 @@ final class Fonts {
     private static Typeface comic, comicBold, mono;
     private static boolean loaded;
 
+    // Sony stretches its font to 0.7x by default. It looks bad, but they do have a point.
+    // Setting it t 1.0x is too wide. So we compromise and set it to 0.85x.
+    private static final float STRETCH_FACTOR = 0.85f;
+
     private Fonts() {}
 
     private static synchronized void load(Context c) {
@@ -42,7 +46,7 @@ final class Fonts {
         Typeface f = bold ? comicBold(t.getContext()) : comic(t.getContext());
         if (f != null) t.setTypeface(f);
         else if (bold) t.setTypeface(null, Typeface.BOLD);
-        t.setTextScaleX(1.0f);
+        t.setTextScaleX(STRETCH_FACTOR);
     }
 
     /** text in Comic as styled text, for views we can't set a typeface on (titles) */
@@ -66,7 +70,7 @@ final class Fonts {
             View v = a.getWindow().getDecorView().findViewById(id);
             if (v instanceof TextView) {
                 ((TextView) v).setTypeface(f);
-                ((TextView) v).setTextScaleX(1.0f);
+                ((TextView) v).setTextScaleX(STRETCH_FACTOR);
             }
         }
     }
@@ -79,7 +83,7 @@ final class Fonts {
             Typeface old = p.getTypeface();
             int style = old != null ? old.getStyle() & ~face.getStyle() : 0;
             p.setTypeface(face);
-            p.setTextScaleX(1.0f);
+            p.setTextScaleX(STRETCH_FACTOR);
             if ((style & Typeface.BOLD) != 0) p.setFakeBoldText(true);
         }
         @Override public void updateDrawState(TextPaint p) { apply(p); }

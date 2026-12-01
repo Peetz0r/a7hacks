@@ -1,10 +1,14 @@
 package nl.peetz0r.a7hacks;
 
+import android.app.ActionBar;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.graphics.drawable.Icon;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.Menu;
+import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
@@ -12,6 +16,7 @@ import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ListPopupWindow;
 import android.widget.ListView;
@@ -61,8 +66,8 @@ public class SettingsActivity extends Activity {
     private String zone;                 // the timezone as it is now ("Europe/Amsterdam"), or null
     private String text;                 // A7HACKS.INI as it is now (null: there is none)
     private String unreadable;           // its name, when it is there but can't be read
-    private Button apply;
-    private Button cancel;
+    private ImageButton apply;
+    private ImageButton cancel;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -84,33 +89,32 @@ public class SettingsActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        LinearLayout bottom = new LinearLayout(this);
-        bottom.setGravity(Gravity.RIGHT);
-        bottom.setPadding(16, 0, 16, 8);
-        apply = new Button(this);
-        apply.setText("Apply");
-        Fonts.comic(apply, false);
+        apply = new ImageButton(this);
+        apply.setImageResource(android.R.drawable.ic_menu_save);
         apply.setLayerType(View.LAYER_TYPE_SOFTWARE, null);     // see About's OK: an even focused background
         apply.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { apply(); }
         });
 
-        cancel = new Button(this);
-        cancel.setText("Cancel");
-        Fonts.comic(cancel, false);
+        cancel = new ImageButton(this);
+        cancel.setImageResource(android.R.drawable.ic_menu_close_clear_cancel);
         cancel.setLayerType(View.LAYER_TYPE_SOFTWARE, null);     // see About's OK: an even focused background
         cancel.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { finish(); }
         });
 
-        bottom.addView(cancel);
-        bottom.addView(apply);
-        root.addView(bottom);
-        setContentView(root);
-        Fonts.title(this, "Settings");
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setGravity(Gravity.RIGHT);
+        buttons.addView(cancel);
+        buttons.addView(apply);
+
+        ActionBar ab =  getActionBar();
+        ab.setCustomView(buttons, new ActionBar.LayoutParams(ActionBar.LayoutParams.WRAP_CONTENT,
+                ActionBar.LayoutParams.MATCH_PARENT, Gravity.RIGHT | Gravity.CENTER_VERTICAL));
+        ab.setDisplayShowCustomEnabled(true);
+
+        setContentView(scroll);
+        Fonts.title(this, getText(R.string.app_name) + "    " + getTitle());
 
         showZone(zone);
         if (zoneCache == null && SummerTime.zoneNames != null) zoneCache = byArea(SummerTime.zoneNames);

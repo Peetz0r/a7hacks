@@ -19,7 +19,7 @@
         </activity>
 
         <activity android:name="nl.peetz0r.a7hacks.SettingsActivity"
-                  android:label="Settings"
+                  android:label="@string/settings"
                   android:theme="@style/A7hacks" />
 
         <service android:name="nl.peetz0r.a7hacks.StartService" />

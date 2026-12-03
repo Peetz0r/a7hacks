@@ -86,6 +86,12 @@ def buildHelper = tasks.register('buildHelper', Exec) {
         args '-DA7_BUILT="' + utcNow() + '"'
         logger.lifecycle("liba7hacks.so with $executable")
     }
+    // A new helper: the APKs built so far go. The Android plugin packs debug APKs incrementally, and a changed
+    // entry this big (~4.5 MB packed) went in at the end with the old one's room left empty: the APK grew by that
+    // much with every helper change. With its output gone, Gradle has the packaging done anew, from scratch.
+    doLast {
+        delete layout.buildDirectory.dir('outputs/apk')
+    }
 }
 android.sourceSets.main.jniLibs.srcDirs += helperDir.get().asFile
 tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn buildHelper }

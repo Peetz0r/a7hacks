@@ -3,7 +3,8 @@ package nl.peetz0r.a7hacks;
 import java.util.Map;
 
 /**
- * The switches in A7HACKS.INI's [config]: which groups of changes are wanted, each on (the default) or off:
+ * The switches in A7HACKS.INI's [config]: which groups of changes are wanted, each on or off. The default is on,
+ * but for font and accentcolor: the biggest changes, and only for looks (DEFAULT_OFF).
  *
  *   font        the UI font, the icons' lettering, the lettering in the pictures: Comic Relief
  *   accentcolor Sony's orange accent in green (warnings red, the level blue): pictures and text colours
@@ -26,23 +27,29 @@ final class Switches {
     /** what the label loop looks after */
     static final int[] LABEL_LOOP = {LENS, PEAKING};
 
+    /** the switches that are off unless A7HACKS.INI says on (also the helper's default: SW_DEFAULT) */
+    static final int[] DEFAULT_OFF = {FONT, ACCENT};
+
     private final boolean[] on = new boolean[NAMES.length];
 
-    /** Every switch on (no A7HACKS.INI, or none of them in it). */
-    static Switches all() {
+    /** Each switch as its default (no A7HACKS.INI, or none of them in it): on, but those in DEFAULT_OFF. */
+    static Switches defaults() {
         Switches s = new Switches();
         for (int g = 0; g < s.on.length; g++) s.on[g] = true;
+        for (int g : DEFAULT_OFF) s.on[g] = false;
         return s;
     }
 
-    /** From the [config] options: each on, off or missing (on); anything else is logged and counts as on. */
+    /** From the [config] options: each on, off or missing (its default); anything else is logged and counts as
+     *  missing. */
     static Switches from(Map<String, String> options, Log log) {
-        Switches s = all();
+        Switches s = defaults();
         for (int g = 0; g < NAMES.length; g++) {
             String v = options.get(NAMES[g]);
-            if (v == null || v.equals("on")) continue;
-            if (v.equals("off")) s.on[g] = false;
-            else log.log("A7HACKS.INI: " + NAMES[g] + " = " + v + "? (on or off), using on");
+            if (v == null) continue;
+            if (v.equals("on")) s.on[g] = true;
+            else if (v.equals("off")) s.on[g] = false;
+            else log.log("A7HACKS.INI: " + NAMES[g] + " = " + v + "? (on or off), using " + (s.on[g] ? "on" : "off"));
         }
         return s;
     }

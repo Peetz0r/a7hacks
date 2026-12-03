@@ -278,8 +278,9 @@ static void exstatus(const char *s) { statusto(EXSTATUS, EXSTATUS ".t", s); }
 /* ---- the switches ----
  * Which groups of changes are wanted: A7HACKS.INI's [config] (font, accentcolor, time24, manuallens, displevel, peaking,
  * filesystem; the app reads it), as the names of the groups that are on in /android/dev/a7hacks.on (RAM), written
- * by the app, e.g. "font accent time24 manuallens displevel peaking filesystem". No file: all on (so before the
- * app has read A7HACKS.INI, and when a loop is started by hand). Each loop reads it when it starts and puts the
+ * by the app, e.g. "font accent time24 manuallens displevel peaking filesystem". No file: the defaults, all on
+ * but font and accentcolor (SW_DEFAULT, as the app's Switches.DEFAULT_OFF; so before the app has read A7HACKS.INI,
+ * and when a loop is started by hand). Each loop reads it when it starts and puts the
  * camera's own back for a group that is off; the app starts a loop again when its switches change, or runs its
  * restore when all of them are off. Only the pictures can't go back (see pics.c, picvar).
  *   font        the UI font, the icons' lettering, the lettering in the pictures (and their warning signs)
@@ -298,16 +299,17 @@ static void exstatus(const char *s) { statusto(EXSTATUS, EXSTATUS ".t", s); }
 #define SW_PEAKING 32u
 #define SW_FS 64u
 #define SW_ALL 127u
+#define SW_DEFAULT (SW_ALL & ~(SW_FONT | SW_ACCENT))
 static const char *const swnames[] = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem"};
-static u32 sw = SW_ALL;
+static u32 sw = SW_DEFAULT;
 static u32 swkept;                        /* switched off, but kept on: see font() (status wf, wa) */
 static void swread(void) {
     char t[160];
     int f = sc(SYS_OPEN, (long)SWFILE, 0, 0, 0, 0);
-    if (f < 0) { sw = SW_ALL; return; }
+    if (f < 0) { sw = SW_DEFAULT; return; }
     int n = sc(SYS_READ, f, (long)t, sizeof t - 1, 0, 0);
     sc(SYS_CLOSE, f, 0, 0, 0, 0);
-    if (n < 0) { sw = SW_ALL; return; }
+    if (n < 0) { sw = SW_DEFAULT; return; }
     u32 v = 0;
     for (int i = 0; i < n; ) {
         while (i < n && (t[i] == ' ' || t[i] == '\n' || t[i] == '\r' || t[i] == '\t')) i++;
@@ -2925,8 +2927,8 @@ static const char usage[] =
     "                                                stale; --list: and list, with pictures, the glyphs drawn since;\n"
     "                                                --all: look in every process, not just the UI)\n"
     "\n"
-    "The patchers do what /android/dev/a7hacks.on switches on (the app writes it from A7HACKS.INI; no file: all;\n"
-    "see \"the switches\" in native/a7hacks.c).\n"
+    "The patchers do what /android/dev/a7hacks.on switches on (the app writes it from A7HACKS.INI; no file:\n"
+    "all but font and accentcolor; see \"the switches\" in native/a7hacks.c).\n"
     "\n"
     "Each mode is described in native/a7hacks.c: the comment at the top, and the one above its code. The answer\n"
     "is one line on stdout (the lens modes also write it to /android/dev/a7hacks.st); the patchers report to\n"

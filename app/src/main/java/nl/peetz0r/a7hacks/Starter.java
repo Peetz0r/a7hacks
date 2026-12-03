@@ -74,7 +74,8 @@ public class Starter {
         Shell.exec(cmd);
     }
 
-    /** No switches file: a loop started now does everything (until A7HACKS.INI is read and says otherwise). */
+    /** No switches file: a loop started now does the defaults (all but font and accentcolor, until A7HACKS.INI is
+     *  read and says otherwise). */
     static void clearSwitches() throws NativeException {
         Shell.exec("rm -f /android/dev/a7hacks.on");
     }

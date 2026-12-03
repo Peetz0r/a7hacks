@@ -144,7 +144,7 @@ public class StartService extends Service {
         }
         switches = used != null ? Switches.from(options, new Switches.Log() {
             public void log(String line) { AppLog.add(line); }
-        }) : Switches.all();
+        }) : Switches.defaults();
         timezoneWanted = options.get("timezone");
         profiles = p;
         lastProfiles = p;
@@ -393,7 +393,7 @@ public class StartService extends Service {
                 //     with their offset from UTC: a root loop of their own, its switch "filesystem"). Which goes first
                 //     depends on the card (a directory listing works without the patch, opening a name not stored in
                 //     capitals doesn't): A7HACKS.INI in capitals is read first, and decides; a7hacks.ini in another
-                //     case needs the patch first (everything on until it is read: no switches file), and is read once
+                //     case needs the patch first (the defaults until it is read: no switches file), and is read once
                 //     the loop's first pass is done, or after 10 s without (then it can't be opened).
                 Switches sw = switches;
                 if (profiles == null) {

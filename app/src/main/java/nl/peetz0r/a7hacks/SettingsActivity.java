@@ -174,7 +174,7 @@ public class SettingsActivity extends Activity {
         }
         zone = StartService.timezoneWanted;
         Switches s = StartService.switches;
-        return s != null ? s : Switches.all();
+        return s != null ? s : Switches.defaults();
     }
 
     private TextView header(String s) {
@@ -341,7 +341,7 @@ public class SettingsActivity extends Activity {
     }
 
     private void apply() {
-        final Switches sw = Switches.all();
+        final Switches sw = Switches.defaults();
         for (int g = 0; g < boxes.length; g++) if (boxes[g] != null) sw.set(g, boxes[g].isChecked());
         final String tz = chosenZone();
         apply.setEnabled(false);

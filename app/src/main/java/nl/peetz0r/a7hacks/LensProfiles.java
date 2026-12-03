@@ -20,8 +20,8 @@ import java.util.TreeMap;
  * model -> EXIF LensModel (at most 64 bytes), aperture -> MaxApertureValue. Both are optional; the focal length
  * itself always comes from the section name. Other keys are ignored.
  *
- * Options go in a [config] section: the switches, each on (the default) or off (Switches.java says what each
- * one does):
+ * Options go in a [config] section: the switches, each on or off (the default: on, but font and accentcolor off;
+ * Switches.java says what each one does):
  *
  *   [config]
  *   font = on           # Comic Relief: the menu font, the icons' and the pictures' lettering

@@ -1,44 +1,97 @@
 package nl.peetz0r.a7hacks;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
- * A7HACKS.INI with a new [config] section (the settings screen's): the switches, each on or off, and the timezone.
- * Everything else stays as it was, the lenses with their comments too; the old [config] section goes (its comments
- * with it), and the new one takes its place, or goes first if there was none. Pure Java, so it can be tested on a PC.
+ * A7HACKS.INI with the settings screen's values in its [config] section: the switches, each on or off, and the
+ * timezone. Only the values change; everything else stays as it was, comments included (a comment after a value
+ * keeps its column where it can), and so do the lenses. A key that isn't there yet goes at the end of the [config]
+ * section, a section that isn't there yet goes first; with no timezone its lines go. Pure Java, so it can be tested
+ * on a PC.
  */
 final class IniFile {
     private IniFile() {}
 
     /** text: the file as it is (null: there is none); timezone: null or empty for none. */
     static String withConfig(String text, Switches sw, String timezone) {
-        List<String> block = new ArrayList<String>();
-        block.add("[config]");
-        for (int g = 0; g < Switches.NAMES.length; g++) block.add(Switches.NAMES[g] + " = " + (sw.get(g) ? "on" : "off"));
-        if (timezone != null && timezone.length() > 0) block.add("timezone = " + timezone);
-        block.add("");
-        List<String> out = new ArrayList<String>();
-        boolean inConfig = false, done = false;
+        Map<String, String> values = new HashMap<String, String>();     // key (lower case) -> new value, in order:
+        List<String> keys = new ArrayList<String>();
+        for (int g = 0; g < Switches.NAMES.length; g++) {
+            keys.add(Switches.NAMES[g]);
+            values.put(Switches.NAMES[g].toLowerCase(), sw.get(g) ? "on" : "off");
+        }
+        boolean zone = timezone != null && timezone.length() > 0;
+        keys.add("timezone");
+        if (zone) values.put("timezone", timezone);
+
         String[] lines = text == null ? new String[0] : text.split("\r?\n", -1);
+        if (lines.length > 0 && lines[lines.length - 1].length() == 0)      // the last line's newline
+            lines = java.util.Arrays.copyOf(lines, lines.length - 1);
+        List<String> out = new ArrayList<String>();
+        Set<String> seen = new HashSet<String>();
+        boolean inConfig = false, hadConfig = false;
+        int end = -1;                    // where the first [config] section's content ends in out (missing keys go there)
         for (String raw : lines) {
             String line = LensProfiles.clean(raw);
             if (line.startsWith("[") && line.endsWith("]")) {
+                if (inConfig && end < 0) end = lastContent(out);
                 inConfig = line.substring(1, line.length() - 1).trim().equalsIgnoreCase("config");
-                if (inConfig) {
-                    if (!done) { out.addAll(block); done = true; }
+                hadConfig |= inConfig;
+                out.add(raw);
+                continue;
+            }
+            int eq = line.indexOf('=');
+            if (inConfig && eq >= 0) {
+                String key = line.substring(0, eq).trim().toLowerCase();
+                if (key.equals("timezone") && !zone) continue;      // None: the line goes
+                if (values.containsKey(key)) {
+                    out.add(withValue(raw, values.get(key)));
+                    seen.add(key);
                     continue;
                 }
             }
-            if (!inConfig) out.add(raw);
+            out.add(raw);
         }
-        if (!done) out.addAll(0, block);
+        if (inConfig && end < 0) end = lastContent(out);
+
+        List<String> missing = new ArrayList<String>();
+        for (String k : keys)
+            if (values.containsKey(k.toLowerCase()) && !seen.contains(k.toLowerCase()))
+                missing.add(k + " = " + values.get(k.toLowerCase()));
+        if (!hadConfig) {
+            List<String> block = new ArrayList<String>();
+            block.add("[config]");
+            block.addAll(missing);
+            block.add("");
+            out.addAll(0, block);
+        } else out.addAll(end, missing);
+
         StringBuilder b = new StringBuilder();
-        for (int i = 0; i < out.size(); i++) {
-            if (i > 0) b.append('\n');
-            b.append(out.get(i));
-        }
-        String r = b.toString();
-        return r.endsWith("\n") ? r : r + "\n";
+        for (String l : out) b.append(l).append('\n');
+        return b.toString();
+    }
+
+    /** after the last line in out that isn't empty (so new keys go before the blank lines that end a section) */
+    private static int lastContent(List<String> out) {
+        int i = out.size();
+        while (i > 0 && out.get(i - 1).trim().length() == 0) i--;
+        return i;
+    }
+
+    /** "key = old    # comment" with the new value; the comment stays in its column if there is room (else one space
+     *  after the value) */
+    private static String withValue(String raw, String value) {
+        int eq = raw.indexOf('=');
+        int hash = raw.indexOf('#', eq);
+        String head = raw.substring(0, eq + 1) + " " + value;
+        if (hash < 0) return head;
+        StringBuilder b = new StringBuilder(head);
+        do b.append(' '); while (b.length() < hash);
+        return b.append(raw.substring(hash)).toString();
     }
 }

@@ -40,7 +40,7 @@ import java.util.TreeMap;
 
 /**
  * The settings: A7HACKS.INI's switches as checkboxes and its timezone as two lists (area, then place). Apply writes
- * them into A7HACKS.INI (IniFile: a new [config] section, the lenses left as they are) and restarts, as the main
+ * them into A7HACKS.INI (IniFile: only the values in [config] change, comments and lenses stay) and restarts, as the main
  * screen's Restart does, which reads it again. The file is written by root (the camera's SD card layer, under the
  * name it already has), the only file on the card the app writes.
  */

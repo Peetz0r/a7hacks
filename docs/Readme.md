@@ -41,7 +41,7 @@ Those frustrations lead me to this project, and while working on it I found a bu
 ## Customisations
 Warning: these are silly, but they can be disabled
 * The UI font is now Comic Relief (a very close clone of Comic Sans)
-* The accent color is now green instead of orange (yes I am considering vinyl wrapping the colored ring around the lens mount too)
+* The accent color is now configurable
 
 ## Screenshots
 
@@ -59,22 +59,21 @@ Warning: these are silly, but they can be disabled
 Create a file `A7hacks.ini` with the following contents on the SD card root:
 ```
 [config]
-font = on                         # Univers → Comic Relief
-accentcolor = on                  # Orange → Green (warnings red, level blue)
-time24 = on                       # 24 h time notation regardless of selected date notation
+font = off                        # Univers → Comic Relief. For different fonts, see Generate.md
+accentcolor = off                 # Any hue shift you'd like, or 'off'
+time24 = on                       # 24h time notation regardless of selected date notation
 manuallens = on                   # Features that make vintage/adapted lenses more usable
 displevel = on                    # DISP mode Level also shows Histogram
 peaking = on                      # Custom Focus Peaking color
 filesystem = on                   # File names are case insensitive and preserving, file times are timezone aware
-summertime = on                   # Automatically toggle DST for your timezone
-timezone = Europe/Amsterdam       # Your timezone
+timezone = Europe/Amsterdam       # Automatically toggle DST for your timezone, in the form of 'Europe/Amsterdam'
 
 [135]                             # Focal length of the lens, this has to be a value available in the menu
 model = Yashica ML 135mm f/2.8    # Name of the lens as it should appear in the EXIF field LensModel
 aperture = 2.8                    # Widest aperture of the lens, appears in the EXIF field MaxApertureValue
 ```
 
-All settings are optional, the `[config]` settings default to `on`. Values cannot contain `#` anywhere.
+All settings are optional, the `[config]` settings default to the values in the example above. Values cannot contain `#` anywhere.
 
 ## Installation
 

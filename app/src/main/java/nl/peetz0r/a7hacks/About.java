@@ -77,7 +77,7 @@ final class About {
         ok.setPadding(42, ok.getPaddingTop(), 42, ok.getPaddingBottom());
         // drawn into a layer of its own first: Holo's focused background is translucent, and drawn straight onto
         // the dialog, Skia blends its stretched centre one unit darker than its edges, which the camera's display
-        // (6 bits per colour) shows as a darker rectangle around the text. Onto an empty layer, then blended as a
+        // (4 bits per colour) shows as a darker rectangle around the text. Onto an empty layer, then blended as a
         // whole, it comes out even.
         ok.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
         LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,

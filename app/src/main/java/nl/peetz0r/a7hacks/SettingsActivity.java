@@ -92,14 +92,12 @@ public class SettingsActivity extends Activity {
 
         apply = new ImageButton(this);
         apply.setImageResource(android.R.drawable.ic_menu_save);
-        apply.setLayerType(View.LAYER_TYPE_SOFTWARE, null);     // see About's OK: an even focused background
         apply.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { apply(); }
         });
 
         cancel = new ImageButton(this);
         cancel.setImageResource(android.R.drawable.ic_menu_close_clear_cancel);
-        cancel.setLayerType(View.LAYER_TYPE_SOFTWARE, null);     // see About's OK: an even focused background
         cancel.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { finish(); }
         });
@@ -193,7 +191,6 @@ public class SettingsActivity extends Activity {
         c.setTextSize(15);
         Fonts.comic(c, false);
         c.setChecked(sw.get(g));
-        c.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
         boxes[g] = c;
         return c;
     }
@@ -260,8 +257,7 @@ public class SettingsActivity extends Activity {
 
     /** A list to choose from, looking like a Holo spinner. Not a Spinner: its drop-down list is a window of its own
      *  that no key of ours reaches, so MENU wouldn't close it, and its highlight is drawn unevenly on the camera.
-     *  This one opens a drop-down list of our own (ListPopupWindow) which MENU and the half-press close, drawn in
-     *  software (see About's OK: an even focused background). */
+     *  This one opens a drop-down list of our own (ListPopupWindow) which MENU and the half-press close. */
     private final class Picker {
         final Button button = new Button(SettingsActivity.this, null, android.R.attr.spinnerStyle);
         List<String> items = new ArrayList<String>();
@@ -274,7 +270,6 @@ public class SettingsActivity extends Activity {
             button.setSingleLine(true);
             button.setFocusable(true);       // the spinner style doesn't say so (a Spinner sets it itself): without
                                              // this the camera's keys go past it
-            button.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
             button.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) { open(); }
             });
@@ -306,7 +301,6 @@ public class SettingsActivity extends Activity {
             });
             w.show();
             ListView lv = w.getListView();
-            lv.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
             // Holo's highlight is a translucent nine-patch that the camera still drew with a darker middle (the panel
             // has 4 bits per colour): a plain one in its colour instead, (49, 110, 133), which the panel shows as the
             // highlight's own (51, 102, 136)

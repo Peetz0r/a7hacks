@@ -31,15 +31,15 @@ import java.util.TreeMap;
  *   displevel = on      # DISP's Level with the histogram
  *   peaking = on        # focus peaking's "Custom" colour instead of Yellow
  *   filesystem = on     # SD card: file names in any case, files' offset from UTC
- *   summertime = on     # the summer time switch (with a timezone, below)
  *
  * A change takes effect when the card goes back in (or at Restart); the pictures (font, accentcolor) only fully once the
  * camera starts afresh (battery and USB out).
  *
  * and one that isn't on or off:
  *
- *   timezone = Europe/Amsterdam   # IANA time zone name: the camera's summer time switch is kept as its rules
- *                                 # say (SummerTime.java); without it, the switch is left alone
+ *   timezone = Europe/Amsterdam   # IANA time zone name: the camera's Area and summer time are kept as its
+ *                                 # rules say (SummerTime.java); off (or none, or a name tzdata doesn't know):
+ *                                 # the camera's time zone is left alone
  */
 public final class LensProfiles {
     public static final class Profile {

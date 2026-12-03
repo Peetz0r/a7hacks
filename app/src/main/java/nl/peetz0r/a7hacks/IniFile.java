@@ -11,13 +11,13 @@ import java.util.Set;
  * A7HACKS.INI with the settings screen's values in its [config] section: the switches, each on or off, and the
  * timezone. Only the values change; everything else stays as it was, comments included (a comment after a value
  * keeps its column where it can), and so do the lenses. A key that isn't there yet goes at the end of the [config]
- * section, a section that isn't there yet goes first; with no timezone its lines go. Pure Java, so it can be tested
- * on a PC.
+ * section, a section that isn't there yet goes first; no timezone is "timezone = off"; keys that were switches once
+ * (Switches.GONE) go. Pure Java, so it can be tested on a PC.
  */
 final class IniFile {
     private IniFile() {}
 
-    /** text: the file as it is (null: there is none); timezone: null or empty for none. */
+    /** text: the file as it is (null: there is none); timezone: null or empty for off. */
     static String withConfig(String text, Switches sw, String timezone) {
         Map<String, String> values = new HashMap<String, String>();     // key (lower case) -> new value, in order:
         List<String> keys = new ArrayList<String>();
@@ -25,9 +25,8 @@ final class IniFile {
             keys.add(Switches.NAMES[g]);
             values.put(Switches.NAMES[g].toLowerCase(), sw.get(g) ? "on" : "off");
         }
-        boolean zone = timezone != null && timezone.length() > 0;
         keys.add("timezone");
-        if (zone) values.put("timezone", timezone);
+        values.put("timezone", timezone != null && timezone.length() > 0 ? timezone : "off");
 
         String[] lines = text == null ? new String[0] : text.split("\r?\n", -1);
         if (lines.length > 0 && lines[lines.length - 1].length() == 0)      // the last line's newline
@@ -48,7 +47,7 @@ final class IniFile {
             int eq = line.indexOf('=');
             if (inConfig && eq >= 0) {
                 String key = line.substring(0, eq).trim().toLowerCase();
-                if (key.equals("timezone") && !zone) continue;      // None: the line goes
+                if (java.util.Arrays.asList(Switches.GONE).contains(key)) continue;    // not a switch any more
                 if (values.containsKey(key)) {
                     out.add(withValue(raw, values.get(key)));
                     seen.add(key);

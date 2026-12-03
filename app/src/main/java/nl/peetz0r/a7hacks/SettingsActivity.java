@@ -45,21 +45,20 @@ import java.util.TreeMap;
  * name it already has), the only file on the card the app writes.
  */
 public class SettingsActivity extends Activity {
-    private static final String NONE = "None", OTHER = "Other";
+    private static final String OTHER = "Other";
     private static final int HIGHLIGHT = 0xFF316E85;     // the drop-down lists' chosen line (see Picker.open)
 
     /** the switches that take effect at once, in this order, and their labels */
-    private static final int[] NOW = {Switches.TIME24, Switches.LENS, Switches.DISP, Switches.PEAKING, Switches.FS,
-        Switches.SUMMER};
+    private static final int[] NOW = {Switches.TIME24, Switches.LENS, Switches.DISP, Switches.PEAKING, Switches.FS};
     private static final String[] NOW_LABELS = {"24-hour clock", "Vintage lens improvements",
-        "Histogram on Level display", "Custom focus peaking color", "Filesystem driver fixes",
-        "Automatically set DST"};
+        "Histogram on Level display", "Custom focus peaking color", "Filesystem driver fixes"};
     /** the ones that need a cold boot (the pictures can't go back before) */
     private static final int[] COLD = {Switches.FONT, Switches.ACCENT};
     private static final String[] COLD_LABELS = {"Comic font", "Green accent color"};
 
     private final CheckBox[] boxes = new CheckBox[Switches.NAMES.length];
     private Picker areaList, placeList;
+    private CheckBox tzBox;              // "Automatic timezone handling": off is timezone = off
     private final TreeMap<String, List<String>> zones = new TreeMap<String, List<String>>();   // area -> places
     private boolean zonesRead;           // the names are in (before: Apply leaves the timezone as it is)
     /** the zone names, read once per process (or taken from the summer time switch, which reads them anyway) */
@@ -81,10 +80,8 @@ public class SettingsActivity extends Activity {
         list.addView(header("Settings"));
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         p.setMargins(0, -8, 0, -12);
-        for (int i = 0; i < NOW.length; i++) {
-            list.addView(box(NOW[i], NOW_LABELS[i], sw), p);
-            if (NOW[i] == Switches.SUMMER) list.addView(zoneRow());
-        }
+        for (int i = 0; i < NOW.length; i++) list.addView(box(NOW[i], NOW_LABELS[i], sw), p);
+        list.addView(zoneRow(p));
         list.addView(header("Disabling these settings requires a cold boot"));
         for (int i = 0; i < COLD.length; i++) list.addView(box(COLD[i], COLD_LABELS[i], sw), p);
         ScrollView scroll = new ScrollView(this);
@@ -152,7 +149,7 @@ public class SettingsActivity extends Activity {
     private void zonesIn(TreeMap<String, List<String>> z) {
         for (Map.Entry<String, List<String>> e : z.entrySet()) zones.put(e.getKey(), new ArrayList<String>(e.getValue()));
         zonesRead = true;
-        showZone(chosenZone());          // the lists, with what is chosen now
+        showZone(listZone());            // the lists, with what is chosen now
     }
 
     /** A7HACKS.INI's switches and timezone as they are in the file now (if it can't be read: as last read) */
@@ -170,6 +167,7 @@ public class SettingsActivity extends Activity {
         }
         if (options != null) {
             zone = options.get("timezone");
+            if (zone != null && zone.equalsIgnoreCase("off")) zone = null;      // shown as Off
             return Switches.from(options, new Switches.Log() { public void log(String line) { } });
         }
         zone = StartService.timezoneWanted;
@@ -195,16 +193,24 @@ public class SettingsActivity extends Activity {
         return c;
     }
 
-    /** "Time zone", the area and the place */
-    private View zoneRow() {
+    /** "Automatic timezone handling" (a checkbox: off is timezone = off), and below it the area and the place,
+     *  which can only be chosen while it is on */
+    private View zoneRow(LinearLayout.LayoutParams bp) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        tzBox = new CheckBox(this);
+        tzBox.setText("Automatic timezone handling");
+        tzBox.setTextSize(15);
+        Fonts.comic(tzBox, false);
+        tzBox.setChecked(zone != null);
+        tzBox.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(android.widget.CompoundButton b, boolean on) { showZone(listZone()); }
+        });
+        box.addView(tzBox, bp);
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(40, 0, 0, 4);
-        TextView l = new TextView(this);
-        l.setText("Time zone");
-        l.setTextSize(15);
-        Fonts.comic(l, false);
-        row.addView(l);
+        box.addView(row);
         areaList = new Picker();
         placeList = new Picker();
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -218,12 +224,12 @@ public class SettingsActivity extends Activity {
                 placeList.set(places, Math.max(places.indexOf(placeList.selected()), 0));
             }
         };
-        return row;
+        return box;
     }
 
-    /** the lists, with z chosen (null: None); before the names are read, only z itself */
+    /** the lists, with z chosen (null: the first one); before the names are read, only z itself */
     private void showZone(String z) {
-        String area = NONE, place = null;
+        String area = null, place = null;
         if (z != null && z.length() > 0) {
             int s = z.indexOf('/');
             area = s < 0 ? OTHER : z.substring(0, s);
@@ -233,21 +239,26 @@ public class SettingsActivity extends Activity {
             if (!ps.contains(place)) ps.add(place);      // a name this tzdata doesn't know (yet): kept as it is
         }
         List<String> areas = new ArrayList<String>();
-        areas.add(NONE);
         for (String a : zones.keySet()) if (!a.equals(OTHER)) areas.add(a);
         if (zones.containsKey(OTHER)) areas.add(OTHER);
+        if (area == null && !areas.isEmpty()) area = areas.get(0);
         areaList.set(areas, areas.indexOf(area));
         List<String> places = zones.get(area);
         if (places == null) places = new ArrayList<String>();
         placeList.set(places, place != null ? places.indexOf(place) : -1);
     }
 
-    /** the chosen time zone, or null (None); while the names aren't in yet, the one in the file */
-    private String chosenZone() {
+    /** the time zone the lists show (null: none); while the names aren't in yet, the one in the file */
+    private String listZone() {
         if (!zonesRead) return zone;
         String area = areaList.selected(), place = placeList.selected();
-        if (area == null || area.equals(NONE) || place == null) return null;
+        if (area == null || place == null) return null;
         return area.equals(OTHER) ? place : area + "/" + place;
+    }
+
+    /** the chosen time zone, or null for timezone = off (the checkbox off) */
+    private String chosenZone() {
+        return tzBox.isChecked() ? listZone() : null;
     }
 
     /** A list to choose from, looking like a Holo spinner. Not a Spinner: its drop-down list is a window of its own
@@ -274,7 +285,7 @@ public class SettingsActivity extends Activity {
             items = list;
             sel = i >= 0 && i < list.size() ? i : list.isEmpty() ? -1 : 0;
             button.setText(sel >= 0 ? list.get(sel) : "");
-            button.setEnabled(!list.isEmpty());
+            button.setEnabled(!list.isEmpty() && (tzBox == null || tzBox.isChecked()));
         }
 
         String selected() { return sel >= 0 && sel < items.size() ? items.get(sel) : null; }

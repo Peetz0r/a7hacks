@@ -145,7 +145,8 @@ public class StartService extends Service {
         switches = used != null ? Switches.from(options, new Switches.Log() {
             public void log(String line) { AppLog.add(line); }
         }) : Switches.defaults();
-        timezoneWanted = options.get("timezone");
+        String tz = options.get("timezone");                // off (or none): the camera's time zone is left alone
+        timezoneWanted = tz == null || tz.length() == 0 || tz.equalsIgnoreCase("off") ? null : tz;
         profiles = p;
         lastProfiles = p;
         if (used != null) AppLog.add("read " + used.getName() + ": " + p.size() + " lenses");
@@ -636,10 +637,10 @@ public class StartService extends Service {
                 }
                 // 2. the lens info (manuallens; off: applySwitches switched it off)
                 if (lensOn) writer.tick(SystemClock.elapsedRealtime());
-                // 3. summer time (A7HACKS.INI timezone): handed to its own thread (reading the built-in tzdata
+                // 3. the time zone (A7HACKS.INI timezone: the Area and summer time): handed to its own thread (reading the built-in tzdata
                 //    takes the camera some 17 s, and nothing else needs to wait for it), then once a minute, once
                 //    Linux's clock is the camera's
-                String tzw = sw.get(Switches.SUMMER) ? timezoneWanted : null;
+                String tzw = timezoneWanted;
                 if (!summerConfigured || (tzw == null ? summerZone != null : !tzw.equals(summerZone))) {
                     summer.configure(tzw);
                     summerZone = tzw;

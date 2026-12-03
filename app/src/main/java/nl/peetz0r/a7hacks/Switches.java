@@ -14,14 +14,18 @@ import java.util.Map;
  *   displevel   DISP's Level shows the histogram too
  *   peaking     focus peaking: the colour "Custom" instead of Yellow
  *   filesystem  SD card: file names in any case, the files' offset from UTC
- *   summertime  the summer time switch, kept as the timezone's rules say (only with a timezone)
  *
- * The helper gets all but summertime (the app's own) as the names of the ones on, in /android/dev/a7hacks.on
+ * (The camera's time zone, its Area and summer time, is set by "timezone" alone: an IANA name, or off; see
+ * SummerTime.)
+ *
+ * The helper gets them as the names of the ones on, in /android/dev/a7hacks.on
  * (see "the switches" in native/a7hacks.c). Pure Java, so it can be tested on a PC.
  */
 final class Switches {
-    static final String[] NAMES = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem", "summertime"};
-    static final int FONT = 0, ACCENT = 1, TIME24 = 2, LENS = 3, DISP = 4, PEAKING = 5, FS = 6, SUMMER = 7;
+    static final String[] NAMES = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem"};
+    static final int FONT = 0, ACCENT = 1, TIME24 = 2, LENS = 3, DISP = 4, PEAKING = 5, FS = 6;
+    /** keys that were switches once: A7HACKS.INI may still have them; Apply takes them out (IniFile) */
+    static final String[] GONE = {"summertime"};
     /** what the font loop looks after */
     static final int[] FONT_LOOP = {FONT, ACCENT, TIME24, LENS, DISP, PEAKING};
     /** what the label loop looks after */
@@ -73,11 +77,11 @@ final class Switches {
         return true;
     }
 
-    /** the helper's file: the names of the ones on, but summertime */
+    /** the helper's file: the names of the ones on */
     String words() {
         StringBuilder b = new StringBuilder();
         for (int g = 0; g < NAMES.length; g++)
-            if (on[g] && g != SUMMER) b.append(b.length() > 0 ? " " : "").append(NAMES[g]);
+            if (on[g]) b.append(b.length() > 0 ? " " : "").append(NAMES[g]);
         return b.toString();
     }
 

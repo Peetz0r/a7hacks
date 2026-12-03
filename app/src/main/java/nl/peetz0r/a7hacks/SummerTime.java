@@ -50,16 +50,20 @@ final class SummerTime {
 
     SummerTime(Context ctx) { this.ctx = ctx; }
 
-    /** From A7HACKS.INI (again after a restart): the zone's name, or null. Reads the tzdata again too. */
+    /** From A7HACKS.INI (again after a restart): the zone's name, or null. The tzdata already read stays (it holds
+     *  every zone; parsing it again takes ~6 s): readTzdata reads it again only when the card's TZ files changed. */
     synchronized void configure(String name) {
         zone = name == null || name.length() == 0 ? null : name;
-        tz = null;
-        source = null;
+        if (zone == null) {              // not needed any more: its memory back
+            tz = null;
+            source = null;
+        }
         stopped = false;
         logged = null;
         staleOffset = null;
         mismatches = 0;
-        inUse = zone == null ? "not used" : null;
+        inUse = zone == null ? "not used" : tz != null ? inUse : null;
+        if (tz != null) AppLog.add("summer time: tzdata " + inUse + " (read before)");
         if (zone == null) AppLog.add("summer time: left alone (summertime off, or no timezone in A7HACKS.INI)");
     }
 
@@ -290,11 +294,14 @@ final class SummerTime {
         if (sd == null || names == null) return null;
         java.util.Arrays.sort(names);
         StringBuilder b = new StringBuilder();
+        boolean lower = false;
         for (String n : names)
             if (isTzName(n.toUpperCase())) {
                 File f = new File(sd, n);
                 b.append(n).append(' ').append(f.length()).append(' ').append(f.lastModified()).append(';');
+                lower |= !n.equals(n.toUpperCase());
             }
+        if (lower) b.append(Starter.caseBlind() ? "any case" : "capitals only");    // whether those count (see load)
         return b.toString();
     }
 

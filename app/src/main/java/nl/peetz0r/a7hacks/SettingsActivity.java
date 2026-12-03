@@ -35,6 +35,7 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.TreeMap;
 
 /**
@@ -386,32 +387,47 @@ public class SettingsActivity extends Activity {
             return unreadable + " is on the SD card but can't be read now, so it isn't overwritten (file system: "
                 + Starter.fsStatus() + ")";
         String name = Starter.configName(sd);
+        boolean exists = name != null;
         if (name == null) name = "A7HACKS.INI";
         else if (!name.equals("A7HACKS.INI") && !Starter.caseBlind())
             return name + " can't be written now: the camera only opens A7HACKS.INI in capitals without the file"
                 + " system switch. Rename it to A7HACKS.INI on a PC.";
         boolean caps = !fs && !name.equals("A7HACKS.INI");     // to be renamed
+        String target = caps ? "A7HACKS.INI" : name;
         try {
-            File tmp = new File(getFilesDir(), "A7HACKS.INI.new");
+            File tmp = new File(getFilesDir(), "ini.new");
             FileOutputStream o = new FileOutputStream(tmp);
             try { o.write(ini.getBytes("UTF-8")); } finally { o.close(); }
             tmp.setReadable(true, false);
             String src = "'/android" + tmp.getAbsolutePath() + "'";
             String dir = "/android" + sd.getCanonicalPath();
-            // in capitals: the new file next to the old one first (the card makes new names capitals), then the old
-            // one aside and the new one in its place, and only then the old one gone: never without one of them
-            String cmd = caps
-                ? "cd '" + dir + "'&&cat " + src + ">A7HACKS.NEW&&mv '" + name + "' A7HACKS.OLD&&mv A7HACKS.NEW A7HACKS.INI&&rm A7HACKS.OLD"
-                : "cat " + src + " > '" + dir + "/" + name + "'";
+            // The new file next to the old one first (the card makes new names capitals), then the old one aside and
+            // the new one in its place, and only then the old one gone: never without one of them, never a half
+            // written one. Shell.exec only queues the command, so it says when it's done in WRITE_DONE (RAM), with a
+            // number of ours and the exit code; until then the temporary file stays (the command still reads it).
+            String token = Integer.toString(1 + new Random().nextInt(1000000));
+            String cmd = "cd '" + dir + "'&&rm -f A7HACKS.OLD&&cat " + src + ">A7HACKS.NEW"
+                + (exists ? "&&mv '" + name + "' A7HACKS.OLD&&mv A7HACKS.NEW '" + target + "'&&rm A7HACKS.OLD"
+                          : "&&mv A7HACKS.NEW '" + target + "'")
+                + ";echo " + token + " $?>/android/dev/a7hacks.wr";
             if (cmd.length() > Starter.MAX_COMMAND) return "Writing " + name + " failed: the command is too long";
             Shell.exec(cmd);
-            if (caps) name = "A7HACKS.INI";
-            String back = null;
-            for (int i = 0; i < 30 && !ini.equals(back); i++) {   // a moment, should the root command run on its own
-                if (i > 0) Thread.sleep(100);
-                back = read(new File(sd, name));
+            String done = null;
+            for (int i = 0; i < 300; i++) {     // up to 30 s: the root shell may still be busy with a restart
+                done = readDone(token);
+                if (done != null) break;
+                Thread.sleep(100);
             }
+            if (done == null)
+                return "Writing " + name + " didn't finish within 30 s (the root shell is busy?). It may still happen:"
+                    + " look at the SD card before you try again";
             tmp.delete();
+            if (!done.equals("0"))
+                return "Writing " + name + " failed (exit code " + done + "). If it's gone from the SD card, the old one"
+                    + " is A7HACKS.OLD and the new one A7HACKS.NEW";
+            String now = Starter.configName(sd);     // the card may have changed the name's case
+            name = now != null ? now : target;
+            String back = read(new File(sd, name));
             if (!ini.equals(back)) return "Writing " + name + " went wrong: it reads back differently";
             AppLog.add("settings: written to " + name + (caps ? " (renamed: the camera opens it in capitals only, with the"
                 + " file system switch off)" : ""));
@@ -420,6 +436,19 @@ public class SettingsActivity extends Activity {
             return "Writing " + name + " failed: " + t.getMessage();
         }
     }
+
+    /** /android/dev/a7hacks.wr, written by the root command when it's done: our number and its exit code. The exit
+     *  code when the number is ours, else null (not done yet, or an older one's). */
+    private static String readDone(String token) {
+        try {
+            String s = read(WRITE_DONE).trim();
+            return s.startsWith(token + " ") ? s.substring(token.length() + 1).trim() : null;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static final File WRITE_DONE = new File("/dev/a7hacks.wr");     // /android/dev/a7hacks.wr for root
 
     private static String read(File f) throws IOException {
         InputStream in = new FileInputStream(f);

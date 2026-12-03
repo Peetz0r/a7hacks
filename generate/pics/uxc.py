@@ -2,10 +2,8 @@ import os, struct, numpy as np, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lz import decode
 from tile import untile
-APP = os.environ.get('UXCAPP', '')   # the folder with the camera's image_*.uxc (its /usr/share/app; not included)
+APP = ''   # the folder with the camera's image_*.uxc (a copy of its /usr/share/app; not included)
 def records(fn):
-    if not APP:
-        sys.exit('set UXCAPP to the folder with the camera\'s image_*.uxc (its /usr/share/app): see README')
     f = open(os.path.join(APP, fn), 'rb').read()
     a = np.frombuffer(f[:len(f) // 4 * 4], dtype='<u4')
     idx = np.nonzero(((a[:-1] >> 24) == 0x1a) & (((a[1:] >> 24) == 0xe0) | ((a[1:] >> 24) == 0xe8)) & ((a[1:] & 0xffffff) == 0))[0]
@@ -25,3 +23,15 @@ def picture(f, r):
     raw = decode(d, aw * ah * 2)
     if len(raw) != aw * ah * 2: return None
     return untile(raw, aw, ah)[:r['h'], :r['w']]          # rows top-down, padding right and below
+def catalogue(files):
+    """every picture in files (names in APP): its record, plus fn (the file), pic (its pixels) and h_ (a hash of
+    its pixels: the same picture in several places)"""
+    import hashlib
+    cat = []
+    for fn in files:
+        f, recs = records(fn)
+        for r in recs:
+            p = picture(f, r)
+            if p is not None:
+                cat.append(dict(r, fn=fn, pic=p, h_=hashlib.md5(str(p.shape).encode() + p.tobytes()).hexdigest()))
+    return cat

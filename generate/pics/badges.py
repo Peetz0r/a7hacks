@@ -8,8 +8,7 @@ from ocr import components, tpl, FONTS
 from PIL import ImageFont
 DOTTED = {'Std', 'Port', 'Land'}      # these end in a full stop
 STYLES = ['Std', 'Vivid', 'Ntrl', 'Clear', 'Deep', 'Light', 'Port', 'Land', 'Sunset', 'Night', 'Autm', 'B/W', 'Sepia']
-from render import COMIC
-_f = ImageFont.truetype(COMIC, 100)
+import render
 
 def style_of(lines):
     """(word, scanned line) if a scanned line reads as one of the style words"""
@@ -89,7 +88,7 @@ def lines_for(p, scanned):
         x0 = min(c['x0'] for c in g); x1 = max(c['x1'] for c in g); y0 = min(c['y0'] for c in g); y1 = max(c['y1'] for c in g)
         if n == 1: boxes.append((x0, y0, x1, y1, chs[0], 1.0)); continue
         c = g[0]; m = c['mask']; W = c['x1'] - c['x0']
-        cuts = [0] + split_widths(n, [_f.getlength(ch) for ch in chs], W) + [W]
+        cuts = [0] + split_widths(n, [render.font(100).getlength(ch) for ch in chs], W) + [W]
         for ch, a, b in zip(chs, cuts, cuts[1:]):
             rows = np.nonzero(m[:, a:b].any(axis=1))[0]
             if not len(rows): return None

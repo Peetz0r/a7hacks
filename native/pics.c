@@ -3,7 +3,7 @@
  * list, the menu page numbers, AWB, MF, ISO, ... They live in /usr/share/app/image_*.uxc, which the UI maps.
  * A picture's record gives where its data is (its own data area, a fixed number of bytes); the data is Sony's
  * LZ77 (uxclz.c), unpacked by the camera's hardware straight into the GPU's layout (RGBA4444 in 8x8 tiles).
- * picpatch.h (made by font/pics/mkpics.py and font/mkheader.py) has, per picture we change: where its data
+ * picpatch.h (made by generate/gen.py pictures) has, per picture we change: where its data
  * area is and how long, a hash of the original data, the length and hash of the new data (top bit of the
  * length: packed the slow, cheapest way; the next one: the medium way; otherwise the quick way, which is most
  * of them), the size unpacked,
@@ -12,7 +12,7 @@
  * in Sony's orange accent are marked (top bit of _raw): their colours go through pic_hue (the accent in another
  * hue, green) first (or, with bit 30 too, pic_red: warnings such as the empty battery turn red; with bit 29, pic_blue: the level's marks), so only our lettering needs pixels here. To make the new picture we unpack the original from the file, give fully transparent pixels colour 0
  * (everywhere, so it packs tighter), put our pixels in, and pack it again; it is written only if it comes out
- * exactly as mkpics computed (length and hash), with zeros after it to the end of the area. Like the font, it
+ * exactly as the generator computed (length and hash), with zeros after it to the end of the area. Like the font, it
  * goes into the camera's in-memory copy of the file (whose pages we lock: only the ones that change, the main
  * file is 30 MB); a reboot brings back the original. */
 #include "uxclz.c"

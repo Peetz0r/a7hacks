@@ -1,0 +1,250 @@
+# Generating the font and picture headers yourself
+
+This guide is for you if you want the camera to show **another accent colour** (instead of green) and/or
+**another font** (instead of Comic Relief). It walks you through making the two generated files the helper is
+built from:
+
+| File | What's in it | Made by |
+|---|---|---|
+| `native/fontpatch.h` | The new letter shapes for the camera's UI font (Univers) and for the lettering inside its icon font | `gen.py fonts` |
+| `native/picpatch.h` | The lettering redrawn in about 3600 of the camera's pictures, the accent colour tables, and the text colours | `gen.py pictures` |
+
+Both are made by one script, `generate/gen.py`.
+
+If you only want another **colour**, you only need `picpatch.h`. If you only want another **font**, you need
+both: the UI text is in `fontpatch.h`, and the lettering inside pictures is in `picpatch.h`.
+
+## Why you have to make them yourself
+
+The headers never contain Sony's data. They hold only our own pixels and outlines, plus *hashes* of Sony's
+originals. To make them, the script needs the camera's own files (its fonts and picture files), and those files
+are not in this repository and must never be added to it. So you copy them from your own camera.
+
+The hashes also mean the result only works on **an α7 II (ILCE-7M2) with firmware 4.01**. On anything else
+the helper finds bytes it doesn't expect and leaves them alone.
+
+## Before you start
+
+You need:
+
+* An α7 II on firmware 4.01, with this app already installed and working (see the Readme).
+* A Linux computer. These steps were written on Fedora; on other distributions, install the same things under
+  their names there.
+* About 1 GB of free memory, and a few minutes: the pictures take about two.
+
+Install the tools (Fedora):
+
+```sh
+sudo dnf install python3 python3-numpy python3-scipy python3-pillow python3-fonttools \
+    liberation-narrow-fonts dejavu-sans-fonts google-carlito-fonts gcc
+```
+
+What they're for: Python with numpy, scipy and Pillow runs the script; fontTools reads and writes fonts;
+Liberation Sans Narrow Bold, DejaVu Sans Condensed Bold and Carlito Bold are reference fonts for recognising
+the letters in the icon font; gcc builds a small packer program (the script does that by itself).
+
+Don't skip the reference fonts. The script still runs without them, but it recognises fewer letters, and
+fewer icons get the new lettering (without them, 359 icons instead of 789).
+
+## Step 1: make a work folder
+
+Make a folder **outside** the repository. Everything Sony's goes in here, so nothing of theirs can end up in a
+commit by accident.
+
+```sh
+mkdir -p ~/a7work/camera
+cd ~/a7work
+export REPO=~/a7hacks            # change this to where your clone of this repository is
+```
+
+Every command below runs in `~/a7work` and uses `$REPO`. If you open a new terminal, `cd ~/a7work` and set
+`REPO` again.
+
+## Step 2: copy the camera's files
+
+Connect the camera over USB and start a service shell session with `tools/camsh.py` (see
+`python3 $REPO/tools/camsh.py --help`; it needs [Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) and its
+Python dependencies). Leave `serve` running in one terminal, then in another:
+
+```sh
+for f in UniversOTS-SJ_wIcon.ltt Sony_DI_Icons.ttf color_cmn.uxc style_cmn.uxc \
+         image_cmn_43.uxc image_EVF.uxc image_DSLR_Only_43.uxc image_DSC_Only_43.uxc; do
+    python3 $REPO/tools/camsh.py pull /usr/share/app/$f camera/$f
+done
+```
+
+This copies about 40 MB into `~/a7work/camera`, where the script looks for them. It only reads from the camera.
+
+## Step 3: check your setup
+
+Make both headers once with nothing changed:
+
+```sh
+python3 $REPO/generate/gen.py fonts
+python3 $REPO/generate/gen.py pictures
+```
+
+They must be the same, byte for byte, as the ones in the repository:
+
+```sh
+cmp fontpatch.h $REPO/native/fontpatch.h && echo "fontpatch.h: same"
+cmp picpatch.h  $REPO/native/picpatch.h  && echo "picpatch.h: same"
+```
+
+If they're the same, your camera files and tools are right, and any difference after this comes from your own
+choices. If `fontpatch.h` differs, check that all three reference fonts from "Before you start" are installed:
+the script quietly leaves out any it can't find.
+
+## Step 4: choose your colour
+
+The accent colour isn't picked as an RGB value. Instead, Sony's orange is **turned around the colour wheel**
+by a number of degrees, `--hue`. Only warm colours (red through orange to amber) are turned; greys, blues and
+everything else stay as they are, so shading and shadows keep working.
+
+Sony's orange sits at about 30°. Add `--hue` to that to get your colour:
+
+| You want | `--hue` | Lands at about |
+|---|---|---|
+| Sony's own orange (no change) | `0` | 30° |
+| Green (this project's default) | `75` | 105° |
+| Cyan | `150` | 180° |
+| Blue | `190` | 220° |
+| Purple | `240` | 270° |
+| Pink | `290` | 320° |
+
+Two more settings go with it:
+
+* `--blue` (default `195`): the turn for the electronic level's marks. They get a colour of their own so that
+  "tilted" never looks like Sony's green "level". If your accent is blue, pick something else here, for
+  example `--blue 240` for purple.
+* `--red` (default `30`): warnings such as the empty battery, pulled this many degrees towards red, so they
+  stand out from the accent.
+
+A tip: the camera's panel shows only 4 bits per colour channel, so two close colours can look the same on the
+camera. Look at the result on the camera itself, not only on your computer screen.
+
+## Step 5: choose your font (skip this if you only change the colour)
+
+Your font must:
+
+* be a TrueType file (`.ttf`),
+* have a licence that allows changing it and passing it on (the SIL Open Font License, like Comic Relief, is
+  fine),
+* have the letters, digits and punctuation the camera uses, and ideally a regular and a bold weight.
+
+You give it to the script as two files: `--font` for the UI text (menus and labels; the project uses the
+regular weight) and `--bold` for the lettering in icons and pictures (AWB, MF, ISO, ...; the project uses
+bold). Give both to both commands in step 6.
+
+Things to know:
+
+* Every new letter has to fit in the exact bytes the Univers letter used. When a letter doesn't fit, the
+  script keeps Univers's letter and lists it after `kept:`. A font with simple shapes fits best.
+* Lettering in pictures is drawn at the same height as Sony's. Where it is too wide, it is squeezed. A wide
+  font gets squeezed a lot.
+* The headers name the font and its licence in their first lines, taken from the font file itself. Add your
+  font's licence to the repository next to `app/src/main/assets/fonts`.
+
+## Step 6: make the headers
+
+With your choices, for example blue with the level in purple, in your own font:
+
+```sh
+python3 $REPO/generate/gen.py fonts    --font ~/fonts/MyFont-Regular.ttf --bold ~/fonts/MyFont-Bold.ttf
+python3 $REPO/generate/gen.py pictures --font ~/fonts/MyFont-Regular.ttf --bold ~/fonts/MyFont-Bold.ttf \
+    --hue 190 --blue 240
+```
+
+Leave out what you don't change: for only another colour, `gen.py pictures --hue 190 --blue 240` is all you
+need (and `fontpatch.h` stays as it is in the repository).
+
+To look at the result before going to the camera:
+
+```sh
+python3 $REPO/generate/gen.py sheets   (the same options as for pictures)
+```
+
+This draws `icons-*.png` (every changed icon, before and after) and `pictures-*.png` (a few pictures, before
+and after; `--all` for every one, which makes a lot of pages).
+
+Where the lettering is in each picture, and what it says, was worked out once and is in
+`generate/pics/lettering.json` (texts and positions only, nothing of Sony's). You don't need to touch it to
+change the colour or the font; see the end of this guide if you want to improve it.
+
+## Step 7: build and install
+
+Copy your new header(s) into the repository:
+
+```sh
+cp fontpatch.h $REPO/native/fontpatch.h     # if you made it
+cp picpatch.h  $REPO/native/picpatch.h      # if you made it
+```
+
+Build the app (this also builds the helper with your headers) and install it, as described in the Readme:
+
+```sh
+cd $REPO
+./gradlew assembleDebug
+pmca-console install -f app/build/outputs/apk/debug/app-debug.apk
+```
+
+Then do a **cold boot**: take the battery out *and* unplug USB, wait a few seconds, and put them back. The
+patcher only replaces Sony's exact originals, so pictures that an older build already changed stay as they
+were until the camera starts fresh.
+
+After the camera starts, the font comes in within seconds. The pictures follow in the background, which takes
+up to about half a minute. Make sure `font = on` and `accentcolor = on` are set in `A7HACKS.INI` on the card
+(see the Readme).
+
+## Improving the lettering list (optional)
+
+`gen.py find` looks for the lettering in every picture again, from scratch, and compares what it finds with
+the list. It needs Tesseract (`sudo dnf install tesseract`) and takes about five minutes:
+
+```sh
+python3 $REPO/generate/gen.py find
+```
+
+It writes only the pictures where it would draw something else than the list does, to
+`lettering.found.json`, and before/after sheets of them (`found-*.png`: Sony's, as the list has it, as found).
+The list always wins: `find` never changes it. To go through the differences, picture by picture:
+
+```sh
+python3 $REPO/generate/gen.py review
+```
+
+This opens a page in your browser (served on your own computer only). For each picture, press:
+
+| Key | What it does |
+|---|---|
+| `1` | keep the list's version |
+| `2` | take what `find` found |
+| `0` | leave Sony's lettering in this picture |
+| `t` | type what it really says (lines separated by ` / `), `Enter` to see it drawn, then `3` to take it |
+
+When you type fewer characters than shapes were found (an icon read as a letter, say), the page says in amber
+which shapes stay as Sony drew them. Check the drawing then: half a label in another font looks worse than none.
+| `←` `→` | previous / next picture; `n`: the next one not decided yet |
+
+Every decision goes straight into `generate/pics/lettering.json`, so `git diff` shows what you changed. The
+decisions are also kept in `review.json` next to `lettering.found.json`: you can stop and carry on later, and
+after a new `find` the page starts at the proposals you haven't decided on yet. Stop the page with `Ctrl+C` in
+the terminal.
+
+## When something goes wrong
+
+* **`not in camera: ...`**: the script looks for the camera's files in `camera` in the current folder. Run it
+  from `~/a7work`, or give the folder with `--camera`.
+* **`No module named 'fontTools'`** (or numpy, scipy, PIL): a Python package from "Before you start" is missing.
+* **The colour looks different from what you expected**: look at the sheets (`gen.py sheets` with the same
+  options), and remember the panel's 4 bits per colour.
+* **The headers build but nothing changes on the camera**: check the firmware version (4.01), and do a real
+  cold boot (battery out *and* USB unplugged).
+* **Some letters are still Univers**: they didn't fit (see the `kept:` line of `gen.py fonts`), or that
+  lettering isn't in `lettering.json` because it couldn't be read for sure. Leaving it alone is on purpose:
+  half a label in another font looks worse than none.
+
+More detail on how it works is in `generate/pics/README` and `generate/icons/README`, and
+`gen.py --help` lists every command and option.
+
+This text was written by an LLM

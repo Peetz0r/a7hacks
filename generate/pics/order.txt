@@ -1,4 +1,4 @@
-# The order the font patcher puts the pictures in (font/pics/mkpicheader.py turns this into pic_ord in picpatch.h):
+# The order the font patcher puts the pictures in (generate/pics/pictures.py turns this into pic_ord in picpatch.h):
 # the "first" lines first, in this order, then everything not named here, then the "last" lines. A line:
 #   first|last id 0x02......         one picture (its resource id)
 #   first|last size WxH              every picture of that size

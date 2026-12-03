@@ -40,7 +40,7 @@
  * /usr/share/app/UniversOTS-SJ_wIcon.ltt, and reads the outlines of the characters from that file as it needs
  * them (through the kernel's file cache, 1 KB at a time). The font patcher maps the file and locks it in RAM, so
  * its cached pages can't be dropped and re-read from flash, finds where those pages are (/proc/self/pagemap)
- * and writes Comic Relief outlines over the Univers ones through /dev/mem (fontpatch.h, made by font/build.py).
+ * and writes Comic Relief outlines over the Univers ones through /dev/mem (fontpatch.h, made by generate/gen.py fonts).
  * Every changed character keeps its place, its byte range and its width, so the UI can't tell, and any mix of
  * old and new data is still a valid font. Nothing reaches flash: the kernel treats the pages as unchanged and
  * /usr is read-only; a reboot gives Univers back, and so does --font-restore (after the patcher has been
@@ -51,7 +51,7 @@
  * the engine draws them again from the file (see "the UI's glyph cache" below); --font-restore does the same
  * after putting Univers back. The icon font /usr/share/app/Sony_DI_Icons.ttf gets the same treatment: the
  * lettering inside its icons (AWB, MF, ISO ...) is redrawn in Comic Relief Bold, each icon keeping its own bytes
- * (font/icons/); so do the camera's pictures (pics.c), and the orange accent colour turns green (pictures and
+ * (generate/icons/); so do the camera's pictures (pics.c), and the orange accent colour turns green (pictures and
  * color_cmn.uxc, style_cmn.uxc). Each by its switch (font, accentcolor, ...: see "the switches" below); the patcher
  * leaves a file alone that isn't exactly the one this was made for (status gets "noicons" / "nopics"). Status (on N
  * [cM | nocache] [tK | nolabels] [pP[/T] | nopics] [qQ] [aA] [noicons] | partial N/M [pP/T] | off [pics] | badfile |
@@ -750,7 +750,7 @@ static int labshow(int all) {
 
 /* ---- UI font (mode F) ---- */
 #include "fontpatch.h"
-/* the font's license notice travels with its outlines ("strings liba7hacks.so" shows it); full text: font/OFL-ComicRelief.txt */
+/* the font's license notice travels with its outlines ("strings liba7hacks.so" shows it); full text: app/src/main/assets/fonts/ComicRelief-OFL.txt */
 __attribute__((used)) static const char fontnotice[] =
     "Font outlines from Comic Relief (Regular and Bold), Copyright 2013 The Comic Relief Project Authors "
     "(https://github.com/loudifier/Comic-Relief), licensed under the SIL Open Font License, Version 1.1 "

@@ -1,14 +1,15 @@
 import numpy as np
 from scipy import ndimage
 from PIL import Image, ImageDraw, ImageFont
-UNIV = __import__('os').environ.get('UNIVERS', 'univers.ttf')   # the camera's Univers, from UniversOTS-SJ_wIcon.ltt (see ../build.py)
 CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+-/%'
-def sysfont(name):
-    """a font of the system's by its file name, wherever the distribution keeps it (Debian, Fedora, ...)"""
-    import glob
-    return (glob.glob('/usr/share/fonts/**/' + name, recursive=True) or [name])[0]
-FONTS = [UNIV, sysfont('LiberationSansNarrow-Bold.ttf'), sysfont('DejaVuSansCondensed-Bold.ttf')]
+import os, sys; sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from camera import sysfont
+# the fonts the shapes are compared with: the camera's Univers (use_univers) and two condensed sans fonts
+FONTS = [None, sysfont('LiberationSansNarrow-Bold.ttf'), sysfont('DejaVuSansCondensed-Bold.ttf')]
 _tpl = {}; _src = {}
+def use_univers(path):
+    """compare with this Univers (the camera's, as a .ttf file)"""
+    FONTS[0] = path; _tpl.clear(); _src.clear()
 def tpl(c, h, w, fi=0):
     """character c rendered in font fi, cropped to its ink and stretched to w x h (float 0..1)"""
     key = (c, h, w, fi)
@@ -92,53 +93,7 @@ def accept(l):
     if t == '1': return l['score'] >= 0.88
     return l['score'] >= 0.78 and t not in 'Il-|'
 
-def good_lines(p):
-    """accepted lines, dropping light ones that overlap dark ones (text cut into a box) or better lines"""
-    L = [l for l in lines(p) if accept(l)]
-    def bb(l): return (min(c['x0'] for c in l['chars']), min(c['y0'] for c in l['chars']), max(c['x1'] for c in l['chars']), max(c['y1'] for c in l['chars']))
-    def ov(a, b): return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
-    out = []
-    for l in sorted(L, key=lambda l: (not (not l['light']), -l['score'] * len(l['text']))):
-        if any(ov(bb(l), bb(m)) for m in out): continue
-        out.append(l)
-    return out
-
 OPAQUE_OK = True                        # redraw light lettering on filled badges too
-AMB = {'I': 'I1li', 'l': 'I1li', '1': 'I1li', 'i': 'I1li', 'O': 'O0o', '0': 'O0o', 'o': 'O0o', 'S': 'S5s', '5': 'S5s',
-       's': 'S5s', 'B': 'B8', '8': 'B8', 'Z': 'Z2z', 'z': 'Z2z', '2': 'Z2z', 'J': 'Jj', 'j': 'Jj'}
-LOWERABLE = set('cosuvwxzpji')
-def finalize(line):
-    """line from the scan (text, boxes=[(x0,y0,x1,y1,ch,score)]): settles look-alike characters from their
-    neighbours and position; None if it is only bars and strokes (pause signs, frames, ...)"""
-    bx = [list(b) for b in line['boxes']]
-    top = min(b[1] for b in bx); bot = max(b[3] for b in bx)
-    capH = max(b[3] - b[1] for b in bx)
-    def kind(ch):
-        return 'd' if ch.isdigit() else ('u' if ch.isupper() else ('l' if ch.islower() else 's'))
-    # lower case: starts clearly below the top of the capitals
-    for b in bx:
-        if b[4].upper() in LOWERABLE or b[4].lower() in LOWERABLE:
-            if b[1] >= top + 0.28 * capH and b[4].isalpha(): b[4] = b[4].lower()
-    fixed = [b[4] for b in bx]
-    for i, b in enumerate(bx):
-        ch = b[4]
-        if ch not in AMB: continue
-        near = [bx[j][4] for j in (i - 1, i + 1) if 0 <= j < len(bx) and bx[j][4] not in AMB]
-        if not near: near = [x[4] for x in bx if x[4] not in AMB]
-        k = max(set(map(kind, near)), key=lambda t: sum(kind(x) == t for x in near)) if near else None
-        opts = AMB[ch]
-        if k == 'd': fixed[i] = next((o for o in opts if o.isdigit()), ch)
-        elif k == 'u': fixed[i] = next((o for o in opts if o.isupper()), ch)
-        elif k == 'l':
-            low = [o for o in opts if o.islower()]
-            if set(low) == {'l', 'i'}:
-                fixed[i] = 'i' if (b[3] - b[1]) < 0.85 * capH else 'l'
-            elif low: fixed[i] = low[0]
-    for b, ch in zip(bx, fixed): b[4] = ch
-    text = ''.join(fixed)
-    if all(c in 'Il1i|/-+' for c in text) and not (text.isdigit() and line['score'] >= 0.8): return None
-    return dict(line, boxes=[tuple(b) for b in bx], text=text)
-
 def nrm(s): return s.replace('0', 'O').replace('1', 'I').replace('l', 'I').replace('i', 'I').upper()
 def finalize2(line, p=None, force=False):
     """the line's text, from the shapes (positions, sizes, case where the shapes differ) and Tesseract (letter

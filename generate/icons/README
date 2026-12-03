@@ -1,0 +1,19 @@
+Comic Relief lettering for the camera's icon font (/usr/share/app/Sony_DI_Icons.ttf)
+
+The icons draw their lettering (AWB, MF, ISO, PP1 ...) as plain outline contours. These scripts find
+those letters and swap them for Comic Relief Bold ones, each icon staying inside its own bytes:
+
+  shapes.py     every icon split into shapes (a contour and the contours right inside it)
+  classify.py   each shape compared with letters of a few reference fonts (the camera's Univers, plus
+                DejaVu Sans Condensed Bold, Liberation Sans Narrow Bold, Carlito Bold if installed)
+  runs.py       only shapes standing in a line of text count as letters
+  letters.py    the letters drawn again in the bold font, each icon in its own bytes
+
+../gen.py fonts runs them (and ../univers.py for the UI font) and writes fontpatch.h; ../gen.py sheets
+draws every changed icon before and after (--all: also the groups of shapes that look alike).
+
+fixshapes.json holds corrections made by eye ("glyph:contour": letter, or null for "not a letter").
+Icons whose letters are very narrow (video formats like 1080/60p) or whose Comic version doesn't fit
+in the icon's bytes keep their own lettering, as do plain bars (I, 1, the stem of an i).
+
+This text was written by an LLM

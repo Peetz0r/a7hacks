@@ -6,7 +6,7 @@
  * lettering we redraw still fits in the room the original had; or, much faster, the quick way (greedy), which
  * is used wherever that fits too, or else the same with a longer search (medium: most of the rest fit that way).
  * Used by a7hacks (--font-patcher) and, built on its own with
- * -DUXCLZ_MAIN, by font/pics/mkpics.py, so both produce the same bytes. */
+ * -DUXCLZ_MAIN, by generate/gen.py, so both produce the same bytes. */
 #ifndef UXCLZ_C
 #define UXCLZ_C
 static const unsigned char lz_lens[16] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 32, 64};
@@ -157,7 +157,7 @@ static const char uxclz_help[] =
     "  m  pack, the medium way (a longer search than q)\n"
     "  d  unpack\n"
     "Reads stdin (at most 4 MB), writes stdout; exit status 1 if the data doesn't unpack or doesn't fit.\n"
-    "Build: cc -O2 -DUXCLZ_MAIN -x c -o uxclz native/uxclz.c (font/pics/mkpics.py and mkpicheader.py run it).\n"
+    "Build: cc -O2 -DUXCLZ_MAIN -x c -o uxclz native/uxclz.c (generate/gen.py builds and runs it by itself).\n"
     "\n"
     "This help text was written by an LLM\n";
 int main(int argc, char **argv) {

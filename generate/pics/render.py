@@ -3,8 +3,11 @@ from scipy import ndimage
 from PIL import Image, ImageDraw, ImageFont
 from ocr import split, components
 import os
-# the app's own copy of the font
-COMIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../../app/src/main/assets/fonts/ComicRelief-Bold.ttf')
+# the font the lettering is drawn in (use_font); by default the app's own copy of Comic Relief Bold
+COMIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../app/src/main/assets/fonts/ComicRelief-Bold.ttf')
+def use_font(path):
+    global COMIC
+    COMIC = path; _f.clear(); _ref.clear()
 SS = 4
 SHADOW = True; LEVELS = 16       # style knobs: soft outer shadow; grey/alpha steps used in redrawn areas
 XH = set('acemnorsuvwxz'); DESC = set('gjpqy'); SMALL = set('+-/%.\u00b1')

@@ -6,7 +6,7 @@ pictures). The camera applies the same table (picpatch.h: pic_hue) to the pictur
 our own lettering goes into the patch as pixels."""
 import colorsys, os
 import numpy as np
-HUE = int(os.environ.get('HUE', '75'))
+HUE, RED, BLUE = 75, 30, 195           # the defaults: green, the warnings red, the level blue (see setup)
 WARM = (340, 70)                       # hues counted as warm: 340..360 and 0..70 degrees
 
 def _table(turn):
@@ -22,11 +22,9 @@ def _table(turn):
         r2, g2, b2 = colorsys.hsv_to_rgb(turn(h), s, v)
         t[c] = int(round(r2 * 15)) << 8 | int(round(g2 * 15)) << 4 | int(round(b2 * 15))
     return t
-LUT = _table(lambda h: (h + HUE / 360) % 1)
 
 # Pictures that warn (the empty battery): Sony made them orange, next to a red that would have clashed; with the
 # accent green they become red instead: the warm hues pulled down by RED degrees (not below 0: red stays red).
-RED = int(os.environ.get('RED', '30'))
 REDS = {                                       # resource ids (image_cmn_43 0x205..., image_EVF 0x20e...):
     0x205c01b, 0x20e8011,                      # the empty battery
     0x205c037, 0x20e801d,                      # camera shake ERROR
@@ -37,19 +35,26 @@ REDS = {                                       # resource ids (image_cmn_43 0x20
     0x205c48c, 0x20e814a,                      # NO CARD
     0x205d756, 0x20e8775,                      # FINDER ERROR
 }
-REDLUT = _table(lambda h: h if h * 360 >= WARM[0] else max(0.0, h - RED / 360))    # 340..360: red already, kept
 
 # The level's marks: with the accent green, "tilted" would look like Sony's green "level"; so blue instead, the
 # warm hues turned BLUE degrees. The level is drawn from pictures, one per angle: in image_cmn_43 (0x205....) the
 # pitch marks (84x36, and 36x84 upright), the middle ones, alone or with the lines (310x80), and the roll line
 # with its marks, with or without the brackets (276x106, and 106x276 for the camera held upright); all the
 # pictures of those sizes there are level pictures. And a single mark (it has a white twin, 0x205c19c).
-BLUE = int(os.environ.get('BLUE', '195'))
 BLUES = {0x205c19b}
 LEVEL_SIZES = {(84, 36), (36, 84), (310, 80), (276, 106), (106, 276)}
 def blue(res, w, h):
     return res in BLUES or (res >> 16 == 0x205 and (w, h) in LEVEL_SIZES)
-BLUELUT = _table(lambda h: (h + BLUE / 360) % 1)
+
+def setup(hue=75, red=30, blue=195):
+    """the tables for the accent turned hue degrees (0: Sony's colours, all three tables unchanged), the warnings
+    pulled red degrees down, the level turned blue degrees"""
+    global HUE, RED, BLUE, LUT, REDLUT, BLUELUT
+    HUE, RED, BLUE = hue, red, blue
+    LUT = _table(lambda h: (h + HUE / 360) % 1)
+    REDLUT = _table(lambda h: h if h * 360 >= WARM[0] else max(0.0, h - RED / 360))    # 340..360: red already, kept
+    BLUELUT = _table(lambda h: (h + BLUE / 360) % 1)
+setup()
 
 def apply(p, red=False, blue=False):
     """the picture (uint16 RGBA4444) with the table applied (alpha kept); red: the warning table instead; blue:

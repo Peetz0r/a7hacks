@@ -1,20 +1,9 @@
-import sys as _sys
-_HELP = """usage: python3 shapes.py        (step 1 of 5, see README)
-Splits every icon of the camera's icon font into shapes (a contour plus the contours right inside it) and
-groups shapes that look alike. Reads $ICONS (default Sony_DI_Icons.ttf); writes shapes.pkl.
-
-This help text was written by an LLM"""
-if __name__ == '__main__' and _sys.argv[1:] in (['--help'], ['-h']):
-    print(_HELP)
-    _sys.exit(0)
-import os
+"""The icon font's lettering, step 1: every icon split into shapes."""
 # splits every icon of Sony_DI_Icons.ttf into shapes (a contour plus the contours directly inside it) and
 # groups shapes that look alike, size-independently, so letters can be told apart from graphics
-import sys, pickle, numpy as np
+import numpy as np
 from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw
-SRC = os.environ.get('ICONS', 'Sony_DI_Icons.ttf')
-f = TTFont(SRC); glyf = f['glyf']; cmap = f.getBestCmap(); rev = {v: k for k, v in cmap.items()}
 
 def area(p):
     a = 0
@@ -37,7 +26,10 @@ def raster(polys, bb):
         im = Image.fromarray(np.logical_xor(np.array(im), np.array(m)))
     return np.array(im, dtype=bool)
 
-if __name__ == '__main__':
+def find(icons_path):
+    """every icon of the icon font split into shapes (a contour plus the contours right inside it), and the
+    shapes grouped where they look alike: (shapes, groups)"""
+    f = TTFont(icons_path); glyf = f['glyf']; cmap = f.getBestCmap(); rev = {v: k for k, v in cmap.items()}
     shapes = []   # (glyph, contour index, child indices, bbox, sign, raster)
     for gname in f.getGlyphOrder():
         g = glyf[gname]
@@ -66,7 +58,6 @@ if __name__ == '__main__':
                                dir=1 if ars[i] > 0 else -1, pdir=None if parent[i] is None else (1 if ars[parent[i]] > 0 else -1),
                                npts=len(c) + sum(len(cs[k]) for k in kids), parent=parent[i],
                                ras=raster([c] + [cs[k] for k in kids], bbs[i])))
-    print(len(shapes), 'shapes in', len({s['glyph'] for s in shapes}), 'glyphs')
 
     # group: same aspect (within 6%) and rasters differing in at most 5% of cells
     groups = []
@@ -79,5 +70,4 @@ if __name__ == '__main__':
                 gr.append(i); s['group'] = gi; break
         else:
             s['group'] = len(groups); groups.append([i])
-    print(len(groups), 'groups;', sum(1 for g in groups if len(g) >= 2), 'with 2+ members')
-    pickle.dump((shapes, groups), open('shapes.pkl', 'wb'))
+    return shapes, groups

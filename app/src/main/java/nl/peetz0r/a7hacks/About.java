@@ -111,6 +111,7 @@ final class About {
         ok.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { d.dismiss(); }
         });
+        Navigation.keys(a, d);
         d.show();
         ok.requestFocus();
     }

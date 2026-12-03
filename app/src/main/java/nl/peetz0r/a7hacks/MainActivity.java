@@ -193,12 +193,10 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        // MENU, or the shutter half-press (the camera reports it as key 0, scan 517): back to the camera's menu
-        if (keyCode == KeyEvent.KEYCODE_MENU || event.getScanCode() == 517 || keyCode == KeyEvent.KEYCODE_FOCUS) {
-            Navigation.toMenu(this);
-            return true;
-        }
-        return super.onKeyDown(keyCode, event);
+        // MENU here is back out of the app, to the camera's menu (as the half-press is everywhere)
+        return Navigation.onKeyDown(this, keyCode, event, new Runnable() {
+            public void run() { Navigation.toMenu(MainActivity.this); }
+        }) || super.onKeyDown(keyCode, event);
     }
 
     private void refresh() {

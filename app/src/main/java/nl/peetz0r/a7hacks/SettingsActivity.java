@@ -250,11 +250,6 @@ public class SettingsActivity extends Activity {
         return area.equals(OTHER) ? place : area + "/" + place;
     }
 
-    /** MENU or the shutter half-press (the camera reports it as key 0, scan 517): back, as on the main screen */
-    private static boolean isBack(int keyCode, KeyEvent event) {
-        return keyCode == KeyEvent.KEYCODE_MENU || event.getScanCode() == 517 || keyCode == KeyEvent.KEYCODE_FOCUS;
-    }
-
     /** A list to choose from, looking like a Holo spinner. Not a Spinner: its drop-down list is a window of its own
      *  that no key of ours reaches, so MENU wouldn't close it, and its highlight is drawn unevenly on the camera.
      *  This one opens a drop-down list of our own (ListPopupWindow) which MENU and the half-press close. */
@@ -305,13 +300,9 @@ public class SettingsActivity extends Activity {
             // has 4 bits per colour): a plain one in its colour instead, (49, 110, 133), which the panel shows as the
             // highlight's own (51, 102, 136)
             lv.setSelector(new android.graphics.drawable.ColorDrawable(HIGHLIGHT));
-            lv.setOnKeyListener(new View.OnKeyListener() {
-                public boolean onKey(View v, int keyCode, KeyEvent event) {
-                    if (!isBack(keyCode, event)) return false;
-                    if (event.getAction() == KeyEvent.ACTION_UP) w.dismiss();
-                    return true;
-                }
-            });
+            lv.setOnKeyListener(Navigation.keys(SettingsActivity.this, new Runnable() {
+                public void run() { w.dismiss(); }
+            }));
             if (sel >= 0) w.setSelection(sel);
         }
     }
@@ -363,8 +354,10 @@ public class SettingsActivity extends Activity {
                 } else runOnUiThread(new Runnable() {
                     public void run() {
                         apply.setEnabled(true);
-                        new AlertDialog.Builder(SettingsActivity.this).setTitle("Settings")
-                            .setMessage(error).setPositiveButton(android.R.string.ok, null).show();
+                        AlertDialog d = new AlertDialog.Builder(SettingsActivity.this).setTitle("Settings")
+                            .setMessage(error).setPositiveButton(android.R.string.ok, null).create();
+                        Navigation.keys(SettingsActivity.this, d);
+                        d.show();
                     }
                 });
             }
@@ -462,11 +455,9 @@ public class SettingsActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        // MENU or the shutter half-press: back to the main screen, nothing written
-        if (isBack(keyCode, event)) {
-            finish();
-            return true;
-        }
-        return super.onKeyDown(keyCode, event);
+        // MENU: back to the main screen, nothing written (the half-press leaves the app, also nothing written)
+        return Navigation.onKeyDown(this, keyCode, event, new Runnable() {
+            public void run() { finish(); }
+        }) || super.onKeyDown(keyCode, event);
     }
 }

@@ -310,6 +310,7 @@ final class PeakingColor {
                 if (done != null) done.run();
             }
         });
+        Navigation.keys(a, d);           // MENU: as Cancel (the dismiss listener puts the one from before back)
         update.run();
         d.show();
         bars[0].requestFocus();

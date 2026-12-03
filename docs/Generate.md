@@ -9,7 +9,8 @@ built from:
 | `native/fontpatch.h` | The new letter shapes for the camera's UI font (Univers) and for the lettering inside its icon font | `gen.py fonts` |
 | `native/picpatch.h` | The lettering redrawn in about 3600 of the camera's pictures, the accent colour tables, and the text colours | `gen.py pictures` |
 
-Both are made by one script, `generate/gen.py`.
+Both are made by one script, `generate/gen.py`. How they work is explained in
+[FontsAndPictures.md](FontsAndPictures.md).
 
 If you only want another **colour**, you only need `picpatch.h`. If you only want another **font**, you need
 both: the UI text is in `fontpatch.h`, and the lettering inside pictures is in `picpatch.h`.
@@ -244,7 +245,7 @@ the terminal.
   lettering isn't in `lettering.json` because it couldn't be read for sure. Leaving it alone is on purpose:
   half a label in another font looks worse than none.
 
-More detail on how it works is in `generate/pics/README` and `generate/icons/README`, and
-`gen.py --help` lists every command and option.
+How it all works is in [FontsAndPictures.md](FontsAndPictures.md), and `gen.py --help` lists every
+command and option.
 
-This text was written by an LLM
+This entire document was written by an LLM

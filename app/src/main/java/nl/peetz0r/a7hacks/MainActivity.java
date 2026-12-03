@@ -177,6 +177,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        Navigation.giveHalfPressToCamera(this);    // after the launcher has given us the shutter (it does on each start)
         resumed = true;
         refresh();
         handler.postDelayed(refresher, 500);

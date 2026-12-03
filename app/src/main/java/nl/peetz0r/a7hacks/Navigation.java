@@ -9,8 +9,9 @@ import android.view.View;
 
 /**
  * The camera's keys, the same on every screen: MENU goes back one step (a dialog or drop-down list closes, the
- * settings go back to the main screen, the main screen leaves the app), the shutter half-press leaves the app from
- * anywhere. Leaving is done the way the camera's own apps do it.
+ * settings go back to the main screen, the main screen leaves the app), the shutter half-press goes straight to
+ * shooting (giveHalfPressToCamera; should it reach us anyway, it leaves the app from anywhere). Leaving is done the
+ * way the camera's own apps do it.
  */
 public class Navigation {
     static boolean isMenu(int keyCode) {
@@ -26,6 +27,25 @@ public class Navigation {
     public static void toMenu(Activity a) {
         a.finishAffinity();             // Android 4.1 (API 16), which the camera has
         a.startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
+    /**
+     * The shutter half-press to the camera itself, so it goes straight to shooting, as it does in the camera's app
+     * list. Sony's DAConnectionManagerService keeps a list of the keys Android gets; the others go to the camera.
+     * The app list (Sony's launcher) leaves the shutter out of it, but when it starts an app it sends the list again
+     * with KEY_S1_1, KEY_S1_2 and KEY_S2 in (Sony's own apps draw the whole camera UI themselves). This sends the
+     * same list as the launcher, under its names as it does, without the half-press; the full press stays ours.
+     * Found in the launcher's log (DAConnectionManagerService-JNI "pkey"), ScalarAUtilities.notifyAppInfo.
+     */
+    static void giveHalfPressToCamera(Activity a) {
+        Intent i = new Intent("com.android.server.DAConnectionManagerService.AppInfoReceive");
+        i.putExtra("large_category", "");
+        i.putExtra("small_category", "");
+        i.putExtra("package_name", "com.sony.scalar.dlsys.scalaralauncher");
+        i.putExtra("class_name", "com.sony.scalar.dlsys.scalaralauncher.ScalarALauncher");
+        i.putExtra("pkey", new String[] {"KEY_LANC", "KEY_EVF", "KEY_MENU", "KEY_AFMF", "KEY_FN", "KEY_SK1", "KEY_SK2",
+            "KEY_S2"});
+        a.sendBroadcast(i);
     }
 
     /** For an activity's onKeyDown: the half-press leaves the app, MENU does back. True when the key was one of them. */

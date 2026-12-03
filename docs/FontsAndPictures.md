@@ -2,8 +2,8 @@
 
 The camera's own interface (not Android, but Sony's menus, live view and playback) shows lettering in three
 different ways. α7-hacks changes all three to another font (Comic Relief), and turns Sony's orange accent
-colour another colour (green). This page explains how. To make the files yourself, with your own colour or
-font, see [Generate.md](Generate.md).
+colour any other colour (green by default, chosen in the app). This page explains how. To make the files
+yourself, with your own font, see [Generate.md](Generate.md).
 
 ## Text, icons and pictures
 
@@ -33,7 +33,7 @@ they have nothing in common:
   drawing new ones with the same look.
 
 That is why the generator has two separate halves: `gen.py fonts` for text and icons, and `gen.py pictures` for
-pictures (and the colours, which live in pictures and in two more files).
+pictures. The colours aren't made by the generator at all: the camera makes them, from the hue chosen in the app.
 
 ## The rule behind it all: same place, same size
 
@@ -152,24 +152,41 @@ Sony's warning sign becomes a rounded box of the same size with the new font's "
 
 ### The accent colour
 
-Sony's orange accent (selected items, highlights) is in nearly 3000 pictures. It isn't changed picture by
-picture: `generate/pics/hue.py` makes one table from every 12-bit colour to its new one, in which the warm
-colours (red through orange to amber) are turned around the colour wheel by `--hue` degrees and all others
-stay. The same table is applied to every picture that uses the accent (not photos, not things that are red for
-a reason, not the gold auto-mode icons). Two groups get tables of their own:
+Sony's orange accent (selected items, highlights) is in nearly 3000 pictures. Its colour isn't in the headers at
+all: the user picks a hue in the app (`accentcolor` in `A7HACKS.INI`), and the camera turns the pictures itself.
+The header only marks which pictures take the accent (not photos, not things that are red for a reason, not the
+gold auto-mode icons), and which of those are warnings or the level.
 
-* warnings such as the empty battery turn red (`--red`), so they stand out from the accent,
-* the electronic level's marks turn blue (`--blue`), so that "tilted" doesn't look like Sony's green "level".
+From the hue the helper makes one table from every 12-bit colour to its new one, in which the warm colours (red
+through orange to amber) are turned around the colour wheel by that many degrees and all others stay. It is
+integer arithmetic only, the same in the helper (`native/picbuild.c`), the app's preview (`AccentHue.java`) and
+the generator's sheets (`generate/pics/hue.py`): with *d* the difference between a colour's largest and smallest
+channel, its hue is a whole number of 1/(60·*d*) of a sector, so a turn by whole degrees is exact and only the
+new channel values are rounded.
+
+Two groups follow rules of their own, so that they keep meaning what they mean:
+
+* **warnings** such as the empty battery take the accent for a hue of −60° to 0° (around Sony's orange and red),
+  and are pulled 30° towards red for any other (`WARNING_HUE`), so they stand out from the accent,
+* **the electronic level's marks** are Sony's own orange for a hue of +45° to +120° (`LEVEL_HUE`), so that
+  "tilted" never looks like Sony's green "level", and the accent for any other.
+
+A picture in another colour packs differently, so it has to fit again in the room the original had. Almost all
+do. For the few that don't (at most 10 at any hue, all small and almost all orange: the white balance shift's
+letters, a menu tab marker, ...), the helper merges the least used shades of the picture into their nearest
+neighbours, one at a time, until it fits; the difference can hardly be seen even enlarged. Should that not be
+enough, it tries black in the unseen part of the picture's last tiles, then our lettering in Sony's colours,
+then leaves the picture as Sony made it. Every picture fits at every hue tried (all 72, every 5°).
 
 The same orange also appears in text drawn by the interface itself. Its colours are in two small files,
 `color_cmn.uxc` and `style_cmn.uxc`, whose orange entries are turned the same way.
 
-### Three versions of each picture
+### The font and the colour, each on or off
 
-The `font` and `accentcolor` switches in `A7HACKS.INI` can be on or off independently. So every picture is
-made in up to three versions: both changes, the new font only (Sony's colours), and the accent only (Sony's
-lettering). A picture with only lettering, or only the accent, has just one changed version, and stays Sony's
-when its switch is off.
+The `font` and `accentcolor` switches in `A7HACKS.INI` are independent. The header has our lettering in Sony's
+colours (exact: its packed length and hash are known); with the accent on, the helper turns the colours after
+putting the lettering in. A picture that has been changed can't go back until a cold boot, so the helper keeps
+switches (and the hue) as the pictures in RAM have them until then, so that everything matches.
 
 ## What the headers hold
 
@@ -183,14 +200,15 @@ and the new bytes (without the zeros at the end).
 
 * where its data is in the file and how long it is, a hash of the original data, and a hash of the original
   picture unpacked,
-* the new data's length and hash (and which way of packing gets exactly those bytes),
-* its size unpacked, and whether its colours go through the accent table (or the red or blue one),
-* **our pixels**: only the ones we drew, as runs (skip so many pixels, then so many of ours), themselves packed
-  with the same LZ77 and shared between pictures that are the same,
-* the same again for the "font only" and "accent only" versions.
+* its size unpacked and its width and height, and flags: it takes the accent, it is a warning or the level, it
+  has our lettering,
+* **our pixels**: only the ones we drew, in Sony's colours, as runs (skip so many pixels, then so many of ours),
+  themselves packed with the same LZ77 and shared between pictures that are the same,
+* the length and hash of the picture with our lettering in Sony's colours (and which way of packing gets
+  exactly those bytes).
 
-Then the colour tables (`pic_hue`, `pic_red`, `pic_blue`), the entries of `color_cmn.uxc` and `style_cmn.uxc`
-to change, and the order to do the pictures in (`generate/pics/order.txt`: the ones seen most first).
+Then the order to do the pictures in (`generate/pics/order.txt`: the ones seen most first), and where Sony's
+orange entries of `color_cmn.uxc` and `style_cmn.uxc` are. No colours: the camera makes those.
 
 ## On the camera
 
@@ -203,12 +221,15 @@ start:
   (the camera starts from a memory snapshot in which that cache is full of Univers), so the helper marks them
   stale and they are drawn again from the file.
 * **Pictures:** for each picture, it unpacks the original from the file in memory, sets fully transparent pixels
-  to colour 0, turns the colours through the table if marked, puts our pixels in and packs it again. Only if
-  the result has exactly the length and hash the generator computed is it written over the original. Some
-  views made their own copy of a picture before the boot snapshot and never read the file again. Those copies
-  are found in graphics memory and updated too, but only where they hold exactly Sony's picture.
-* **Colours:** the orange entries of `color_cmn.uxc` and `style_cmn.uxc`, if the files are exactly the known
-  ones.
+  to colour 0, puts our pixels in, turns the colours through the table if marked, and packs it again. In Sony's
+  colours, it is written only if it has exactly the length and hash the generator computed; in another colour,
+  only if it fits the room the original had (merging shades if needed, see above). What it wrote, and which
+  way, it keeps in a small file in RAM (`/android/dev/a7hacks.pw`), so that a patcher started again knows its
+  own pictures. Some views made their own copy of a picture before the boot snapshot and never read the file
+  again. Those copies are found in graphics memory and updated too, but only where they hold exactly Sony's
+  picture.
+* **Colours:** the orange entries of `color_cmn.uxc` and `style_cmn.uxc`, turned like the pictures, if the files
+  are exactly the known ones.
 
 Nothing reaches the flash: a reboot brings everything back as Sony made it.
 
@@ -226,8 +247,8 @@ Everything that makes the headers is in `generate/`. `native/` holds only what g
 | `pics/uxc.py`, `lz.py`, `tile.py` | reading the picture files |
 | `pics/lettering.json`, `lettering.py` | the list of lettering, and reading and writing it |
 | `pics/render.py` | erasing and drawing lettering |
-| `pics/hue.py` | the colour tables |
-| `pics/pictures.py` | the patches for each picture, and `picpatch.h` |
+| `pics/hue.py` | the colour turn and its rules (the same as `native/picbuild.c`), and which pictures take the accent |
+| `pics/pictures.py` | the patches for each picture, `picpatch.h`, and `camera()`: step by step what the camera does with a picture |
 | `pics/order.txt` | the order the camera does the pictures in |
 | `pics/find.py`, `ocr.py`, `badges.py` | finding lettering anew |
 | `sheets.py` | before/after sheets |

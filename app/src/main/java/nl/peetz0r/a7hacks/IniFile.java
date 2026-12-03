@@ -8,8 +8,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * A7HACKS.INI with the settings screen's values in its [config] section: the switches, each on or off, and the
- * timezone. Only the values change; everything else stays as it was, comments included (a comment after a value
+ * A7HACKS.INI with the settings screen's values in its [config] section: the switches, each on or off (accentcolor:
+ * off or its hue), and the timezone. Only the values change; everything else stays as it was, comments included (a comment after a value
  * keeps its column where it can), and so do the lenses. A key that isn't there yet goes at the end of the [config]
  * section, a section that isn't there yet goes first; no timezone is "timezone = off"; keys that were switches once
  * (Switches.GONE) go. Pure Java, so it can be tested on a PC.
@@ -23,7 +23,7 @@ final class IniFile {
         List<String> keys = new ArrayList<String>();
         for (int g = 0; g < Switches.NAMES.length; g++) {
             keys.add(Switches.NAMES[g]);
-            values.put(Switches.NAMES[g].toLowerCase(), sw.get(g) ? "on" : "off");
+            values.put(Switches.NAMES[g].toLowerCase(), g == Switches.ACCENT ? sw.accentValue() : sw.get(g) ? "on" : "off");
         }
         keys.add("timezone");
         values.put("timezone", timezone != null && timezone.length() > 0 ? timezone : "off");

@@ -54,9 +54,10 @@
  * (generate/icons/); so do the camera's pictures (pics.c), and the orange accent colour turns green (pictures and
  * color_cmn.uxc, style_cmn.uxc). Each by its switch (font, accentcolor, ...: see "the switches" below); the patcher
  * leaves a file alone that isn't exactly the one this was made for (status gets "noicons" / "nopics"). Status (on N
- * [cM | nocache] [tK | nolabels] [pP[/T] | nopics] [qQ] [aA] [noicons] | partial N/M [pP/T] | off [pics] | badfile |
- * error ...; M = cached characters marked; P/T: pictures done of how many, while they are still being done; Q:
- * pictures left as another way did them (font or accentcolor switched since the camera started); hH: the time in 24
+ * [cM | nocache] [tK | nolabels] [pP[/T] | nopics] [qQ] [rR] [mM] [aA] [noicons] | partial N/M [pP/T] | off [pics] |
+ * badfile | error ...; M = cached characters marked; P/T: pictures done of how many, while they are still being done; Q:
+ * pictures left as another way did them (font or accentcolor switched since the camera started); R: pictures that
+ * stay Sony's (no room in this colour); M: pictures with shades merged to fit (or only our lettering kept); hH: the time in 24
  * hours (pics.c, clock24) in H places; dD: DISP Level with the histogram, D places; iI: live view shows the focal
  * length I instead of F--; kYYCBCR: focus peaking's
  * "Custom" colour (Sony's Yellow) is ours, in Y, Cb, Cr (from /android/dev/a7hacks.pk); fF, sS: seconds from the
@@ -109,6 +110,7 @@ static long sc6(long n, long a, long b, long c, long d, long e, long f) {
 #define PKFILE "/android/dev/a7hacks.pk"
 #define CKSTATUS "/android/dev/a7hacks.ck"
 #define SWFILE "/android/dev/a7hacks.on"
+#define PWFILE "/android/dev/a7hacks.pw"
 #define UDATE "/proc/udm/udate"
 #define ALARMDEV "/dev/alarm"
 #define RAM_LO 0x80000000u     /* physical RAM: 1 GB from 0x80000000 */
@@ -122,6 +124,7 @@ long sc6(long n, long a, long b, long c, long d, long e, long f);
 #define FTSTATUS "a7hacks.ft"
 #define FSSTATUS "a7hacks.fs"
 #define SWFILE "a7hacks.on"
+#define PWFILE "a7hacks.pw"
 #ifndef FONTFILE
 #define FONTFILE "font.ltt"
 #endif
@@ -278,13 +281,15 @@ static void exstatus(const char *s) { statusto(EXSTATUS, EXSTATUS ".t", s); }
 /* ---- the switches ----
  * Which groups of changes are wanted: A7HACKS.INI's [config] (font, accentcolor, time24, manuallens, displevel, peaking,
  * filesystem; the app reads it), as the names of the groups that are on in /android/dev/a7hacks.on (RAM), written
- * by the app, e.g. "font accent time24 manuallens displevel peaking filesystem". No file: the defaults, all on
- * but font and accentcolor (SW_DEFAULT, as the app's Switches.DEFAULT_OFF; so before the app has read A7HACKS.INI,
- * and when a loop is started by hand). Each loop reads it when it starts and puts the
- * camera's own back for a group that is off; the app starts a loop again when its switches change, or runs its
- * restore when all of them are off. Only the pictures can't go back (see pics.c, picvar).
+ * by the app, e.g. "font accentcolor=75 time24 manuallens displevel peaking filesystem" (accentcolor with its
+ * hue). No file: the defaults, all on but font and accentcolor (SW_DEFAULT, as the app's
+ * Switches.DEFAULT_OFF; so before the app has read A7HACKS.INI, and when a loop is started by hand). Each loop
+ * reads it when it starts and puts the camera's own back for a group that is off; the app starts a loop again when
+ * its switches change, or runs its restore when all of them are off. Only the pictures can't go back (see pics.c,
+ * picway).
  *   font        the UI font, the icons' lettering, the lettering in the pictures (and their warning signs)
- *   accentcolor Sony's orange in green: the pictures (warnings red, the level blue) and the text colours
+ *   accentcolor Sony's orange in another hue: the pictures (the warnings and the level by rules of their own,
+ *               picbuild.c) and the text colours
  *   time24      the time in 24 hours with Y-M-D dates (pics.c clock24, H24)
  *   manuallens  the focal length where live view says F-- (IRIS_*), ISO AUTO's focal length (--exposure-patcher),
  *               the menu label "Manual Focal Length" (--label-patcher); the app: the lens info for the EXIF
@@ -302,7 +307,8 @@ static void exstatus(const char *s) { statusto(EXSTATUS, EXSTATUS ".t", s); }
 #define SW_DEFAULT (SW_ALL & ~(SW_FONT | SW_ACCENT))
 static const char *const swnames[] = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem"};
 static u32 sw = SW_DEFAULT;
-static u32 swkept;                        /* switched off, but kept on: see font() (status wf, wa) */
+static int swhue;                         /* accentcolor's hue */
+static u32 swkept;                        /* switched off (or to another hue), but kept: see font() (status wf, wa) */
 static void swread(void) {
     char t[160];
     int f = sc(SYS_OPEN, (long)SWFILE, 0, 0, 0, 0);
@@ -310,13 +316,19 @@ static void swread(void) {
     int n = sc(SYS_READ, f, (long)t, sizeof t - 1, 0, 0);
     sc(SYS_CLOSE, f, 0, 0, 0, 0);
     if (n < 0) { sw = SW_DEFAULT; return; }
-    u32 v = 0;
+    u32 v = 0; swhue = 0;
     for (int i = 0; i < n; ) {
         while (i < n && (t[i] == ' ' || t[i] == '\n' || t[i] == '\r' || t[i] == '\t')) i++;
         int j = i; while (j < n && t[j] != ' ' && t[j] != '\n' && t[j] != '\r' && t[j] != '\t') j++;
         for (unsigned g = 0; g < sizeof swnames / sizeof swnames[0]; g++) {
             int k = 0; while (swnames[g][k] && i + k < j && t[i + k] == swnames[g][k]) k++;
-            if (!swnames[g][k] && i + k == j) v |= 1u << g;
+            if (swnames[g][k]) continue;
+            if (i + k == j) { if ((1u << g) != SW_ACCENT) v |= 1u << g; }   /* (accentcolor needs its hue) */
+            else if ((1u << g) == SW_ACCENT && t[i + k] == '=') {      /* accentcolor=hue: -179 .. 360 */
+                int m = i + k + 1, neg = m < j && t[m] == '-', h = 0, any = 0;
+                for (m += neg; m < j && t[m] >= '0' && t[m] <= '9' && h < 1000; m++, any = 1) h = h * 10 + t[m] - '0';
+                if (any && m == j) { swhue = neg ? -h : h; if (swhue % 360) v |= SW_ACCENT; }
+            }
         }
         i = j;
     }
@@ -1662,7 +1674,7 @@ static u8 tpg[4096];
 static int texpaint(u32 res, u32 tpa, u32 dim) {
     int ki = picfind(0x1a000000u | (res & 0xffffff));
     if (ki < 0) return 0;
-    u32 raw = praw(&pps[ki >> 16], ki & 0xffff) & 0x1fffffffu;
+    u32 raw = pps[ki >> 16].raw[ki & 0xffff] & PF_SIZE;
     int in = 0;
     for (int s_ = 0; s_ < nst; s_++) if (tpa >= stpa[s_] && stlen[s_] >= raw && tpa - stpa[s_] <= stlen[s_] - raw) in = 1;
     if (!in) return 0;
@@ -1708,7 +1720,7 @@ static int census1(u32 res, u32 tpa, u32 dim) {
     int ki = picfind(0x1a000000u | (res & 0xffffff));
     if (ki < 0) return 0;
     int k = ki >> 16, i = ki & 0xffff;
-    u32 raw = praw(&pps[k], i) & 0x1fffffffu, tw = dim & 0xffff, th = dim >> 16;
+    u32 raw = pps[k].raw[i] & PF_SIZE, tw = dim & 0xffff, th = dim >> 16;
     if (!tw || !th || tw * th * 2 != raw || raw > PIC_MAXRAW || (tpa & 3)) return 0;
     if (tpa < RAM_LO || tpa - RAM_LO > RAM_SIZE - raw) return 0;
     for (int j = 0; j < ntx; j++) if (txpa[j] == tpa) return 0;
@@ -1746,10 +1758,12 @@ static int census(void) {
     return 0;
 }
 
-/* --pic-bench: where the font patcher's time goes with the pictures, measured on the camera: each picture as it
- * is in RAM now (after a patch: ours) unpacked, cleared and coloured, our pixels put in, packed, hashed, and
- * "written" the patcher's way (physical address, /dev/mem) into a buffer of our own; at nice 19, like the
- * patcher. Writes nothing of the camera's. First: how many of the files' pages are in RAM (mincore). */
+/* --pic-bench: where the font patcher's time goes with the pictures, measured on the camera, the way the switches
+ * say (/android/dev/a7hacks.on: font, accentcolor and its hue): each of Sony's pictures made ours (picbuild:
+ * unpacked, cleared, our pixels put in, coloured, packed, and made to fit if it doesn't), hashed, and "written" the
+ * patcher's way (physical address, /dev/mem) into a buffer of our own; at nice 19, like the patcher. Counts how
+ * each came out (no room, font only, exact, merged, padding, kept font only). Writes nothing of the camera's.
+ * First: how many of the files' pages are in RAM (mincore). */
 #define SYS_MINCORE 219
 static u8 benchw[PIC_MAXRAW + PIC_MAXRAW / 8 + 4096];
 static u32 usnow(void) {          /* microseconds, wrapping: only differences count */
@@ -1757,13 +1771,17 @@ static u32 usnow(void) {          /* microseconds, wrapping: only differences co
     sc(SYS_CLOCK_GETTIME, 1, (long)ts, 0, 0, 0);
     return (u32)ts[0] * 1000000u + (u32)ts[1] / 1000u;
 }
-static int bench(void) {
+static int bench(int hue) {
     fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
     if (fd < 0) { out("error open /dev/mem"); return 2; }
     mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
     sc(SYS_NICE, 19, 0, 0, 0, 0);
+    swread();                                  /* the way the switches say (accentcolor's hue too) */
+    if (hue != 999) { sw |= SW_ACCENT; swhue = hue; if (!(hue % 360)) sw &= ~SW_ACCENT; }   /* or the hue given */
+    pictabs(sw & SW_ACCENT ? swhue : 0);
+    picway = (sw & SW_FONT ? PW_FONT : 0) | (sw & SW_ACCENT && pichue ? PW_ACCENT : 0);
     for (u32 j = 0; j < sizeof benchw; j += 4096) benchw[j] = 1;      /* its pages there */
-    static u32 tt[6]; u32 t0 = usnow(), n = 0, bytes = 0, res = 0, pages = 0, slow = 0, nslow = 0;
+    static u32 tt[3], kinds[6]; u32 t0 = usnow(), n = 0, bytes = 0, res = 0, pages = 0, notsony = 0;
     static u8 vec[8192];
     for (int k = 0; k < NPP; k++) {
         if (picmap(k, 0) < 0) continue;
@@ -1772,42 +1790,32 @@ static int bench(void) {
         if (np <= sizeof vec && sc(SYS_MINCORE, (long)P->map, P->size, (long)vec, 0, 0) == 0)
             for (u32 j = 0; j < np; j++) { pages++; res += vec[j] & 1; }
         for (int i = 0; i < P->count; i++) {
-            if (!pnlen(P, i)) continue;
-            u32 R = praw(P, i), raw = R & 0x1fffffffu;
+            if (!picchanges(P->raw[i], picway)) continue;
+            if (pfnv(P->map + P->off[i], P->len[i]) != P->old[i]) { notsony++; continue; }   /* made from Sony's only */
             u32 a = usnow();
-            if (lz_decode(P->map + P->off[i], (int)P->len[i], pbuf, (int)raw) != (int)raw) continue;
+            int what = 0;
+            int m = picbuild(P->map + P->off[i], P->len[i], P->raw[i], P->wh[i], P->runs + P->run[i], P->rlen[i], P->fnlen[i],
+                             P->fnew[i], picway, &what);
             u32 b = usnow();
-            picprep(pbuf, raw, R);
+            if (m <= 0) { kinds[0]++; continue; }
+            kinds[what]++;
+            volatile u32 h = pfnv(pout, (u32)m); (void)h;
             u32 c = usnow();
-            u32 rl = prlen(P, i);
-            if (rl <= PIC_MAXRUNS && lz_decode(P->runs + prun(P, i), 0x7fffffff, prunb, (int)rl) == (int)rl) {
-                const u8 *q = prunb, *qe = prunb + rl; u32 pos = 0;
-                while (q + 4 <= qe) {
-                    u32 sk = q[0] | q[1] << 8, cn = q[2] | q[3] << 8; q += 4;
-                    if (!sk && !cn) break;
-                    pos += sk;
-                    if ((pos + cn) * 2 > raw || q + 2 * cn > qe) break;
-                    for (u32 j = 0; j < cn; j++, pos++, q += 2) { pbuf[2 * pos] = q[0]; pbuf[2 * pos + 1] = q[1]; }
-                }
-            }
-            u32 d = usnow();
-            int m = lz_encode(pbuf, (int)raw, pout, PIC_HOW(pnlen(P, i)));
-            u32 e = usnow();
-            volatile u32 h = pfnv(pout, (u32)m) ^ pfnv(P->map + P->off[i], P->len[i]); (void)h;
-            u32 f = usnow();
             vrw(mypid, (u32)(unsigned long)benchw, pout, m, 1);
-            u32 g = usnow();
-            tt[0] += b - a; tt[1] += c - b; tt[2] += d - c; tt[3] += e - d; tt[4] += f - e; tt[5] += g - f;
-            if (pnlen(P, i) >> 31) { slow += e - d; nslow++; }
-            n++; bytes += raw;
+            u32 d = usnow();
+            tt[0] += b - a; tt[1] += c - b; tt[2] += d - c;
+            n++; bytes += P->raw[i] & PF_SIZE;
         }
         picunmap(k);
     }
     u32 all = usnow() - t0;
-    static const char *nm[6] = {" unpack ", ", colour ", ", ours ", ", pack ", ", hash ", ", write "};
-    out("bench "); outn(n); out(" pictures, "); outn(bytes >> 10); out(" KB, "); outn(all / 1000u); out(" ms:");
-    for (int x = 0; x < 6; x++) { out(nm[x]); outn(tt[x] / 1000u); out(" ms"); }
-    out(" (of which the "); outn(nslow); out(" packed the cheapest way: "); outn(slow / 1000u); out(" ms)");
+    static const char *nm[3] = {" make ", ", hash ", ", write "};
+    out("bench hue "); outn((u32)(pichue < 0 ? 360 + pichue : pichue)); out(", "); outn(n); out(" pictures, ");
+    outn(bytes >> 10); out(" KB, "); outn(all / 1000u); out(" ms:");
+    for (int x = 0; x < 3; x++) { out(nm[x]); outn(tt[x] / 1000u); out(" ms"); }
+    static const char *kn[6] = {"; no room ", ", font only ", ", exact ", ", merged ", ", padding ", ", kept font only "};
+    for (int x = 0; x < 6; x++) { out(kn[x]); outn(kinds[x]); }
+    if (notsony) { out("; not Sony's (left out) "); outn(notsony); }
     out("; pages in RAM before: "); outn(res); out("/"); outn(pages);
     return 0;
 }
@@ -1998,6 +2006,8 @@ static void ftreport(char *st, char *last, int left, int done, int total, int ca
         if (irisin > 0) { k = scat(st, k, " i"); k = scatn(st, k, irisin); }
         if (!pics && (sw & (SW_FONT | SW_ACCENT))) k = scat(st, k, " nopics");
         if (pics && picother) { k = scat(st, k, " q"); k = scatn(st, k, picother); }
+        if (pics && picnoroom) { k = scat(st, k, " r"); k = scatn(st, k, picnoroom); }
+        if (pics && picmerged) { k = scat(st, k, " m"); k = scatn(st, k, picmerged); }
         if (swkept & SW_FONT) k = scat(st, k, " wf");
         if (swkept & SW_ACCENT) k = scat(st, k, " wa");
         if (pkin) { k = scat(st, k, " k"); char x[7]; for (int i = 0; i < 6; i++) x[i] = "0123456789abcdef"[(pkin >> (20 - 4 * i)) & 15]; x[6] = 0; k = scat(st, k, x); }
@@ -2108,13 +2118,18 @@ static int font(int on) {
     int noicons = 0, pics = 0;
     /* the pictures first, each file only if it is exactly the one we know: their pages stay locked for as long as
      * this runs, whatever the switches, since ours can't go back (a page read again from flash next to one of
-     * ours: a broken picture). What they show in RAM now stays: a font or accentcolor switched off while our pictures
-     * with it are in RAM stays on (the font, the text colours too, so they all match) until the camera starts
-     * afresh (status wf, wa); then the pictures our lettering, the accent, both, or (both off) none */
+     * ours: a broken picture). What they show in RAM now stays: a font or accentcolor switched off (or to another
+     * hue) while our pictures with it are in RAM stays as they are (the font, the text colours too, so they all
+     * match) until the camera starts afresh (status wf, wa); then the pictures our lettering, the accent, both, or
+     * (both off) none */
     pics = picsopen();
-    if ((picheld & 1) && !(sw & SW_FONT)) { sw |= SW_FONT; swkept |= SW_FONT; }
-    if ((picheld & 2) && !(sw & SW_ACCENT)) { sw |= SW_ACCENT; swkept |= SW_ACCENT; }
-    picvar = (sw & SW_FONT) && (sw & SW_ACCENT) ? 0 : (sw & SW_FONT) ? 1 : (sw & SW_ACCENT) ? 2 : 3;
+    if ((picheld & PW_FONT) && !(sw & SW_FONT)) { sw |= SW_FONT; swkept |= SW_FONT; }
+    if ((picheld & PW_ACCENT) && (!(sw & SW_ACCENT) || hnorm(swhue) != hnorm(prechue))) {
+        sw |= SW_ACCENT; swhue = prechue; swkept |= SW_ACCENT;
+    }
+    pictabs(sw & SW_ACCENT ? swhue : 0);           /* the colour tables, and the text colours, for this hue */
+    colsnew();
+    picway = (sw & SW_FONT ? PW_FONT : 0) | (sw & SW_ACCENT && pichue ? PW_ACCENT : 0);
     picsgone();
     if (sw & SW_FONT) {
         int r = fontmap(0, 1);
@@ -2921,7 +2936,8 @@ static const char usage[] =
     "                                                Sony's own screen as a PNG: its OSD over the live view (LCD or\n"
     "                                                EVF, as shown); with three names also each on its own\n"
     "  liba7hacks.so --pic-census                    which of our pictures the UI has unpacked now (read only)\n"
-    "  liba7hacks.so --pic-bench                     time the picture patcher's steps on the camera (changes nothing)\n"
+    "  liba7hacks.so --pic-bench [HUE]               time the picture patcher on the camera, the switches' way, or with the\n"
+    "                                                accent in HUE (-179 .. 360; changes nothing)\n"
     "  liba7hacks.so --glyph-cache [--mark-stale | --list] [--all]\n"
     "                                                UI font: show the UI's glyph cache (--mark-stale: and mark it\n"
     "                                                stale; --list: and list, with pictures, the glyphs drawn since;\n"
@@ -2952,7 +2968,13 @@ static int run(int argc, char **argv) {
     if (argc == 2 && eq(o, "--set-clock")) return setclock();
     if (eq(o, "--screenshot") && (argc == 3 || argc == 5)) return screenshot(argc, argv);
     if (argc == 2 && eq(o, "--pic-census")) return census();
-    if (argc == 2 && eq(o, "--pic-bench")) return bench();
+    if (argc == 2 && eq(o, "--pic-bench")) return bench(999);
+    if (argc == 3 && eq(o, "--pic-bench")) {
+        const char *a = argv[2]; int neg = *a == '-', h = 0, any = 0;
+        for (a += neg; *a >= '0' && *a <= '9' && h < 1000; a++, any = 1) h = h * 10 + *a - '0';
+        if (!any || *a) { out("--pic-bench: a hue, -179 .. 360"); return 1; }
+        return bench(neg ? -h : h);
+    }
     if (eq(o, "--memory-dump") && (argc == 3 || (argc == 4 && eq(argv[3], "--all")))) return memdump(argv[2], argc == 4);
     if (eq(o, "--memory-changes") && (argc == 4 || argc == 5)) return memchanges(argv[2], argv[3], argc == 5 ? argv[4] : 0);
     if (argc == 4 && eq(o, "--reg-read")) return regread(argv[2], argv[3]);

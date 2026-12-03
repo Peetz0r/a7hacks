@@ -546,8 +546,8 @@ public class StartService extends Service {
                     keptLogged = kept;
                     if (kept.length() > 0)
                         AppLog.add((kept.equals("fa") ? "font and accentcolor" : kept.equals("f") ? "font" : "accentcolor")
-                            + ": switched off, but kept on until the camera starts afresh (battery and USB out), so that"
-                            + " the text matches the pictures, which can't go back before then");
+                            + ": switched off (or to another hue), but kept as it was until the camera starts afresh"
+                            + " (battery and USB out), so that the text matches the pictures, which can't go back before then");
                 }
                 if (ft != null && ft.startsWith("on ")) {
                     String took = "";              // "sS": how long the patcher took to get the pictures in

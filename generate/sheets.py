@@ -34,6 +34,17 @@ def tile(r, versions, sc=2):
     ImageDraw.Draw(t).text((2, 1), '%s %x  %s' % (r['fn'].split('.')[0], r['res'], '  |  '.join(texts)), fill=(230, 230, 230))
     return t
 
+def tile2(r, res, e, sc=2):
+    """the picture r as Sony drew it and as the camera makes it (res: pictures.camera()'s result, None: Sony's)"""
+    import uxc, lz
+    from tile import untile
+    p = r['pic']; aw, ah = (r['w'] + 7) & ~7, (r['h'] + 7) & ~7
+    q = untile(lz.decode(res[0], aw * ah * 2), aw, ah)[:r['h'], :r['w']] if res else p
+    a, b = show(p, sc), show(q, sc)
+    t = Image.new('RGB', (a.size[0] * 2 + 16, a.size[1] + 14), (40, 40, 40)); t.paste(a, (0, 14)); t.paste(b, (a.size[0] + 16, 14))
+    ImageDraw.Draw(t).text((2, 1), '%s %x  %s' % (r['fn'].split('.')[0], r['res'], res[2] if res else "Sony's"), fill=(230, 230, 230))
+    return t
+
 def pages(tiles, out, cols=2, per=60):
     """the tiles on pages of per: out-1.png, out-2.png, ...; returns their names"""
     names = []

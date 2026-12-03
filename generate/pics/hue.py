@@ -1,31 +1,75 @@
-"""The accent colour: Sony's orange turned another hue (HUE degrees, default 75: green). A table from each
-12-bit colour (RGB444) to its new colour: the warm ones (red through orange to amber) turned by HUE, all
-others (greys, blues, ...) as they were. Applied to whole pictures that use the orange accent; not to ones
-that are red for a reason (the compass needle, Part R, the warning frames) nor to photos (the sample
-pictures). The camera applies the same table (picpatch.h: pic_hue) to the pictures marked for it, so only
-our own lettering goes into the patch as pixels."""
-import colorsys, os
-import numpy as np
-HUE, RED, BLUE = 75, 30, 195           # the defaults: green, the warnings red, the level blue (see setup)
-WARM = (340, 70)                       # hues counted as warm: 340..360 and 0..70 degrees
+"""The accent colour. Sony's orange accent is turned around the colour wheel by the hue the user chooses (on the
+camera: A7HACKS.INI's accentcolor; here: gen.py sheets --hue), in degrees: only the warm colours (red through
+orange to amber), so greys, blues and shading stay as they were. The camera makes the tables itself
+(native/pics.c, the same integer arithmetic as here), so picpatch.h holds no colours: only which pictures take
+the accent (wants), and which of those are warnings or the level, which follow rules of their own:
 
-def _table(turn):
-    """a table from each 12-bit colour to its new one: the warm ones get the hue turn(h) (h and the result in turns,
-    0..1, as colorsys has them: in degrees, rounding would come out differently for a few colours), all others stay
-    as they are"""
+  warnings (the empty battery, ERROR, ...)  the accent for a hue of -60 .. 0 (around Sony's orange and red),
+                                           else WARNING_HUE: pulled 30 degrees towards red
+  the level's marks (tilted)              LEVEL_HUE (Sony's own orange) for a hue of +45 .. +120 (around
+                                           green, which is Sony's "level"), else the accent
+
+A hue of 0 is Sony's own colours."""
+import numpy as np
+WARM = (340, 70)                       # hues counted as warm: 340..360 and 0..70 degrees
+WARNING_HUE = -30                      # the warnings' own colour: the warm hues pulled this far (towards red, not
+                                       # past it: 340..360 stays as it is, and nothing goes below 0)
+WARNING_WITH_ACCENT = (-60, 0)         # for these accent hues the warnings take the accent instead
+LEVEL_HUE = 0                          # the level's own colour: a turn (0: Sony's orange)
+LEVEL_OWN = (45, 120)                  # for these accent hues the level takes LEVEL_HUE, else the accent
+
+def norm(h):
+    """a hue as -179 .. 180"""
+    h %= 360
+    return h - 360 if h > 180 else h
+
+def turn(r, g, b, m, how):
+    """one colour (channels 0..m) with its hue changed, if it is warm: how = ('turn', degrees) or ('pull', degrees
+    towards red). Integers only, the same as native/pics.c: with d = max - min, a hue is a whole number of
+    1/(60 d) of a sector, so a turn by whole degrees is exact; only the final channel is rounded (half up)."""
+    mx, mn = max(r, g, b), min(r, g, b); d = mx - mn
+    if d == 0: return r, g, b
+    if mx == r: h = (g - b) % (6 * d)
+    elif mx == g: h = 2 * d + b - r
+    else: h = 4 * d + r - g
+    h *= 60                                            # 0 .. 360 d: degrees times d
+    if not (h >= WARM[0] * d or h < WARM[1] * d): return r, g, b
+    kind, deg = how
+    if kind == 'turn': h = (h + deg * d) % (360 * d)
+    elif h < WARM[0] * d: h = max(0, h + deg * d)      # pull: deg is negative; 340..360 is red already
+    sec, rem = divmod(h, 60 * d)
+    x = (rem + 30) // 60                               # d * (the part of the sector), rounded
+    v, p, q, t = mx, mn, mx - x, mn + x
+    return ((v, t, p), (q, v, p), (p, v, t), (p, q, v), (t, p, v), (v, p, q))[sec]
+
+def table(how):
+    """RGB444 -> RGB444 for every 12-bit colour (None: no change)"""
     t = np.arange(4096, dtype=np.uint16)
-    if not HUE: return t
+    if how is None: return t
     for c in range(4096):
-        r, g, b = (c >> 8 & 15) / 15, (c >> 4 & 15) / 15, (c & 15) / 15
-        h, s, v = colorsys.rgb_to_hsv(r, g, b)
-        if s == 0 or not (h * 360 >= WARM[0] or h * 360 < WARM[1]): continue
-        r2, g2, b2 = colorsys.hsv_to_rgb(turn(h), s, v)
-        t[c] = int(round(r2 * 15)) << 8 | int(round(g2 * 15)) << 4 | int(round(b2 * 15))
+        r, g, b = turn(c >> 8 & 15, c >> 4 & 15, c & 15, 15, how)
+        t[c] = r << 8 | g << 4 | b
     return t
 
-# Pictures that warn (the empty battery): Sony made them orange, next to a red that would have clashed; with the
-# accent green they become red instead: the warm hues pulled down by RED degrees (not below 0: red stays red).
-REDS = {                                       # resource ids (image_cmn_43 0x205..., image_EVF 0x20e...):
+def ways(hue):
+    """how the accent, the warnings and the level change for an accent hue: (how, how, how), None for no change"""
+    hue = norm(hue)
+    if not hue: return None, None, None
+    acc = ('turn', hue)
+    warn = acc if WARNING_WITH_ACCENT[0] <= hue <= WARNING_WITH_ACCENT[1] else ('pull', WARNING_HUE)
+    level = (('turn', LEVEL_HUE) if LEVEL_HUE else None) if LEVEL_OWN[0] <= hue <= LEVEL_OWN[1] else acc
+    return acc, warn, level
+
+HUE = 75
+def setup(hue=75):
+    """the three tables for an accent hue (for drawing here what the camera will show)"""
+    global HUE, LUT, WARNLUT, LEVELLUT
+    HUE = hue
+    LUT, WARNLUT, LEVELLUT = (table(w) for w in ways(hue))
+setup()
+
+# Pictures that warn (the empty battery): Sony made them orange, next to a red that would have clashed.
+WARNINGS = {                                   # resource ids (image_cmn_43 0x205..., image_EVF 0x20e...):
     0x205c01b, 0x20e8011,                      # the empty battery
     0x205c037, 0x20e801d,                      # camera shake ERROR
     0x205c09d, 0x20e8048, 0x205c09e, 0x20e8049,  # memory card ERROR, FULL
@@ -36,30 +80,21 @@ REDS = {                                       # resource ids (image_cmn_43 0x20
     0x205d756, 0x20e8775,                      # FINDER ERROR
 }
 
-# The level's marks: with the accent green, "tilted" would look like Sony's green "level"; so blue instead, the
-# warm hues turned BLUE degrees. The level is drawn from pictures, one per angle: in image_cmn_43 (0x205....) the
-# pitch marks (84x36, and 36x84 upright), the middle ones, alone or with the lines (310x80), and the roll line
-# with its marks, with or without the brackets (276x106, and 106x276 for the camera held upright); all the
-# pictures of those sizes there are level pictures. And a single mark (it has a white twin, 0x205c19c).
-BLUES = {0x205c19b}
+# The level's marks: orange when tilted, Sony's green when level. The level is drawn from pictures, one per angle:
+# in image_cmn_43 (0x205....) the pitch marks (84x36, and 36x84 upright), the middle ones, alone or with the
+# lines (310x80), and the roll line with its marks, with or without the brackets (276x106, and 106x276 for the
+# camera held upright); all the pictures of those sizes there are level pictures. And a single mark (it has a
+# white twin, 0x205c19c).
+LEVEL_IDS = {0x205c19b}
 LEVEL_SIZES = {(84, 36), (36, 84), (310, 80), (276, 106), (106, 276)}
-def blue(res, w, h):
-    return res in BLUES or (res >> 16 == 0x205 and (w, h) in LEVEL_SIZES)
+def level(res, w, h):
+    return res in LEVEL_IDS or (res >> 16 == 0x205 and (w, h) in LEVEL_SIZES)
 
-def setup(hue=75, red=30, blue=195):
-    """the tables for the accent turned hue degrees (0: Sony's colours, all three tables unchanged), the warnings
-    pulled red degrees down, the level turned blue degrees"""
-    global HUE, RED, BLUE, LUT, REDLUT, BLUELUT
-    HUE, RED, BLUE = hue, red, blue
-    LUT = _table(lambda h: (h + HUE / 360) % 1)
-    REDLUT = _table(lambda h: h if h * 360 >= WARM[0] else max(0.0, h - RED / 360))    # 340..360: red already, kept
-    BLUELUT = _table(lambda h: (h + BLUE / 360) % 1)
-setup()
-
-def apply(p, red=False, blue=False):
-    """the picture (uint16 RGBA4444) with the table applied (alpha kept); red: the warning table instead; blue:
-    the level's"""
-    return (((REDLUT if red else BLUELUT if blue else LUT)[p >> 4].astype(np.uint32) << 4) | (p & 15)).astype(np.uint16)
+def apply(p, warning=False, lvl=False):
+    """the picture (uint16 RGBA4444) through the accent's table (warning: the warnings', lvl: the level's), alpha
+    kept"""
+    t = WARNLUT if warning else LEVELLUT if lvl else LUT
+    return ((t[p >> 4].astype(np.uint32) << 4) | (p & 15)).astype(np.uint16)
 
 def hsv(p):
     a = p & 15; R = ((p >> 12) & 15).astype(float); G = ((p >> 8) & 15).astype(float); B = ((p >> 4) & 15).astype(float)
@@ -71,7 +106,6 @@ def hsv(p):
 
 def wants(p):
     """does this picture use the orange accent (and isn't a photo, nor red for a reason)?"""
-    if not HUE: return False
     h, s, v, a = hsv(p)
     m = (a >= 8) & (s >= 0.35) & (v >= 6)
     n = int(m.sum())
@@ -92,35 +126,31 @@ def wants(p):
     if np.median(hm) >= 45: return False               # yellow things (the self-timer count), not the orange accent
     return True
 
+def _orange8(r, g, b):
+    """is an 8-bit colour Sony's orange accent (not the red, nor the green and blue that are there already)?"""
+    mx, mn = max(r, g, b), min(r, g, b)
+    if mx == 0 or (mx - mn) * 10 <= 3 * mx or mx != r: return False
+    h = 60 * (g - b) / (mx - mn)
+    return 15 <= h < 55
+
 def colours(raw):
-    """the text accent colours: the entries of color_cmn.uxc (id 3a0940nn, then R, G, B, A) in the warm range,
-    turned like the pictures (in full 8-bit precision). -> [(file offset of R, old RGBA bytes, new RGBA bytes)]"""
+    """the text accent colours: the entries of color_cmn.uxc (id 3a0940nn, then R, G, B, A) that are Sony's orange
+    -> [(file offset of R, its RGBA bytes)]; the camera turns them like the pictures (turn, 8 bits a channel)"""
     import struct
     out = []
     i = 0x4c
-    while HUE and i + 8 <= len(raw):
+    while i + 8 <= len(raw):
         cid = struct.unpack('<I', raw[i:i + 4])[0]
-        r, g, b, a = raw[i + 4:i + 8]
-        if cid >> 8 == 0x3a0940:
-            h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
-            # the orange accent only (not the red, nor the green and blue that are there already)
-            if s > 0.3 and 15 <= h * 360 < 55:
-                r2, g2, b2 = colorsys.hsv_to_rgb((h + HUE / 360) % 1, s, v)
-                out.append((i + 4, bytes([r, g, b, a]), bytes([round(r2 * 255), round(g2 * 255), round(b2 * 255), a])))
+        if cid >> 8 == 0x3a0940 and _orange8(*raw[i + 4:i + 7]): out.append((i + 4, bytes(raw[i + 4:i + 8])))
         i += 8
     return out
 
 def styles(raw):
     """the text styles' colours: style_cmn.uxc. A style is a u32 id 2607a0nn, then u32 kind; kind 8 (text with an
-    outline) has its RGBA at +12. The orange ones turned like colours() does -> [(offset, old, new)]"""
+    outline) has its RGBA at +12. The orange ones -> [(offset, RGBA bytes)]"""
     import struct
     out = []
     for i in range(0x10, len(raw) - 16, 4):
         cid, kind = struct.unpack('<II', raw[i:i + 8])
-        if cid >> 8 != 0x2607a0 or kind != 8: continue
-        r, g, b, a = raw[i + 12:i + 16]
-        h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
-        if HUE and s > 0.3 and 15 <= h * 360 < 55:
-            r2, g2, b2 = colorsys.hsv_to_rgb((h + HUE / 360) % 1, s, v)
-            out.append((i + 12, bytes([r, g, b, a]), bytes([round(r2 * 255), round(g2 * 255), round(b2 * 255), a])))
+        if cid >> 8 == 0x2607a0 and kind == 8 and _orange8(*raw[i + 12:i + 15]): out.append((i + 12, bytes(raw[i + 12:i + 16])))
     return out

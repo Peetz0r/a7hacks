@@ -7,7 +7,8 @@ import java.util.Map;
  * but for font and accentcolor: the biggest changes, and only for looks (DEFAULT_OFF).
  *
  *   font        the UI font, the icons' lettering, the lettering in the pictures: Comic Relief
- *   accentcolor Sony's orange accent in green (warnings red, the level blue): pictures and text colours
+ *   accentcolor Sony's orange accent in another hue, pictures and text colours: off, or the hue in degrees
+ *               (-179 .. 180 around the colour wheel; 0 is off too; see AccentHue)
  *   time24      the time in 24 hours, with the date as set
  *   manuallens  manual lens: the lens info in the EXIF, ISO AUTO's focal length, the focal length where live
  *               view says F--, the menu label "Manual Focal Length"
@@ -18,8 +19,8 @@ import java.util.Map;
  * (The camera's time zone, its Area and summer time, is set by "timezone" alone: an IANA name, or off; see
  * SummerTime.)
  *
- * The helper gets them as the names of the ones on, in /android/dev/a7hacks.on
- * (see "the switches" in native/a7hacks.c). Pure Java, so it can be tested on a PC.
+ * The helper gets them as the names of the ones on, in /android/dev/a7hacks.on, accentcolor with its hue
+ * ("accentcolor=75"; see "the switches" in native/a7hacks.c). Pure Java, so it can be tested on a PC.
  */
 final class Switches {
     static final String[] NAMES = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem"};
@@ -35,6 +36,8 @@ final class Switches {
     static final int[] DEFAULT_OFF = {FONT, ACCENT};
 
     private final boolean[] on = new boolean[NAMES.length];
+    /** accentcolor's hue (AccentHue.DEFAULT, the slider's start, unless A7HACKS.INI has one) */
+    private int hue = AccentHue.DEFAULT;
 
     /** Each switch as its default (no A7HACKS.INI, or none of them in it): on, but those in DEFAULT_OFF. */
     static Switches defaults() {
@@ -51,9 +54,14 @@ final class Switches {
         for (int g = 0; g < NAMES.length; g++) {
             String v = options.get(NAMES[g]);
             if (v == null) continue;
-            if (v.equals("on")) s.on[g] = true;
+            if (v.equals("on") && g != ACCENT) s.on[g] = true;
             else if (v.equals("off")) s.on[g] = false;
-            else log.log("A7HACKS.INI: " + NAMES[g] + " = " + v + "? (on or off), using " + (s.on[g] ? "on" : "off"));
+            else if (g == ACCENT && AccentHue.parse(v) != null) {
+                int h = AccentHue.parse(v);
+                s.on[g] = h != 0;
+                if (h != 0) s.hue = h;
+            } else log.log("A7HACKS.INI: " + NAMES[g] + " = " + v + "? (" + (g == ACCENT ? "off or a hue, -179 .. 180" : "on or off")
+                + "), using " + (s.on[g] ? "on" : "off"));
         }
         return s;
     }
@@ -64,6 +72,14 @@ final class Switches {
 
     void set(int g, boolean v) { on[g] = v; }
 
+    /** accentcolor's hue (-179 .. 180, never 0) */
+    int hue() { return hue; }
+
+    void setHue(int h) { h = AccentHue.norm(h); if (h != 0) hue = h; }
+
+    /** accentcolor's value in A7HACKS.INI: off, or the hue */
+    String accentValue() { return on[ACCENT] ? String.valueOf(hue) : "off"; }
+
     /** any of these on? */
     boolean any(int[] gs) {
         for (int g : gs) if (on[g]) return true;
@@ -73,7 +89,7 @@ final class Switches {
     /** these the same in o (null: not the same)? */
     boolean same(Switches o, int[] gs) {
         if (o == null) return false;
-        for (int g : gs) if (on[g] != o.on[g]) return false;
+        for (int g : gs) if (on[g] != o.on[g] || (g == ACCENT && on[g] && hue != o.hue)) return false;
         return true;
     }
 
@@ -81,7 +97,7 @@ final class Switches {
     String words() {
         StringBuilder b = new StringBuilder();
         for (int g = 0; g < NAMES.length; g++)
-            if (on[g]) b.append(b.length() > 0 ? " " : "").append(NAMES[g]);
+            if (on[g]) b.append(b.length() > 0 ? " " : "").append(NAMES[g]).append(g == ACCENT ? "=" + hue : "");
         return b.toString();
     }
 

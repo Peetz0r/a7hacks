@@ -11,9 +11,10 @@ HELP = """usage: python3 gen.py COMMAND [options]
 
   fonts      fontpatch.h: the camera's UI font (Univers) and the lettering in its icon font, in another font
   pictures   picpatch.h: the lettering in the camera's pictures (pics/lettering.json) drawn again in the bold
-             font, and Sony's orange accent turned another colour
-  sheets     before/after sheets for checking by eye: the icons changed, and some pictures (--all: every
-             picture, and the icon font's groups of shapes, for corrections in icons/fixshapes.json)
+             font, and which pictures take the accent colour (its hue is chosen on the camera)
+  sheets     before/after sheets for checking by eye: the icons changed, and some pictures as the camera makes
+             them with --hue (--all: every picture, and the icon font's groups of shapes, for corrections in
+             icons/fixshapes.json)
   find       looks for lettering in the pictures anew (takes minutes, needs Tesseract): writes what it finds
              that differs from pics/lettering.json to lettering.found.json, with before/after sheets
   review     goes through lettering.found.json in the browser, picture by picture; each decision goes
@@ -24,11 +25,9 @@ options (all commands):
   --out DIR       where to write (default: the current folder)
   --font FILE     the font for the UI (default: Comic Relief Regular, the app's own copy)
   --bold FILE     the font for the icons and pictures (default: Comic Relief Bold)
-options (pictures, sheets, find):
-  --hue DEGREES   how far to turn Sony's orange accent (default 75: green; 0: Sony's colours)
-  --red DEGREES   how far to pull the warnings (the empty battery, ...) down towards red (default 30)
-  --blue DEGREES  how far to turn the level's marks (default 195: blue)
-  --lettering FILE  another list than pics/lettering.json
+options (sheets): --hue DEGREES  the accent colour to show: Sony's orange turned that far (default 75: green;
+                0: Sony's colours); the warnings and the level follow pics/hue.py's rules, as on the camera
+options (pictures, sheets, find, review): --lettering FILE  another list than pics/lettering.json
 
 This help text was written by an LLM"""
 
@@ -39,8 +38,7 @@ def options(argv):
     p.add_argument('--camera', default='camera'); p.add_argument('--out', default='.')
     p.add_argument('--font', default=os.path.join(camera.FONTS, 'ComicRelief-Regular.ttf'))
     p.add_argument('--bold', default=os.path.join(camera.FONTS, 'ComicRelief-Bold.ttf'))
-    p.add_argument('--hue', type=int, default=75); p.add_argument('--red', type=int, default=30)
-    p.add_argument('--blue', type=int, default=195)
+    p.add_argument('--hue', type=int, default=75)
     p.add_argument('--lettering', default=None); p.add_argument('--all', action='store_true')
     p.add_argument('--port', type=int, default=8765)
     a = p.parse_args(argv)
@@ -77,7 +75,7 @@ def pictures_setup(a, need=()):
     import uxc, hue, render, lettering
     cam = Camera(a.camera, need=PICTURES + list(need))
     uxc.APP = cam.folder
-    hue.setup(a.hue, a.red, a.blue)
+    hue.setup(a.hue)
     render.use_font(a.bold)
     print('reading the pictures ...')
     cat = uxc.catalogue(PICTURES)
@@ -86,10 +84,10 @@ def pictures_setup(a, need=()):
 def pictures(a):
     import pictures as P, lettering
     cam, cat, L = pictures_setup(a, COLOURS)
-    print('drawing the lettering again, the accent turned %d degrees (a minute or so) ...' % a.hue)
+    print('drawing the lettering again (a minute or so) ...')
     pics, stats = P.patches(cat, lettering.by_hash(L, cat))
-    print('  %d pictures changed: %d with lettering, %d only the colour; %d didn\'t fit' % (
-        stats['ok'], stats['lettering'], stats['colour only'], stats['toobig']))
+    print('  %d pictures: %d with lettering, %d only take the accent colour; lettering without room: %d' % (
+        stats['pictures'], stats['with lettering'], stats['colour only'], stats['lettering: no room']))
     print(out(a, 'picpatch.h') + ':')
     P.header(out(a, 'picpatch.h'), pics, a.bold)
 
@@ -103,12 +101,20 @@ def sheets(a):
     for n in SH.changed(cam.path(ICONS), newp, done, out(a, 'icons')): print('  ' + n)
     if a.all:
         for n in SH.groups(S, G, cam.path(ICONS), out(a, 'shapes')): print('  ' + n)
+    import pictures as P, hue
     cam, cat, L = pictures_setup(a)
-    want = lettering.by_hash(L, cat)
-    rs = [r for r in cat if r['h_'] in want and (a.all or (r['fn'], r['res']) in SH.SAMPLE)]
+    want = lettering.by_hash(L, cat); fs = P.files()
+    tables = None if not hue.norm(a.hue) else tuple(hue.table(w) for w in hue.ways(a.hue))
+    rs = [r for r in cat if r['len'] <= 0xffffff and (a.all or (r['fn'], r['res']) in SH.SAMPLE)]
     rs = list({r['h_']: r for r in reversed(rs)}.values())[::-1]       # each picture once
-    print('the pictures (%d) ...' % len(rs))
-    for n in SH.pages([SH.tile(r, [None, want[r['h_']]]) for r in rs], out(a, 'pictures')): print('  ' + n)
+    print('the pictures (%d), the accent turned %d degrees ...' % (len(rs), a.hue))
+    tiles = []
+    for r in rs:
+        e = P.entry(r, r['pic'], want.get(r['h_']), fs)
+        if e is None: continue
+        res = P.camera(fs[r['fn']][e[0]:e[0] + e[1]], e, True, tables)
+        tiles.append(SH.tile2(r, res, e))
+    for n in SH.pages(tiles, out(a, 'pictures')): print('  ' + n)
 
 def find(a):
     import lettering, ocr, render, find as F, sheets as SH, pictures as P, review

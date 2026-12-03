@@ -21,7 +21,9 @@ import android.widget.LinearLayout;
 import android.widget.ListPopupWindow;
 import android.widget.ListView;
 import android.widget.RelativeLayout;
+import android.widget.ImageView;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
 import com.github.ma1co.openmemories.tweak.Shell;
@@ -39,7 +41,8 @@ import java.util.Random;
 import java.util.TreeMap;
 
 /**
- * The settings: A7HACKS.INI's switches as checkboxes and its timezone as two lists (area, then place). Apply writes
+ * The settings: A7HACKS.INI's switches as checkboxes (the accent colour with its hue on a slider below it) and its
+ * timezone as two lists (area, then place). Apply writes
  * them into A7HACKS.INI (IniFile: only the values in [config] change, comments and lenses stay) and restarts, as the main
  * screen's Restart does, which reads it again. The file is written by root (the camera's SD card layer, under the
  * name it already has), the only file on the card the app writes.
@@ -54,11 +57,13 @@ public class SettingsActivity extends Activity {
         "Histogram on Level display", "Custom focus peaking color", "Filesystem driver fixes"};
     /** the ones that need a cold boot (the pictures can't go back before) */
     private static final int[] COLD = {Switches.FONT, Switches.ACCENT};
-    private static final String[] COLD_LABELS = {"Comic font", "Green accent color"};
+    private static final String[] COLD_LABELS = {"Comic font", "Accent color"};
 
     private final CheckBox[] boxes = new CheckBox[Switches.NAMES.length];
     private Picker areaList, placeList;
     private CheckBox tzBox;              // "Automatic timezone handling": off is timezone = off
+    private SeekBar hueBar;              // the accent colour's hue, -180 .. 180 (progress + HUE_MIN), while it is on
+    private static final int HUE_MIN = -180;
     private final TreeMap<String, List<String>> zones = new TreeMap<String, List<String>>();   // area -> places
     private boolean zonesRead;           // the names are in (before: Apply leaves the timezone as it is)
     /** the zone names, read once per process (or taken from the summer time switch, which reads them anyway) */
@@ -67,6 +72,7 @@ public class SettingsActivity extends Activity {
     private String text;                 // A7HACKS.INI as it is now (null: there is none)
     private String unreadable;           // its name, when it is there but can't be read
     private ImageButton apply;
+    private LinearLayout content;        // the page (the settings), for focus to wrap to its last one
     private ImageButton cancel;
 
     @Override
@@ -75,6 +81,7 @@ public class SettingsActivity extends Activity {
         Switches sw = load();
 
         LinearLayout list = new LinearLayout(this);
+        content = list;
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(16, 4, 16, 4);
         list.addView(header("Settings"));
@@ -84,6 +91,7 @@ public class SettingsActivity extends Activity {
         list.addView(zoneRow(p));
         list.addView(header("Disabling these settings requires a cold boot"));
         for (int i = 0; i < COLD.length; i++) list.addView(box(COLD[i], COLD_LABELS[i], sw), p);
+        list.addView(hueRow(sw));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
 
@@ -191,6 +199,71 @@ public class SettingsActivity extends Activity {
         c.setChecked(sw.get(g));
         boxes[g] = c;
         return c;
+    }
+
+    /** below "Accent color": its hue on a slider (left and right move it, 5 degrees at a time; -180 and 180 are the
+     *  same), and a square in the colours it gives Sony's orange: the accent above, the warnings and the level's marks
+     *  below (left, right; their own rules: AccentHue); only while the checkbox is on */
+    private View hueRow(Switches sw) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(40, 0, 0, 8);
+        final ImageView square = new ImageView(this);
+        final TextView value = new TextView(this);
+        value.setTextSize(15);
+        Fonts.comic(value, false);
+        value.setMinWidth(64);
+        hueBar = new SeekBar(this);
+        hueBar.setMax(180 - HUE_MIN);
+        hueBar.setKeyProgressIncrement(5);
+        hueBar.setProgress(sw.hue() - HUE_MIN);
+        final Runnable show = new Runnable() {
+            public void run() {
+                boolean on = boxes[Switches.ACCENT].isChecked();
+                int h = hueBar.getProgress() + HUE_MIN;
+                value.setText(on ? (h > 0 ? "+" : "") + h + "\u00b0" : "off");
+                square.setImageDrawable(swatch(AccentHue.colours(on ? h : 0), 48));
+                hueBar.setEnabled(on);
+                value.setEnabled(on);
+            }
+        };
+        final int[] last = {sw.hue()};
+        hueBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar sb, int pr, boolean user) {
+                int h = pr + HUE_MIN;
+                if (h == 0) { sb.setProgress((last[0] > 0 ? -5 : 5) - HUE_MIN); return; }   // 0 is off: on past it
+                last[0] = h;
+                show.run();
+            }
+            public void onStartTrackingTouch(SeekBar sb) {}
+            public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        boxes[Switches.ACCENT].setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(android.widget.CompoundButton b, boolean on) { show.run(); }
+        });
+        row.addView(value);
+        row.addView(hueBar, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        square.setPadding(12, 0, 0, 0);
+        row.addView(square);
+        show.run();
+        return row;
+    }
+
+    /** a square of size px with a thin grey edge: the top two thirds in c[0] (the accent), the bottom third in c[1]
+     *  (the warnings, left) and c[2] (the level, right) */
+    private android.graphics.drawable.Drawable swatch(int[] c, int px) {
+        android.graphics.Bitmap bm = android.graphics.Bitmap.createBitmap(px, px, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas cv = new android.graphics.Canvas(bm);
+        android.graphics.Paint p = new android.graphics.Paint();
+        p.setColor(0xFF808080);
+        cv.drawRect(0, 0, px, px, p);
+        int in = px - 2, top = 1 + in * 2 / 3, mid = 1 + in / 2;
+        p.setColor(c[0] | 0xFF000000); cv.drawRect(1, 1, px - 1, top, p);
+        p.setColor(c[1] | 0xFF000000); cv.drawRect(1, top, mid, px - 1, p);
+        p.setColor(c[2] | 0xFF000000); cv.drawRect(mid, top, px - 1, px - 1, p);
+        android.graphics.drawable.BitmapDrawable d = new android.graphics.drawable.BitmapDrawable(getResources(), bm);
+        d.setFilterBitmap(false);
+        return d;
     }
 
     /** "Automatic timezone handling" (a checkbox: off is timezone = off), and below it the area and the place,
@@ -354,6 +427,7 @@ public class SettingsActivity extends Activity {
     private void apply() {
         final Switches sw = Switches.defaults();
         for (int g = 0; g < boxes.length; g++) if (boxes[g] != null) sw.set(g, boxes[g].isChecked());
+        sw.setHue(hueBar.getProgress() + HUE_MIN);
         final String tz = chosenZone();
         apply.setEnabled(false);
         new Thread() {
@@ -462,6 +536,42 @@ public class SettingsActivity extends Activity {
         } finally {
             in.close();
         }
+    }
+
+    /** Up and down past the ends of the page wrap around: down from the last setting goes to the top (Apply, Cancel
+     *  next to it), up from the top to the last setting. Left and right on the hue slider stop at its ends: held
+     *  down, they would otherwise move the focus to whatever lies that way once the slider can't go further. */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        if (e.getAction() == KeyEvent.ACTION_DOWN) {
+            int k = e.getKeyCode();
+            View cur = getCurrentFocus();
+            if (cur != null && cur == hueBar && ((k == KeyEvent.KEYCODE_DPAD_LEFT && hueBar.getProgress() == 0)
+                    || (k == KeyEvent.KEYCODE_DPAD_RIGHT && hueBar.getProgress() == hueBar.getMax())))
+                return true;
+            if (cur != null && (k == KeyEvent.KEYCODE_DPAD_DOWN || k == KeyEvent.KEYCODE_DPAD_UP)
+                    && cur.focusSearch(k == KeyEvent.KEYCODE_DPAD_DOWN ? View.FOCUS_DOWN : View.FOCUS_UP) == null) {
+                View to = k == KeyEvent.KEYCODE_DPAD_DOWN ? apply : lastFocusable(content);
+                if (to != null && to != cur && to.requestFocus()) {
+                    if (k == KeyEvent.KEYCODE_DPAD_UP) to.requestRectangleOnScreen(new android.graphics.Rect(0, 0, to.getWidth(), to.getHeight()));
+                    return true;
+                }
+            }
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    /** the last view in v (depth first, from the end) that can take the focus now, or null */
+    private static View lastFocusable(View v) {
+        if (v == null || v.getVisibility() != View.VISIBLE || !v.isEnabled()) return null;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = g.getChildCount() - 1; i >= 0; i--) {
+                View f = lastFocusable(g.getChildAt(i));
+                if (f != null) return f;
+            }
+        }
+        return v.isFocusable() ? v : null;
     }
 
     @Override

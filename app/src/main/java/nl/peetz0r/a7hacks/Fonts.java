@@ -13,7 +13,8 @@ import android.view.View;
 import android.widget.TextView;
 
 /** The app's own fonts (in assets/fonts, both under the SIL Open Font License): Comic Relief for everything,
- *  Fira Mono for the log. Loaded once; if a font can't be loaded the system font is used instead. */
+ *  Fira Mono for the log. Loaded once; if a font can't be loaded the system font is used instead, and so it is
+ *  with the font switch off (A7HACKS.INI font = off, see on()). The log keeps Fira Mono either way. */
 final class Fonts {
     private static Typeface comic, comicBold, mono;
     private static boolean loaded;
@@ -32,21 +33,46 @@ final class Fonts {
         mono = asset(c, "fonts/FiraMono-Regular.ttf");
     }
 
+    /** The font switch: as A7HACKS.INI says once it's read, until then as it said last time (the app's settings
+     *  keep it: the app starts before the SD card is read, after a reboot too). Never read yet: its default, off. */
+    static boolean on(Context c) {
+        Switches s = StartService.switches;
+        if (s == null) {
+            if (known == null) known = prefs(c).getBoolean(KEY, false);
+            return known;
+        }
+        boolean v = s.get(Switches.FONT);
+        if (known == null || known != v) {
+            known = v;
+            prefs(c).edit().putBoolean(KEY, v).commit();
+        }
+        return v;
+    }
+    private static Boolean known;                       // the switch as last seen (null: not looked yet)
+    private static final String KEY = "font";
+
+    @SuppressWarnings("deprecation")
+    private static android.content.SharedPreferences prefs(Context c) {
+        return c.getSharedPreferences("a7hacks", Context.MODE_PRIVATE | Context.MODE_MULTI_PROCESS);
+    }
+
     private static Typeface asset(Context c, String path) {
         try { return Typeface.createFromAsset(c.getAssets(), path); }
         catch (RuntimeException e) { return null; }
     }
 
-    static Typeface comic(Context c) { load(c); return comic; }
-    static Typeface comicBold(Context c) { load(c); return comicBold != null ? comicBold : comic; }
+    /** Comic Relief (bold), or null for the system font (the switch off, or it can't be loaded) */
+    static Typeface comic(Context c) { if (!on(c)) return null; load(c); return comic; }
+    static Typeface comicBold(Context c) { if (!on(c)) return null; load(c); return comicBold != null ? comicBold : comic; }
     static Typeface mono(Context c) { load(c); return mono != null ? mono : Typeface.MONOSPACE; }
 
-    /** Comic on a text view (bold: the bold face) */
+    /** Comic on a text view (bold: the bold face); with the system font, as Android draws it (not narrowed) */
     static void comic(TextView t, boolean bold) {
         Typeface f = bold ? comicBold(t.getContext()) : comic(t.getContext());
-        if (f != null) t.setTypeface(f);
-        else if (bold) t.setTypeface(null, Typeface.BOLD);
-        t.setTextScaleX(STRETCH_FACTOR);
+        if (f != null) {
+            t.setTypeface(f);
+            t.setTextScaleX(STRETCH_FACTOR);
+        } else if (bold) t.setTypeface(null, Typeface.BOLD);
     }
 
     /** text in Comic as styled text, for views we can't set a typeface on (titles) */

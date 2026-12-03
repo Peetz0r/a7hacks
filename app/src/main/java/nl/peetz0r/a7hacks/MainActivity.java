@@ -67,6 +67,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        fontShown = Fonts.on(this);
 
         // Having this line makes the activity do its first
         // render earlier, improving perceptual performance
@@ -200,7 +201,14 @@ public class MainActivity extends Activity {
         }) || super.onKeyDown(keyCode, event);
     }
 
+    private boolean fontShown;          // the font switch this screen was built with
+
     private void refresh() {
+        // the font switch changed (Apply in the settings; A7HACKS.INI read after the start): the screen anew
+        if (Fonts.on(this) != fontShown) {
+            recreate();
+            return;
+        }
         showProgress(Starter.fontStatus());
         int mm = new SteadyShot(Starter.SAMPLE_FILE, 5000).read();
         TreeMap<Integer, LensProfiles.Profile> pr = StartService.profiles;

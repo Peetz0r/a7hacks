@@ -12,10 +12,11 @@ import java.io.InputStream;
 import java.lang.reflect.Field;
 
 /**
- * Summer time: the camera's own setting (Date/Time Setup, "Daylight Savings") is a switch that its owner has to
- * flip twice a year; the camera knows no rules. With "timezone = Europe/Amsterdam" (any IANA name) in A7HACKS.INI
- * [config], this looks once a minute whether that switch is as the time zone's rules say, and flips it when it
- * isn't: so twice a year, and otherwise never. It does that through Sony's own library (TimeUtil, the one
+ * The camera's time zone: its Area Setting (an offset from UTC; the menu shows the one city it has for it) and its
+ * summer time switch (Date/Time Setup, "Daylight Savings"), which its owner has to flip twice a year: the camera
+ * knows no rules. With "timezone = Europe/Amsterdam" (any IANA name) in A7HACKS.INI [config], this looks once a
+ * minute whether both are as the time zone's rules say, and sets them when they aren't: so twice a year (and
+ * after a trip, when the timezone changed), and otherwise never. It does that through Sony's own library (TimeUtil, the one
  * Sony's apps use), which sets the camera's time zone the way its menu does; that is a camera setting, so it
  * stays after a restart like any other.
  *
@@ -26,9 +27,10 @@ import java.lang.reflect.Field;
  * only. The newest one wins, the built-in one on a tie. The card is looked at again
  * with every check: when its TZ files have changed (another card, a new file), the tzdata is read again.
  *
- * Only the switch: the area (the time zone's standard offset) stays the owner's. If the zone is ahead of UTC by
- * something the switch can't make (the area is off, or the zone's summer time isn't one hour), it says so and
- * leaves the camera alone.
+ * The Area is the zone's lower offset of now and half a year on (so Ireland, whose tzdata counts winter as the
+ * negative saving, comes out as Area 0 with summer time in summer), the switch the rest. A zone the camera can't
+ * show (an offset that isn't one of its Areas, AREAS; summer time that isn't one hour) is said so and the camera
+ * left alone.
  */
 final class SummerTime {
     /** For the info dialog: the tzdata in use, "2026f (built in)" or "2027a (TZDATA.TGZ)"; "not used" without a
@@ -50,6 +52,15 @@ final class SummerTime {
 
     SummerTime(Context ctx) { this.ctx = ctx; }
 
+    /** the offsets (minutes) of the camera's Areas: one city each in its menu (viewUnified6.so's area table) */
+    static final int[] AREAS = {-660, -600, -540, -480, -420, -360, -300, -240, -210, -180, -120, -60, 0, 60, 120,
+        180, 210, 240, 270, 300, 330, 360, 390, 420, 480, 540, 570, 600, 660, 720};
+
+    static boolean isArea(int minutes) {
+        for (int a : AREAS) if (a == minutes) return true;
+        return false;
+    }
+
     /** From A7HACKS.INI (again after a restart): the zone's name, or null. The tzdata already read stays (it holds
      *  every zone; parsing it again takes ~6 s): readTzdata reads it again only when the card's TZ files changed. */
     synchronized void configure(String name) {
@@ -64,7 +75,7 @@ final class SummerTime {
         mismatches = 0;
         inUse = zone == null ? "not used" : tz != null ? inUse : null;
         if (tz != null) AppLog.add("summer time: tzdata " + inUse + " (read before)");
-        if (zone == null) AppLog.add("summer time: left alone (summertime off, or no timezone in A7HACKS.INI)");
+        if (zone == null) AppLog.add("time zone: left alone (timezone off, or none, in A7HACKS.INI)");
     }
 
     /**
@@ -134,38 +145,41 @@ final class SummerTime {
             return false;
         }
         mismatches = 0;
-        int now = tz.offset(z, System.currentTimeMillis() / 1000) / 60;
-        int want = now - cam[0];
+        long t = System.currentTimeMillis() / 1000;
+        int now = tz.offset(z, t) / 60;
+        int area = Math.min(now, tz.offset(z, t + 182L * 86400) / 60);       // the zone's lower offset: the Area
+        int want = now - area;                                              // the rest: summer time
         String name = zone.equals(z) ? zone : zone + " (" + z + ")";
-        if (want == cam[1]) {
-            once("ok " + now, "summer time: " + name + " is " + utc(now) + " now (tzdata " + tz.version + ", " + source
-                + "), and the camera's summer time is " + (want == 0 ? "off" : "on") + ", as it should be");
+        if (area == cam[0] && want == cam[1]) {
+            once("ok " + now, "time zone: " + name + " is " + utc(now) + " now (tzdata " + tz.version + ", " + source
+                + "), and so is the camera: Area " + utc(area) + ", summer time " + (want == 0 ? "off" : "on"));
             return false;
         }
-        if (want != 0 && want != 60) {
-            once("area " + now + " " + cam[0], "summer time: " + name + " is " + utc(now) + " now, the camera's area "
-                + utc(cam[0]) + ": summer time can't make up for that, so it stays " + (cam[1] == 0 ? "off" : "on")
-                + " (set the area in the camera's menu)");
+        if (!isArea(area) || (want != 0 && want != 60)) {
+            once("cant " + now + " " + area, "time zone: " + name + " is " + utc(now) + " now (Area " + utc(area)
+                + ", summer time " + want + " minutes), which the camera can't show: left as it is (Area "
+                + utc(cam[0]) + ", summer time " + (cam[1] == 0 ? "off" : "on") + ")");
             return false;
         }
+        String what = "Area " + utc(area) + ", summer time " + (want == 0 ? "off" : "on");
         int r;
         int[] after;
         try {
-            r = Sony.set(cam[0], want);
+            r = Sony.set(area, want);
             after = Sony.get();
-        } catch (Throwable t) {
-            AppLog.add("summer time: switching it " + (want == 0 ? "off" : "on") + " failed (" + t + ")");
+        } catch (Throwable e) {
+            AppLog.add("time zone: setting " + what + " failed (" + e + ")");
             stopped = true;
             return false;
         }
-        if (r != 0 || after[0] != cam[0] || after[1] != want) {
-            AppLog.add("summer time: switching it " + (want == 0 ? "off" : "on") + " didn't take (answer " + r
-                + ", now " + after[0] + " + " + after[1] + " minutes); leaving it");
+        if (r != 0 || after[0] != area || after[1] != want) {
+            AppLog.add("time zone: setting " + what + " didn't take (answer " + r + ", now " + after[0] + " + "
+                + after[1] + " minutes); leaving it");
             stopped = true;
             return false;
         }
-        AppLog.add("summer time switched " + (want == 0 ? "off" : "on") + ": " + name + " is " + utc(now) + " now (tzdata "
-            + tz.version + ", " + source + ")");
+        AppLog.add("time zone set: " + what + " (was Area " + utc(cam[0]) + ", summer time " + (cam[1] == 0 ? "off" : "on")
+            + "): " + name + " is " + utc(now) + " now (tzdata " + tz.version + ", " + source + ")");
         logged = "ok " + now;
         staleOffset = offset;
         switchedAt = System.currentTimeMillis();

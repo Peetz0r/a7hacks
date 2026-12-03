@@ -16,7 +16,8 @@ You need both: the UI text is in `fontpatch.h`, and the lettering inside picture
 ## Another colour: no generating needed
 
 The accent colour is chosen on the camera: in the app's Settings, "Accent color" with its slider, or in
-`A7HACKS.INI` on the card. It takes effect at the next cold boot. Sony's orange isn't replaced by an RGB value:
+`A7HACKS.INI` on the card (any whole number from −999 to 999). It takes effect within half a minute of
+Apply, no restart needed. Sony's orange isn't replaced by an RGB value:
 it is **turned around the colour wheel** by a number of degrees. Only warm colours (red through orange to amber)
 are turned; greys, blues and everything else stay as they are, so shading and shadows keep working.
 
@@ -185,11 +186,10 @@ cd $REPO
 pmca-console install -f app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Then do a **cold boot**: take the battery out *and* unplug USB, wait a few seconds, and put them back. The
-patcher only replaces Sony's exact originals, so pictures that an older build already changed stay as they
-were until the camera starts fresh.
+No restart is needed: the app starts the new helper by itself, which reads Sony's originals of the pictures
+from flash where an older build changed them, and makes them again.
 
-After the camera starts, the font comes in within seconds. The pictures follow in the background, which takes
+The font comes in within seconds. The pictures follow in the background, which takes
 up to about half a minute. Make sure `font = on` is set in `A7HACKS.INI` on the card (and `accentcolor` to a
 hue, if you want the accent; see the Readme).
 
@@ -234,9 +234,9 @@ the terminal.
   from `~/a7work`, or give the folder with `--camera`.
 * **`No module named 'fontTools'`** (or numpy, scipy, PIL): a Python package from "Before you start" is missing.
 * **The colour looks different from what you expected**: look at the sheets (`gen.py sheets --hue` with your
-  turn), remember the panel's 4 bits per colour, and that a new colour needs a cold boot.
-* **The headers build but nothing changes on the camera**: check the firmware version (4.01), and do a real
-  cold boot (battery out *and* USB unplugged).
+  turn), and remember the panel's 4 bits per colour.
+* **The headers build but nothing changes on the camera**: check the firmware version (4.01), and the app's
+  log; a cold boot (battery out *and* USB unplugged) starts everything from Sony's files.
 * **Some letters are still Univers**: they didn't fit (see the `kept:` line of `gen.py fonts`), or that
   lettering isn't in `lettering.json` because it couldn't be read for sure. Leaving it alone is on purpose:
   half a label in another font looks worse than none.

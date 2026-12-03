@@ -1,6 +1,6 @@
 /* ---- the pictures' colours, and making a picture (part of pics.c; no system calls, so it builds on a PC too) ----
  * Sony's orange accent turned around the colour wheel by the hue chosen in the app (A7HACKS.INI's accentcolor,
- * -179 .. 180 degrees; 0: Sony's colours): only the warm colours (red through orange to amber), so greys, blues
+ * -999 .. 999 degrees, any whole turn being the same; 0: Sony's colours): only the warm colours (red through orange to amber), so greys, blues
  * and shading stay. Two kinds of picture follow rules of their own (generate/pics/hue.py, which does exactly the
  * same, has them too):
  *   the warnings (the empty battery, ERROR, ...)  the accent for a hue of -60 .. 0 (around Sony's orange and

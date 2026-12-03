@@ -33,7 +33,8 @@ they have nothing in common:
   drawing new ones with the same look.
 
 That is why the generator has two separate halves: `gen.py fonts` for text and icons, and `gen.py pictures` for
-pictures. The colours aren't made by the generator at all: the camera makes them, from the hue chosen in the app.
+pictures. The colours aren't made by the generator at all: the camera makes them, from the hue chosen in the
+app.
 
 ## The rule behind it all: same place, same size
 
@@ -185,8 +186,8 @@ The same orange also appears in text drawn by the interface itself. Its colours 
 
 The `font` and `accentcolor` switches in `A7HACKS.INI` are independent. The header has our lettering in Sony's
 colours (exact: its packed length and hash are known); with the accent on, the helper turns the colours after
-putting the lettering in. A picture that has been changed can't go back until a cold boot, so the helper keeps
-switches (and the hue) as the pictures in RAM have them until then, so that everything matches.
+putting the lettering in. Switches and hue can change at any time: the helper makes the pictures concerned
+again, or puts Sony's back, from Sony's originals, which it reads from flash (see "On the camera").
 
 ## What the headers hold
 
@@ -227,11 +228,17 @@ start:
   way, it keeps in a small file in RAM (`/android/dev/a7hacks.pw`), so that a patcher started again knows its
   own pictures. Some views made their own copy of a picture before the boot snapshot and never read the file
   again. Those copies are found in graphics memory and updated too, but only where they hold exactly Sony's
-  picture.
+  picture, or the version of ours the file had before.
+* **Another way:** when the switches or the hue change, a picture that is ours another way has no original in
+  RAM to start from. But our changes live only in the file's cached pages: the partition's own block device has
+  a cache of its own, which never saw them. So the helper asks the file system where the picture's blocks are
+  (`FIBMAP`), reads Sony's original from the block device, checks it against its hash in the header, and makes
+  the picture again from that (or writes it back, if this way leaves the picture alone). All 5301 read back in
+  about 2 seconds.
 * **Colours:** the orange entries of `color_cmn.uxc` and `style_cmn.uxc`, turned like the pictures, if the files
   are exactly the known ones.
 
-Nothing reaches the flash: a reboot brings everything back as Sony made it.
+Nothing reaches the flash: a reboot brings everything back as Sony made it, and so does switching off.
 
 ## The code
 

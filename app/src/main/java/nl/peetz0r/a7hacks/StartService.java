@@ -305,7 +305,6 @@ public class StartService extends Service {
         boolean labelRan = false;              // the label loop has run (so it is the one to put Sony's labels back)
         String picturesOld = null;             // the "qN" last logged
         boolean dispLogged = false;
-        String keptLogged = "";                // the font loop's "wf" / "wa" last logged
         while (true) {
             try {
                 if (restartRequested) {
@@ -326,7 +325,6 @@ public class StartService extends Service {
                     fsStarted = 0;
                     dispLogged = false;
                     picturesOld = null;
-                    keptLogged = "";
                 }
                 // a card put back in (the owner may have changed A7HACKS.INI or put tzdata on it on a PC): read
                 // A7HACKS.INI again and write the lens info afresh, as Restart does, but leave the root loops running
@@ -538,17 +536,7 @@ public class StartService extends Service {
                 }
                 // the pictures (and the accent colour) once they're all in: "pN" (while they're still being
                 // done it reads "pN/T", which the screen shows as progress)
-                // a font or accentcolor switched off whose pictures are still in RAM stays on until a fresh start ("wf", "wa")
-                String fts = ft == null ? "" : " " + ft + " ";
-                boolean fontOn = sw.get(Switches.FONT) || fts.contains(" wf "), accentOn = sw.get(Switches.ACCENT) || fts.contains(" wa ");
-                String kept = (fts.contains(" wf ") ? "f" : "") + (fts.contains(" wa ") ? "a" : "");
-                if (ft != null && ft.startsWith("on ") && !kept.equals(keptLogged)) {
-                    keptLogged = kept;
-                    if (kept.length() > 0)
-                        AppLog.add((kept.equals("fa") ? "font and accentcolor" : kept.equals("f") ? "font" : "accentcolor")
-                            + ": switched off (or to another hue), but kept as it was until the camera starts afresh"
-                            + " (battery and USB out), so that the text matches the pictures, which can't go back before then");
-                }
+                boolean fontOn = sw.get(Switches.FONT), accentOn = sw.get(Switches.ACCENT);
                 if (ft != null && ft.startsWith("on ")) {
                     String took = "";              // "sS": how long the patcher took to get the pictures in
                     for (String w : ft.split(" "))
@@ -561,11 +549,11 @@ public class StartService extends Service {
                             boolean f = fontOn, a = accentOn;
                             AppLog.add("pictures: " + w.substring(1) + " of the camera's pictures (focal lengths, page"
                                 + " numbers, AWB, ISO, ...) now have " + (f ? "their lettering in Comic Relief" : "")
-                                + (f && a ? " and " : "") + (a ? "the accent colour in green" : "") + took);
+                                + (f && a ? " and " : "") + (a ? "the accent colour turned " + sw.hue() + " degrees" : "") + took);
                         } else if (w.length() > 1 && w.charAt(0) == 'q' && Character.isDigit(w.charAt(1)) && !w.equals(picturesOld)) {
                             picturesOld = w;
-                            AppLog.add("pictures: " + w.substring(1) + " keep the look they had before the font or accentcolor"
-                                + " switch changed, until the camera starts afresh (battery and USB out)");
+                            AppLog.add("pictures: " + w.substring(1) + " left as they are (changed, but not by us, and Sony's"
+                                + " original couldn't be read from flash), until the camera starts afresh (battery and USB out)");
                         } else if (w.length() > 1 && w.charAt(0) == 'd' && Character.isDigit(w.charAt(1)) && !dispLogged) {
                             dispLogged = true;
                             AppLog.add("DISP: Level shows the histogram too");
@@ -577,7 +565,7 @@ public class StartService extends Service {
                             AppLog.add("playback: the time in 24 hours, with the date as set");
                         } else if (w.length() > 1 && w.charAt(0) == 'a' && Character.isDigit(w.charAt(1)) && !accentLogged) {
                             accentLogged = true;
-                            AppLog.add("accent colour: the text the camera draws in orange is now green");
+                            AppLog.add("accent colour: the text the camera draws in orange is now turned " + sw.hue() + " degrees");
                         }
                     }
                 }

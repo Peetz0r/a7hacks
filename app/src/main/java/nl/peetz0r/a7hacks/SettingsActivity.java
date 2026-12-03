@@ -55,9 +55,9 @@ public class SettingsActivity extends Activity {
     private static final int[] NOW = {Switches.TIME24, Switches.LENS, Switches.DISP, Switches.PEAKING, Switches.FS};
     private static final String[] NOW_LABELS = {"24-hour clock", "Vintage lens improvements",
         "Histogram on Level display", "Custom focus peaking color", "Filesystem driver fixes"};
-    /** the ones that need a cold boot (the pictures can't go back before) */
-    private static final int[] COLD = {Switches.FONT, Switches.ACCENT};
-    private static final String[] COLD_LABELS = {"Comic font", "Accent color"};
+    /** the looks: the font, and the accent colour with its hue below it */
+    private static final int[] LOOKS = {Switches.FONT, Switches.ACCENT};
+    private static final String[] LOOKS_LABELS = {"Comic font", "Accent color"};
 
     private final CheckBox[] boxes = new CheckBox[Switches.NAMES.length];
     private Picker areaList, placeList;
@@ -89,8 +89,7 @@ public class SettingsActivity extends Activity {
         p.setMargins(0, -8, 0, -12);
         for (int i = 0; i < NOW.length; i++) list.addView(box(NOW[i], NOW_LABELS[i], sw), p);
         list.addView(zoneRow(p));
-        list.addView(header("Disabling these settings requires a cold boot"));
-        for (int i = 0; i < COLD.length; i++) list.addView(box(COLD[i], COLD_LABELS[i], sw), p);
+        for (int i = 0; i < LOOKS.length; i++) list.addView(box(LOOKS[i], LOOKS_LABELS[i], sw), p);
         list.addView(hueRow(sw));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);

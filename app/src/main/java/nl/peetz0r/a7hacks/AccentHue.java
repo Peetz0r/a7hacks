@@ -1,8 +1,9 @@
 package nl.peetz0r.a7hacks;
 
 /**
- * The accent colour's hue: how far Sony's orange accent is turned around the colour wheel, in degrees (-179 .. 180;
- * 0 is Sony's own colours, which A7HACKS.INI says as accentcolor = off). The helper makes the camera's colours from
+ * The accent colour's hue: how far Sony's orange accent is turned around the colour wheel, in degrees (-180 .. 180
+ * in the settings; A7HACKS.INI takes any whole number -999 .. 999, a whole turn being the same; 0 is Sony's own
+ * colours, which A7HACKS.INI says as accentcolor = off). The helper makes the camera's colours from
  * it (native/picbuild.c: only the warm colours, red through orange to amber, are turned, so greys, blues and
  * shading stay). Two kinds of picture follow rules of their own, the same here as there:
  *
@@ -32,10 +33,12 @@ final class AccentHue {
         return h > 180 ? h - 360 : h;
     }
 
-    /** A7HACKS.INI's value as a hue (-179 .. 180; 0: off), or null if it isn't a whole number */
+    /** A7HACKS.INI's value as a hue (-179 .. 180; 0: off): a whole number -999 .. 999 (any whole turn being the
+     *  same), or null */
     static Integer parse(String v) {
         try {
-            return Integer.valueOf(norm(Integer.parseInt(v.trim().startsWith("+") ? v.trim().substring(1) : v.trim())));
+            int h = Integer.parseInt(v.trim().startsWith("+") ? v.trim().substring(1) : v.trim());
+            return h >= -999 && h <= 999 ? Integer.valueOf(norm(h)) : null;
         } catch (NumberFormatException e) {
             return null;
         }

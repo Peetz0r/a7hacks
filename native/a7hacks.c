@@ -308,7 +308,6 @@ static void exstatus(const char *s) { statusto(EXSTATUS, EXSTATUS ".t", s); }
 static const char *const swnames[] = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem"};
 static u32 sw = SW_DEFAULT;
 static int swhue;                         /* accentcolor's hue */
-static u32 swkept;                        /* switched off (or to another hue), but kept: see font() (status wf, wa) */
 static void swread(void) {
     char t[160];
     int f = sc(SYS_OPEN, (long)SWFILE, 0, 0, 0, 0);
@@ -324,7 +323,7 @@ static void swread(void) {
             int k = 0; while (swnames[g][k] && i + k < j && t[i + k] == swnames[g][k]) k++;
             if (swnames[g][k]) continue;
             if (i + k == j) { if ((1u << g) != SW_ACCENT) v |= 1u << g; }   /* (accentcolor needs its hue) */
-            else if ((1u << g) == SW_ACCENT && t[i + k] == '=') {      /* accentcolor=hue: -179 .. 360 */
+            else if ((1u << g) == SW_ACCENT && t[i + k] == '=') {      /* accentcolor=hue: -999 .. 999 */
                 int m = i + k + 1, neg = m < j && t[m] == '-', h = 0, any = 0;
                 for (m += neg; m < j && t[m] >= '0' && t[m] <= '9' && h < 1000; m++, any = 1) h = h * 10 + t[m] - '0';
                 if (any && m == j) { swhue = neg ? -h : h; if (swhue % 360) v |= SW_ACCENT; }
@@ -1639,7 +1638,7 @@ static int fontoff(void) {
     int left = 0;
     fontwas = -1;
     for (int tries = 0; tries < 10; tries++) {
-        left = 0; picsleft = picsnew();
+        left = 0; picsleft = picsnew(0);
         for (int f = 0; f < NPF; f++) {
             int r = fontmap(f, 0);
             if (r < 0) { if (f == 0) return r == -2 ? -2 : -1; continue; }
@@ -2008,8 +2007,6 @@ static void ftreport(char *st, char *last, int left, int done, int total, int ca
         if (pics && picother) { k = scat(st, k, " q"); k = scatn(st, k, picother); }
         if (pics && picnoroom) { k = scat(st, k, " r"); k = scatn(st, k, picnoroom); }
         if (pics && picmerged) { k = scat(st, k, " m"); k = scatn(st, k, picmerged); }
-        if (swkept & SW_FONT) k = scat(st, k, " wf");
-        if (swkept & SW_ACCENT) k = scat(st, k, " wa");
         if (pkin) { k = scat(st, k, " k"); char x[7]; for (int i = 0; i < 6; i++) x[i] = "0123456789abcdef"[(pkin >> (20 - 4 * i)) & 15]; x[6] = 0; k = scat(st, k, x); }
         if (pics && texd >= 0) { k = scat(st, k, " g"); k = scatn(st, k, (u32)(texd + (texe > 0 ? texe : 0))); }
         if (noicons) k = scat(st, k, " noicons");
@@ -2096,12 +2093,12 @@ static int font(int on) {
         pkav = -1;
         /* the text accent colour, the 12 hour time, ... back to Sony's (the peaking colour on screen too) */
         if (fd >= 0) { colours(0); clock24(0); pkgone(); }
-        /* The font goes back by dropping the file cache (read again from flash). Not while pictures of ours are in
-         * RAM: nothing would hold their pages any more, and one read again from flash next to one still ours makes
-         * a picture half Sony's, half ours, which the camera can't unpack (it restarted, scrolling a list of such
-         * pictures). They go at the next start of the camera, and the font with them; the font patcher, with the
-         * font switched off, puts the font back while it holds the pictures. */
-        if ((picsleft = picsnew()) > 0) { ftstatus("off pics font"); out("off pics font"); return 0; }
+        /* Sony's pictures back first, from flash (pics.c, picorig). The font goes back by dropping the file cache
+         * (read again from flash): not while pictures of ours are still in RAM (one whose original couldn't be had),
+         * as nothing would hold their pages any more, and one read again from flash next to one still ours makes a
+         * picture half Sony's, half ours, which the camera can't unpack (it restarted, scrolling a list of such
+         * pictures). Those go at the next start of the camera, and the font with them. */
+        if ((picsleft = picsnew(1)) > 0) { ftstatus("off pics font"); out("off pics font"); return 0; }
         int left = fontoff();
         if (left == 0) {                 /* and the UI's cached Comic glyphs go stale */
             fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
@@ -2117,20 +2114,14 @@ static int font(int on) {
     act[0] = act[1] = 0;
     int noicons = 0, pics = 0;
     /* the pictures first, each file only if it is exactly the one we know: their pages stay locked for as long as
-     * this runs, whatever the switches, since ours can't go back (a page read again from flash next to one of
-     * ours: a broken picture). What they show in RAM now stays: a font or accentcolor switched off (or to another
-     * hue) while our pictures with it are in RAM stays as they are (the font, the text colours too, so they all
-     * match) until the camera starts afresh (status wf, wa); then the pictures our lettering, the accent, both, or
-     * (both off) none */
+     * this runs, whatever the switches (a page read again from flash next to one of ours: a broken picture). Then
+     * the pictures our lettering, the accent, both, or (both off) none, whatever they were: one ours another way
+     * is made again from Sony's original, from flash (pics.c, picorig) */
     pics = picsopen();
-    if ((picheld & PW_FONT) && !(sw & SW_FONT)) { sw |= SW_FONT; swkept |= SW_FONT; }
-    if ((picheld & PW_ACCENT) && (!(sw & SW_ACCENT) || hnorm(swhue) != hnorm(prechue))) {
-        sw |= SW_ACCENT; swhue = prechue; swkept |= SW_ACCENT;
-    }
     pictabs(sw & SW_ACCENT ? swhue : 0);           /* the colour tables, and the text colours, for this hue */
     colsnew();
     picway = (sw & SW_FONT ? PW_FONT : 0) | (sw & SW_ACCENT && pichue ? PW_ACCENT : 0);
-    picsgone();
+    picwh = pwhcode(picway, pichue);
     if (sw & SW_FONT) {
         int r = fontmap(0, 1);
         if (r < 0) {
@@ -2936,8 +2927,9 @@ static const char usage[] =
     "                                                Sony's own screen as a PNG: its OSD over the live view (LCD or\n"
     "                                                EVF, as shown); with three names also each on its own\n"
     "  liba7hacks.so --pic-census                    which of our pictures the UI has unpacked now (read only)\n"
+    "  liba7hacks.so --pic-flash                     read every picture's original from flash and check it (changes nothing)\n"
     "  liba7hacks.so --pic-bench [HUE]               time the picture patcher on the camera, the switches' way, or with the\n"
-    "                                                accent in HUE (-179 .. 360; changes nothing)\n"
+    "                                                accent in HUE (-999 .. 999; changes nothing)\n"
     "  liba7hacks.so --glyph-cache [--mark-stale | --list] [--all]\n"
     "                                                UI font: show the UI's glyph cache (--mark-stale: and mark it\n"
     "                                                stale; --list: and list, with pictures, the glyphs drawn since;\n"
@@ -2969,10 +2961,17 @@ static int run(int argc, char **argv) {
     if (eq(o, "--screenshot") && (argc == 3 || argc == 5)) return screenshot(argc, argv);
     if (argc == 2 && eq(o, "--pic-census")) return census();
     if (argc == 2 && eq(o, "--pic-bench")) return bench(999);
+    if (argc == 2 && eq(o, "--pic-flash")) {      /* every picture's original read from flash and checked (changes nothing) */
+        u32 t0 = usnow(), ok = 0, bad = 0;
+        for (int k = 0; k < NPP; k++) for (int i = 0; i < pps[k].count; i++) { if (picorig(k, i)) ok++; else bad++; }
+        out("flash "); outn(ok); out(" originals as Sony made them, "); outn(bad); out(" not, in "); outn((usnow() - t0) / 1000u);
+        out(" ms (block size "); outn(pbsz); out(pbdev < 0 ? ", no block device)" : ")");
+        return bad ? 1 : 0;
+    }
     if (argc == 3 && eq(o, "--pic-bench")) {
         const char *a = argv[2]; int neg = *a == '-', h = 0, any = 0;
         for (a += neg; *a >= '0' && *a <= '9' && h < 1000; a++, any = 1) h = h * 10 + *a - '0';
-        if (!any || *a) { out("--pic-bench: a hue, -179 .. 360"); return 1; }
+        if (!any || *a) { out("--pic-bench: a hue, -999 .. 999"); return 1; }
         return bench(neg ? -h : h);
     }
     if (eq(o, "--memory-dump") && (argc == 3 || (argc == 4 && eq(argv[3], "--all")))) return memdump(argv[2], argc == 4);

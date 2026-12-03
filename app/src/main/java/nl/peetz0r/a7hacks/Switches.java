@@ -8,7 +8,7 @@ import java.util.Map;
  *
  *   font        the UI font, the icons' lettering, the lettering in the pictures: Comic Relief
  *   accentcolor Sony's orange accent in another hue, pictures and text colours: off, or the hue in degrees
- *               (-179 .. 180 around the colour wheel; 0 is off too; see AccentHue)
+ *               (-999 .. 999 around the colour wheel, a whole turn being the same; 0 is off too; see AccentHue)
  *   time24      the time in 24 hours, with the date as set
  *   manuallens  manual lens: the lens info in the EXIF, ISO AUTO's focal length, the focal length where live
  *               view says F--, the menu label "Manual Focal Length"
@@ -60,7 +60,7 @@ final class Switches {
                 int h = AccentHue.parse(v);
                 s.on[g] = h != 0;
                 if (h != 0) s.hue = h;
-            } else log.log("A7HACKS.INI: " + NAMES[g] + " = " + v + "? (" + (g == ACCENT ? "off or a hue, -179 .. 180" : "on or off")
+            } else log.log("A7HACKS.INI: " + NAMES[g] + " = " + v + "? (" + (g == ACCENT ? "off or a hue, -999 .. 999" : "on or off")
                 + "), using " + (s.on[g] ? "on" : "off"));
         }
         return s;

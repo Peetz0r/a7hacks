@@ -396,7 +396,7 @@ public class SettingsActivity extends Activity {
             String cmd = "cd '" + dir + "'&&rm -f A7HACKS.OLD&&cat " + src + ">A7HACKS.NEW"
                 + (exists ? "&&mv '" + name + "' A7HACKS.OLD&&mv A7HACKS.NEW '" + target + "'&&rm A7HACKS.OLD"
                           : "&&mv A7HACKS.NEW '" + target + "'")
-                + ";echo " + token + " $?>/android/dev/a7hacks.wr";
+                + ";echo " + token + " $? >/android/dev/a7hacks.wr";
             if (cmd.length() > Starter.MAX_COMMAND) return "Writing " + name + " failed: the command is too long";
             Shell.exec(cmd);
             String done = null;

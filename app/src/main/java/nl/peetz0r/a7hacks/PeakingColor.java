@@ -85,7 +85,9 @@ final class PeakingColor {
      *  temporary file and a rename so the helper never reads half of it. */
     static void write(Integer rgb) throws NativeException {
         if (rgb == null) Shell.exec("rm -f /android/dev/a7hacks.pk");
-        else Shell.exec("cd /android/dev;echo " + String.format(Locale.US, "%06x", ycbcr(rgb)) + ">a7hacks.pk.t;mv a7hacks.pk.t a7hacks.pk");
+        // the space before ">" matters: a colour that is all digits (pure green 913622, black 108080) right before it
+        // is a file descriptor number to the shell ("913622>file" redirects fd 913622), and the file came out empty
+        else Shell.exec("cd /android/dev;echo " + String.format(Locale.US, "%06x", ycbcr(rgb)) + " >a7hacks.pk.t;mv a7hacks.pk.t a7hacks.pk");
     }
 
     /** at the service's start: the colour set, for the helper (Sony's Yellow if none) */

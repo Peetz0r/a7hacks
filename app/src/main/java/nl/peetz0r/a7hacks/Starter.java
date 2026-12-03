@@ -69,7 +69,7 @@ public class Starter {
      * /dev/a7hacks.on (RAM). Each loop reads it when it starts; no file: everything on.
      */
     static void writeSwitches(String words) throws NativeException {
-        String cmd = "cd /android/dev;echo " + words + ">a7hacks.on.t;mv a7hacks.on.t a7hacks.on";
+        String cmd = "cd /android/dev;echo " + words + " >a7hacks.on.t;mv a7hacks.on.t a7hacks.on";
         if (cmd.length() > MAX_COMMAND) throw new NativeException("command too long");
         Shell.exec(cmd);
     }

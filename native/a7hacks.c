@@ -1852,23 +1852,24 @@ static int pkread(void) {
 /* While the camera shows peaking in the colour that was ours, the new one goes there at once too, so the app's
  * colour picker shows on the camera as it's moved: into av-cam's copies of the peaking settings it last got
  * (VDF's own per output, the display driver's latest-command holder and two more copies of it, the copy its
- * display task received, and that task's two states with two outputs each; each a word Y, Cb, Cr, colorimetry), which it applies again on its own (a switch
- * between LCD and EVF), and into the display hardware's colour register (channel A at 0xf3445148: Y, Cb, Cr in
+ * display task received, and that task's two states with two outputs each; each a word Y, Cb, Cr, 0x4N), which
+ * it applies again on its own (a switch between LCD and EVF), and into the display hardware's colour register (channel A at 0xf3445148: Y, Cb, Cr in
  * bits 31..8). Each only if it holds exactly the colour that was ours (any other colour there, Sony's, or
  * Custom not chosen, stays: the camera takes the new one the next time it sets peaking), av-cam's only once
  * checksigs found its code the one we know (pkav). was, now: 0xYYCBCR. */
 #define PKREG 0xf3445148u
-/* av-cam's copies are found by their shape: in a peaking block a colour word (Y, Cb, Cr, colorimetry 0x40 or
- * 0x41) follows the words on/off (0, 1), level (1..11), 0, 0 and is followed by 0; taken only when it holds
- * exactly the colour that was ours. Where they were (two areas of av-cam's data) is looked through at every
- * change, all of av-cam's data once the colour has stayed put a moment (pkall). */
+/* av-cam's copies are found by their shape: in a peaking block a colour word (Y, Cb, Cr, and a byte 0x4N: 0x41 at
+ * first, 0x4d for every colour on 2026-12-03, meaning unknown) follows the words on/off (0, 1), level (1..11), 0,
+ * 0 and is followed by 0; taken only when it holds exactly the colour that was ours. Where they were (two areas
+ * of av-cam's data) is looked through at every change, all of av-cam's data once the colour has stayed put a
+ * moment (pkall). */
 static u8 pkpg[4096];
 static void pkavscan(u32 lo, u32 hi, u32 was, u32 now) {
     for (u32 a = lo; a < hi; a += 4096) {
         if (pread_(a, pkpg, 4096) < 0) return;
         for (u32 o = 16; o + 8 <= 4096; o += 4) {
             const u8 *c = pkpg + o;
-            if (c[0] != (u8)(was >> 16) || c[1] != (u8)(was >> 8) || c[2] != (u8)was || (c[3] & 0xfe) != 0x40) continue;
+            if (c[0] != (u8)(was >> 16) || c[1] != (u8)(was >> 8) || c[2] != (u8)was || (c[3] & 0xf0) != 0x40) continue;
             u32 on = rd32(c - 16), lv = rd32(c - 12);
             if (on > 1 || lv < 1 || lv > 11 || rd32(c - 8) || rd32(c - 4) || rd32(c + 4)) continue;
             u8 w[3] = {(u8)(now >> 16), (u8)(now >> 8), (u8)now};

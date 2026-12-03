@@ -1666,7 +1666,8 @@ static int fontoff(void) {
  * width | height << 16 (whole tiles), 1, 0, its physical address, its resource id 0x02xxxxxx. Walks the UI's
  * [heap] and anonymous memory for such headers of our pictures, whose texture lies wholly inside one of the
  * UI's /dev/stream mappings. Returns how many textures changed, or <0 (can't). */
-static int texd, texe;           /* textures brought up to date: at the end, and once the first pictures were in */
+static int texd, texe, texa;     /* textures brought up to date: at the end, once the first pictures were in, and
+                                    after the first batch (the accent's backgrounds and highlights: order.txt) */
 #define MAXTEX 1024
 static u32 txpa[MAXTEX]; static int ntx;
 static u8 tpg[4096];
@@ -1733,6 +1734,7 @@ static int census(void) {
     fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
     if (fd < 0) { out("error open /dev/mem"); return 2; }
     for (int k = 0; k < NPP; k++) { pps[k].on = 0; if (picmap(k, 0) == 0) pps[k].on = 1; }
+    pictabs(75); picway = PW_FONT | PW_ACCENT;        /* every picture we may change, whatever the switches */
     findprocs(0);
     if (!np_) { out("noui"); return 1; }
     int pid = plist[0];
@@ -2008,7 +2010,7 @@ static void ftreport(char *st, char *last, int left, int done, int total, int ca
         if (pics && picnoroom) { k = scat(st, k, " r"); k = scatn(st, k, picnoroom); }
         if (pics && picmerged) { k = scat(st, k, " m"); k = scatn(st, k, picmerged); }
         if (pkin) { k = scat(st, k, " k"); char x[7]; for (int i = 0; i < 6; i++) x[i] = "0123456789abcdef"[(pkin >> (20 - 4 * i)) & 15]; x[6] = 0; k = scat(st, k, x); }
-        if (pics && texd >= 0) { k = scat(st, k, " g"); k = scatn(st, k, (u32)(texd + (texe > 0 ? texe : 0))); }
+        if (pics && texd >= 0) { k = scat(st, k, " g"); k = scatn(st, k, (u32)(texd + (texe > 0 ? texe : 0) + (texa > 0 ? texa : 0))); }
         if (noicons) k = scat(st, k, " noicons");
         if (tookf) { k = scat(st, k, " f"); k = scatn(st, k, tookf); }
         if (tookp) { k = scat(st, k, " s"); k = scatn(st, k, tookp); }
@@ -2143,7 +2145,7 @@ static int font(int on) {
     picflush = 0;                     /* the label store gives up its copies of our pictures once all are in */
     int pics_state = 0;               /* 2: all our pictures are in */
     texd = -2; u32 texd2 = 0;         /* textures brought up to date (-2: not looked yet, -1: can't), next look */
-    texe = -1;                        /* -1: the first pictures aren't all in yet */
+    texe = texa = -1;                 /* -1: the first pictures (the first batch) aren't all in yet */
     int mountok = checksigs() > 0;    /* the camera's code is the one we know: MOUNT (the lens mount) can be read */
     int lens = (sw & SW_LENS) != 0, peak = (sw & SW_PEAKING) != 0;
     pkav = mountok;                   /* and the peaking colour copies in av-cam */
@@ -2176,6 +2178,9 @@ static int font(int on) {
         int pleft = 0;
         if (pics && pics_state != 2) {         /* a batch at a time; once all are in, the label store's copies go */
             pdone = picsdo(PIC_BATCH, &pleft);
+            if (texa < 0 && pleft) {                 /* the first batch is in: the menus' highlights on screen at once */
+                int r = texpass(); texa = r > 0 ? r : 0;
+            }
             if (texe < 0 && picfirstin && pleft) {   /* the ones seen most are in: those already on screen too, now */
                 int r = texpass(); texe = r > 0 ? r : 0;
             }

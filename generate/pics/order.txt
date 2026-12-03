@@ -3,9 +3,13 @@
 #   first|last id 0x02......         one picture (its resource id)
 #   first|last size WxH              every picture of that size
 #   first|last stretch               the stretchable pictures (highlight bars, boxes)
-#   first|last level                 the level's pictures (the ones in blue)
-# The first ones: those seen most (--pic-census, sampled while using the camera: live view, Fn, menus; most
-# seen first), the backgrounds, the highlights, the level. The last ones: hardly ever or never seen.
+#   first|last level                 the level's pictures
+# The first ones: the backgrounds, the highlights, those seen most (--pic-census, sampled while using the
+# camera: live view, Fn, menus; most seen first), the level. Of those, the ones that take the accent colour go
+# first of all (a new colour shows at once), the level's last (pictures.py). The last ones: hardly ever or never
+# seen.
+first size 640x480               # the backgrounds
+first stretch
 first id 0x0205c001    # 104x32, seen in 7/7
 first id 0x0205c02d    # 56x48, seen in 7/7
 first id 0x0205c1ca    # 72x56, seen in 7/7
@@ -157,8 +161,7 @@ first id 0x0205df79    # 72x64, seen in 1/7
 first id 0x0205dfac    # 72x64, seen in 1/7
 first id 0x0205dfb2    # 72x64, seen in 1/7
 first id 0x0205dfc5    # 72x64, seen in 1/7
-first size 640x480               # the backgrounds
-first stretch
+first id 0x0205d5f3    # 112x64, the menu (census 2026-12-03)
 first level
 last size 128x390                # the time zone picker
 last size 202x152                # pictures of the camera's own screens

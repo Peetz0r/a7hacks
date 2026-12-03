@@ -221,11 +221,15 @@ def header(path, pics, font):
     rules = [l.split('#')[0].strip() for l in open(ORDER)]
     rules = [l.split(None, 1) for l in rules if l]
     def rank(t):
+        """(group, rule): the "first" ones that take the accent (a change of colour shows at once), then the other
+        "first" ones, then the level's, then everything not named, then the "last" ones"""
         for n, (where, rule) in enumerate(rules):
-            if matches(rule, t[2], t[3]): return (0, n) if where == 'first' else (2, n)
-        return (1, 0)
+            if matches(rule, t[2], t[3]):
+                if where != 'first': return (4, n)
+                return (2, n) if rule == 'level' else (0, n) if t[2][4] & ACCENT else (1, n)
+        return (3, 0)
     ranked = sorted(allpics, key=lambda t: (rank(t), t[0], t[1]))
-    nfirst = sum(1 for t in ranked if rank(t)[0] == 0)
+    nfirst = sum(1 for t in ranked if rank(t)[0] <= 2)
     out += ['/* the order the pictures are done in (generate/pics/order.txt): file << 16 | picture; the first PIC_NFIRST are',
             '   the ones seen most, the last ones those hardly ever seen */',
             '#define PIC_NORD %d' % len(ranked), '#define PIC_NFIRST %d' % nfirst,

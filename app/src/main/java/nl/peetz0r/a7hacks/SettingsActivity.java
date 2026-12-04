@@ -350,7 +350,9 @@ public class SettingsActivity extends Activity {
         if (zones.containsKey(OTHER)) areas.add(OTHER);
         if (area == null && !areas.isEmpty()) area = areas.get(0);
         areaList.set(areas, areas.indexOf(area));
-        List<String> places = zones.get(area);
+        // no area (timezone = off, before the names are read): no places; a TreeMap throws on a null key, and that
+        // crash in onCreate took the whole camera down
+        List<String> places = area == null ? null : zones.get(area);
         if (places == null) places = new ArrayList<String>();
         placeList.set(places, place != null ? places.indexOf(place) : -1);
     }

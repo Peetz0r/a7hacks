@@ -300,8 +300,6 @@ public class StartService extends Service {
         String fsLogged = null;                // its status as last logged
         final String clockOld = Starter.clockStatus();   // an answer from before (a restart): not news
         AppLog.add("Services started");
-        boolean peakingDone = false;           // focus peaking's custom colour handed to the helper (after A7HACKS.INI)
-        long lastPeakingCheck = 0;             // when its file was last looked for
         boolean labelRan = false;              // the label loop has run (so it is the one to put Sony's labels back)
         String picturesOld = null;             // the "qN" last logged
         boolean dispLogged = false;
@@ -425,15 +423,9 @@ public class StartService extends Service {
                         try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
                         continue;
                     }
-                    if (!peakingDone) {                // focus peaking's custom colour, for the helper (RAM: gone at
-                        PeakingColor.apply(ctx);       // a reboot); before the font loop, which reads it
-                        peakingDone = true;
-                    }
-                }
-                // the peaking colour's file (RAM) is there whenever a colour is set: written again if not (as at a start)
-                if (peakingDone && SystemClock.elapsedRealtime() - lastPeakingCheck > 30000) {
-                    lastPeakingCheck = SystemClock.elapsedRealtime();
-                    if (PeakingColor.isSet(ctx) && !new File("/dev/a7hacks.pk").exists()) PeakingColor.apply(ctx);
+                    // focus peaking's custom colour, A7HACKS.INI's, for the helper (RAM: gone at a reboot); before
+                    // the font loop, which reads it
+                    PeakingColor.apply(sw);
                 }
                 if (sw.get(Switches.FS) && SystemClock.elapsedRealtime() - lastFsTry > 30000) {
                     lastFsTry = SystemClock.elapsedRealtime();

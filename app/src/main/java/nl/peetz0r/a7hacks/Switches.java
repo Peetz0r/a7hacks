@@ -13,14 +13,17 @@ import java.util.Map;
  *   manuallens  manual lens: the lens info in the EXIF, ISO AUTO's focal length, the focal length where live
  *               view says F--, the menu label "Manual Focal Length"
  *   displevel   DISP's Level shows the histogram too
- *   peaking     focus peaking: the colour "Custom" instead of Yellow
+ *   peaking     focus peaking: the colour "Custom" instead of Yellow: off, the colour as RRGGBB (hex, as
+ *               the settings' picker shows it; FFFF00 is Sony's Yellow itself), or accent (the default): the
+ *               accent colour (accentcolor's hue; Sony's orange while accentcolor is off)
  *   filesystem  SD card: file names in any case, the files' offset from UTC
  *
  * (The camera's time zone, its Area and summer time, is set by "timezone" alone: an IANA name, or off; see
  * SummerTime.)
  *
  * The helper gets them as the names of the ones on, in /android/dev/a7hacks.on, accentcolor with its hue
- * ("accentcolor=75"; see "the switches" in native/a7hacks.c). Pure Java, so it can be tested on a PC.
+ * ("accentcolor=75"; see "the switches" in native/a7hacks.c); peaking's colour goes in a file of its own
+ * (PeakingColor), which the settings' picker also changes as it moves. Pure Java, so it can be tested on a PC.
  */
 final class Switches {
     static final String[] NAMES = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem"};
@@ -38,6 +41,13 @@ final class Switches {
     private final boolean[] on = new boolean[NAMES.length];
     /** accentcolor's hue (AccentHue.DEFAULT, the slider's start, unless A7HACKS.INI has one) */
     private int hue = AccentHue.DEFAULT;
+    /** Sony's Yellow in RGB (Y 210, Cb 16, Cr 146): what peaking off shows, and the picker's start until a colour is
+     *  chosen */
+    static final int PEAK_DEFAULT = 0xFFFF00;
+    /** peaking's own colour, RGB */
+    private int peak = PEAK_DEFAULT;
+    /** peaking takes the accent colour instead (peaking = accent; the default) */
+    private boolean peakAccent = true;
 
     /** Each switch as its default (no A7HACKS.INI, or none of them in it): on, but those in DEFAULT_OFF. */
     static Switches defaults() {
@@ -54,19 +64,32 @@ final class Switches {
         for (int g = 0; g < NAMES.length; g++) {
             String v = options.get(NAMES[g]);
             if (v == null) continue;
-            if (v.equals("on") && g != ACCENT) s.on[g] = true;
+            if (v.equals("on") && g != ACCENT && g != PEAKING) s.on[g] = true;
             else if (v.equals("off")) s.on[g] = false;
             else if (g == ACCENT && AccentHue.parse(v) != null) {
                 int h = AccentHue.parse(v);
                 s.on[g] = h != 0;
                 if (h != 0) s.hue = h;
-            } else log.log("A7HACKS.INI: " + NAMES[g] + " = " + v + "? (" + (g == ACCENT ? "off or a hue, -999 .. 999" : "on or off")
-                + "), using " + (s.on[g] ? "on" : "off"));
+            } else if (g == PEAKING && parseColour(v) != null) {
+                s.on[g] = true;
+                s.peak = parseColour(v);
+                s.peakAccent = false;
+            } else if (g == PEAKING && v.trim().equalsIgnoreCase("accent")) {
+                s.on[g] = true;
+                s.peakAccent = true;
+            } else log.log("A7HACKS.INI: " + NAMES[g] + " = " + v + "? (" + (g == ACCENT ? "off or a hue, -999 .. 999"
+                : g == PEAKING ? "off, a colour (RRGGBB) or accent" : "on or off") + "), using " + (s.on[g] ? "on" : "off"));
         }
         return s;
     }
 
     interface Log { void log(String line); }
+
+    /** A7HACKS.INI's colour (RRGGBB, six hex digits, either case) as RGB, or null */
+    static Integer parseColour(String v) {
+        v = v.trim();
+        return v.matches("[0-9A-Fa-f]{6}") ? Integer.valueOf(Integer.parseInt(v, 16)) : null;
+    }
 
     boolean get(int g) { return on[g]; }
 
@@ -79,6 +102,26 @@ final class Switches {
 
     /** accentcolor's value in A7HACKS.INI: off, or the hue */
     String accentValue() { return on[ACCENT] ? String.valueOf(hue) : "off"; }
+
+    /** peaking's own colour (RGB, even while it is off or takes the accent's: the picker's start) */
+    int peak() { return peak; }
+
+    void setPeak(int rgb) { peak = rgb & 0xFFFFFF; }
+
+    boolean peakAccent() { return peakAccent; }
+
+    void setPeakAccent(boolean v) { peakAccent = v; }
+
+    /** the accent colour (RGB) for a hue: Sony's orange turned (0: Sony's orange itself) */
+    static int accentRgb(boolean accentOn, int hue) { return AccentHue.colours(accentOn ? hue : 0)[0]; }
+
+    /** the colour peaking's Custom gets (RGB): its own, or the accent colour */
+    int peakColour() { return peakAccent ? accentRgb(on[ACCENT], hue) : peak; }
+
+    /** peaking's value in A7HACKS.INI: off, the colour, or accent */
+    String peakValue() {
+        return !on[PEAKING] ? "off" : peakAccent ? "accent" : String.format(java.util.Locale.US, "%06X", peak);
+    }
 
     /** any of these on? */
     boolean any(int[] gs) {

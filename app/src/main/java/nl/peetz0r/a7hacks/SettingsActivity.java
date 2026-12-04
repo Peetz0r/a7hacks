@@ -41,7 +41,8 @@ import java.util.Random;
 import java.util.TreeMap;
 
 /**
- * The settings: A7HACKS.INI's switches as checkboxes (the accent colour with its hue on a slider below it) and its
+ * The settings: A7HACKS.INI's switches as checkboxes (the accent colour with its hue on a slider below it, focus
+ * peaking with its colour picker) and its
  * timezone as two lists (area, then place). Apply writes
  * them into A7HACKS.INI (IniFile: only the values in [config] change, comments and lenses stay) and restarts the loops
  * (StartService.restart), which reads it again. The file is written by root (the camera's SD card layer, under the
@@ -52,18 +53,27 @@ public class SettingsActivity extends Activity {
     private static final int HIGHLIGHT = 0xFF316E85;     // the drop-down lists' chosen line (see Picker.open)
 
     /** the switches that take effect at once, in this order, and their labels */
-    private static final int[] NOW = {Switches.TIME24, Switches.LENS, Switches.DISP, Switches.PEAKING, Switches.FS};
+    private static final int[] NOW = {Switches.TIME24, Switches.LENS, Switches.DISP, Switches.FS};
     private static final String[] NOW_LABELS = {"24-hour clock", "Vintage lens improvements",
-        "Histogram on Level display", "Custom focus peaking color", "Filesystem driver fixes"};
-    /** the looks: the font, and the accent colour with its hue below it */
-    private static final int[] LOOKS = {Switches.FONT, Switches.ACCENT};
-    private static final String[] LOOKS_LABELS = {"Comic font", "Accent color"};
+        "Histogram on Level display", "Filesystem driver fixes"};
+    /** the looks: the font, focus peaking's colour with its picker below it, and the accent colour with its hue
+     *  below it (next to each other: peaking can take the accent colour) */
+    private static final int[] LOOKS = {Switches.FONT, Switches.PEAKING, Switches.ACCENT};
+    private static final String[] LOOKS_LABELS = {"Comic font", "Custom focus peaking color", "Accent color"};
 
     private final CheckBox[] boxes = new CheckBox[Switches.NAMES.length];
     private Picker areaList, placeList;
     private CheckBox tzBox;              // "Automatic timezone handling": off is timezone = off
     private SeekBar hueBar;              // the accent colour's hue, -180 .. 180 (progress + HUE_MIN), while it is on
     private static final int HUE_MIN = -180;
+    private int peak;                    // focus peaking's own colour (RGB): A7HACKS.INI's, or the picker's since
+    private int hueAtStart;              // accentcolor's hue as read (until the slider is there)
+    private boolean accentAtStart;       // accentcolor as read (until its checkbox is there)
+    private Button peakButton;           // the picker
+    private CheckBox peakAccent;         // "Use accent color": peaking = accent
+    private ImageView peakSquare;        // the colour peaking gets, at the end of its line
+    private boolean peakShown;           // the picker put a colour on the camera (put A7HACKS.INI's back without Apply)
+    private boolean applied;             // Apply wrote A7HACKS.INI (the service hands its colour to the helper)
     private final TreeMap<String, List<String>> zones = new TreeMap<String, List<String>>();   // area -> places
     private boolean zonesRead;           // the names are in (before: Apply leaves the timezone as it is)
     /** the zone names, read once per process (or taken from the summer time switch, which reads them anyway) */
@@ -79,6 +89,9 @@ public class SettingsActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Switches sw = load();
+        peak = sw.peakColour();          // the picker starts at what is shown (the accent colour's, if that)
+        hueAtStart = sw.hue();
+        accentAtStart = sw.get(Switches.ACCENT);
 
         LinearLayout list = new LinearLayout(this);
         content = list;
@@ -87,12 +100,12 @@ public class SettingsActivity extends Activity {
         list.addView(header("Settings"));
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         p.setMargins(0, -8, 0, -12);
-        for (int i = 0; i < NOW.length; i++) {
-            list.addView(box(NOW[i], NOW_LABELS[i], sw), p);
-            if (NOW[i] == Switches.PEAKING) list.addView(peakingRow());
-        }
+        for (int i = 0; i < NOW.length; i++) list.addView(box(NOW[i], NOW_LABELS[i], sw), p);
         list.addView(zoneRow(p));
-        for (int i = 0; i < LOOKS.length; i++) list.addView(box(LOOKS[i], LOOKS_LABELS[i], sw), p);
+        for (int i = 0; i < LOOKS.length; i++) {
+            list.addView(box(LOOKS[i], LOOKS_LABELS[i], sw), p);
+            if (LOOKS[i] == Switches.PEAKING) list.addView(peakingRow(sw));
+        }
         list.addView(hueRow(sw));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
@@ -203,36 +216,64 @@ public class SettingsActivity extends Activity {
         return c;
     }
 
-    /** below "Custom focus peaking color": a button with the colour on it (a square, like a player's stop symbol)
-     *  that opens the picker; only while the checkbox is on. The picker keeps its colour at its own OK, not at
-     *  Apply (it shows on the camera as it moves, as on the main screen before). */
-    private View peakingRow() {
+    /** below "Custom focus peaking color": a button that opens the picker, "Use accent color" (then the accent
+     *  colour as the slider below says, and no picker), and at the end of the line a square in the colour peaking
+     *  gets, like the accent colour's; only while the checkbox is on. The picker's colour shows on the camera as it
+     *  moves; A7HACKS.INI gets it at Apply, like the rest (closing without Apply puts A7HACKS.INI's back: finish). */
+    private View peakingRow(Switches sw) {
         LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(40, 0, 0, 8);
-        final Button b = new Button(this);
-        b.setText("Color picker");
-        b.setTextSize(15);
-        Fonts.comic(b, false);
-        b.setCompoundDrawablesWithIntrinsicBounds(PeakingColor.symbol(this, PeakingColor.get(this)), null, null, null);
-        b.setPadding(24, b.getPaddingTop(), 24, b.getPaddingBottom());
-        b.setLayerType(View.LAYER_TYPE_SOFTWARE, null);     // see About's OK: an even focused background
-        b.setOnClickListener(new View.OnClickListener() {
+        peakButton = new Button(this);
+        peakButton.setText("Color picker");
+        peakButton.setTextSize(15);
+        Fonts.comic(peakButton, false);
+        peakButton.setPadding(24, peakButton.getPaddingTop(), 24, peakButton.getPaddingBottom());
+        peakButton.setLayerType(View.LAYER_TYPE_SOFTWARE, null);     // see About's OK: an even focused background
+        peakButton.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                PeakingColor.pick(SettingsActivity.this, new Runnable() {
-                    public void run() {
-                        b.setCompoundDrawablesWithIntrinsicBounds(PeakingColor.symbol(SettingsActivity.this,
-                            PeakingColor.get(SettingsActivity.this)), null, null, null);
+                peakShown = true;
+                PeakingColor.pick(SettingsActivity.this, peak, new PeakingColor.Done() {
+                    public void done(int rgb) {
+                        peak = rgb & 0xFFFFFF;
+                        showPeak();
                     }
                 });
             }
         });
-        final CheckBox box = boxes[Switches.PEAKING];
-        b.setEnabled(box.isChecked());
-        box.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
-            public void onCheckedChanged(android.widget.CompoundButton c, boolean on) { b.setEnabled(on); }
+        peakAccent = new CheckBox(this);
+        peakAccent.setText("Use accent color");
+        peakAccent.setTextSize(15);
+        Fonts.comic(peakAccent, false);
+        peakAccent.setChecked(sw.peakAccent());
+        peakAccent.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(android.widget.CompoundButton c, boolean on) { showPeak(); }
         });
-        row.addView(b);
+        boxes[Switches.PEAKING].setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(android.widget.CompoundButton c, boolean on) { showPeak(); }
+        });
+        peakSquare = new ImageView(this);
+        peakSquare.setPadding(12, 0, 0, 0);
+        row.addView(peakButton);
+        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        ap.leftMargin = 16;
+        row.addView(peakAccent, ap);
+        row.addView(peakSquare);
+        showPeak();
         return row;
+    }
+
+    /** peaking's line as its checkboxes say: the picker only for its own colour, the square in the colour it gets
+     *  (Sony's Yellow while off; the accent colour follows the accent's checkbox and slider) */
+    private void showPeak() {
+        if (peakSquare == null) return;
+        boolean on = boxes[Switches.PEAKING].isChecked(), acc = peakAccent.isChecked();
+        boolean accentOn = boxes[Switches.ACCENT] != null ? boxes[Switches.ACCENT].isChecked() : accentAtStart;
+        int hue = hueBar != null ? hueBar.getProgress() + HUE_MIN : hueAtStart;
+        int rgb = !on ? Switches.PEAK_DEFAULT : acc ? Switches.accentRgb(accentOn, hue) : peak;
+        peakButton.setEnabled(on && !acc);
+        peakAccent.setEnabled(on);
+        peakSquare.setImageDrawable(PeakingColor.symbol(this, rgb | 0xFF000000, 48, 48));
     }
 
     /** below "Accent color": its hue on a slider (left and right move it, 5 degrees at a time; -180 and 180 are the
@@ -259,6 +300,7 @@ public class SettingsActivity extends Activity {
                 square.setImageDrawable(swatch(AccentHue.colours(on ? h : 0), 48));
                 hueBar.setEnabled(on);
                 value.setEnabled(on);
+                showPeak();      // peaking's square, if it takes the accent colour
             }
         };
         final int[] last = {sw.hue()};
@@ -460,16 +502,28 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    /** Closed without Apply after the picker showed a colour: the camera gets A7HACKS.INI's back (as read last). */
+    @Override
+    public void finish() {
+        final Switches s = StartService.switches;
+        if (peakShown && !applied && s != null)
+            new Thread() { public void run() { PeakingColor.apply(s); } }.start();    // a root command: not here
+        super.finish();
+    }
+
     private void apply() {
         final Switches sw = Switches.defaults();
         for (int g = 0; g < boxes.length; g++) if (boxes[g] != null) sw.set(g, boxes[g].isChecked());
         sw.setHue(hueBar.getProgress() + HUE_MIN);
+        sw.setPeak(peak);
+        sw.setPeakAccent(peakAccent.isChecked());
         final String tz = chosenZone();
         apply.setEnabled(false);
         new Thread() {
             public void run() {
                 final String error = write(IniFile.withConfig(text, sw, tz), sw.get(Switches.FS));
                 if (error == null) {
+                    applied = true;
                     StartService.restart(SettingsActivity.this);
                     runOnUiThread(new Runnable() { public void run() { finish(); } });
                 } else runOnUiThread(new Runnable() {

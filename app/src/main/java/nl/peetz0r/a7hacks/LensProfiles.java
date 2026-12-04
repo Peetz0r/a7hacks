@@ -20,16 +20,17 @@ import java.util.TreeMap;
  * model -> EXIF LensModel (at most 64 bytes), aperture -> MaxApertureValue. Both are optional; the focal length
  * itself always comes from the section name. Other keys are ignored.
  *
- * Options go in a [config] section: the switches, each on or off (the default: on, but font and accentcolor off;
+ * Options go in a [config] section: the switches, each on or off (accentcolor: off or a hue; peaking: off, a
+ * colour or accent; the default: on, but font and accentcolor off;
  * Switches.java says what each one does):
  *
  *   [config]
  *   font = on           # Comic Relief: the menu font, the icons' and the pictures' lettering
- *   accentcolor = on    # Sony's orange accent in green (pictures and text)
+ *   accentcolor = 75    # Sony's orange accent turned 75 degrees, to green (pictures and text)
  *   time24 = on         # the time in 24 hours
  *   manuallens = on     # manual lens: EXIF lens info, ISO AUTO, the focal length for F--, "Manual Focal Length"
  *   displevel = on      # DISP's Level with the histogram
- *   peaking = on        # focus peaking's "Custom" colour instead of Yellow
+ *   peaking = accent    # focus peaking's "Custom" colour instead of Yellow: the accent colour, or RRGGBB
  *   filesystem = on     # SD card: file names in any case, files' offset from UTC
  *
  * A change takes effect when the card goes back in (or at Restart); the pictures (font, accentcolor) only fully once the

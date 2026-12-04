@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.DialogInterface;
-import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -32,41 +31,16 @@ import java.util.Locale;
 /**
  * Focus peaking's custom colour. The helper's font patcher makes the peaking colour menu's third choice (Sony's
  * "Yellow", renamed "Custom" by the label patcher) use the colour in /android/dev/a7hacks.pk (RAM): "YYCBCR", in
- * Y, Cb, Cr as the camera's display uses them (BT.601, 16..235). The colour is kept in the app's settings (RGB);
- * none set: no file, Sony's Yellow. The file is written at every start of the app's service (it doesn't survive
- * a reboot) and, while the picker is open, as it moves: the helper shows a new colour on the camera at once when
- * Custom is the one in use.
+ * Y, Cb, Cr as the camera's display uses them (BT.601, 16..235). The colour is A7HACKS.INI's (peaking = RRGGBB, or
+ * accent: the accent colour's; see Switches); peaking off: no file, Sony's Yellow. The file is written each time A7HACKS.INI has been read (it
+ * doesn't survive a reboot) and, while the settings' picker is open, as it moves: the helper shows a new colour on
+ * the camera at once when Custom is the one in use. The settings put back the one A7HACKS.INI has when they close
+ * without Apply.
  */
 final class PeakingColor {
-    private static final String PREFS = "a7hacks";
-    private static final String KEY = "peakingColor";
-    static final int SONY_YELLOW = 0xFFFFFF00;          // what Sony's Yellow (Y 210, Cb 16, Cr 146) is in RGB
     private static final int FOCUS = 0xFF33B5E5;        // Holo blue (holo_blue_light): the focused slider's name
 
     private PeakingColor() {}
-
-    /** The app's settings. MODE_MULTI_PROCESS: Android looks whether the file changed since it was read (and reads
-     *  it again if so) at every call, not only at the first one of a process. A process started while the camera
-     *  installs the app can't read it for a moment; without this it would go on without the colour for good (the
-     *  peaking colour then came back only when the app was started again). */
-    @SuppressWarnings("deprecation")
-    private static SharedPreferences prefs(Context c) {
-        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE | Context.MODE_MULTI_PROCESS);
-    }
-
-    /** the custom colour (RGB, opaque), or Sony's Yellow if none is set */
-    static int get(Context c) {
-        SharedPreferences p = prefs(c);
-        return p.contains(KEY) ? p.getInt(KEY, SONY_YELLOW) | 0xFF000000 : SONY_YELLOW;
-    }
-
-    static boolean isSet(Context c) {
-        return prefs(c).contains(KEY);
-    }
-
-    private static void save(Context c, int rgb) {
-        prefs(c).edit().putInt(KEY, rgb | 0xFF000000).commit();
-    }
 
     /** BT.601 Y, Cb, Cr (limited range, as the camera uses them) of an RGB colour: 0xYYCBCR */
     static int ycbcr(int rgb) {
@@ -90,11 +64,20 @@ final class PeakingColor {
         else Shell.exec("cd /android/dev;echo " + String.format(Locale.US, "%06x", ycbcr(rgb)) + " >a7hacks.pk.t;mv a7hacks.pk.t a7hacks.pk");
     }
 
-    /** at the service's start: the colour set, for the helper (Sony's Yellow if none) */
-    static void apply(Context c) {
+    /** the colour (RGB) the switches say, or null (peaking off: Sony's Yellow) */
+    static Integer of(Switches sw) {
+        return sw.get(Switches.PEAKING) ? Integer.valueOf(sw.peakColour() | 0xFF000000) : null;
+    }
+
+    private static Integer logged;       // the colour last said in the log (null: none yet, or off)
+
+    /** after A7HACKS.INI is read (and when the settings close without Apply): its colour, for the helper */
+    static void apply(Switches sw) {
+        Integer rgb = of(sw);
         try {
-            write(isSet(c) ? Integer.valueOf(get(c)) : null);
-            if (isSet(c)) AppLog.add("focus peaking: Custom is " + hex(get(c)));
+            write(rgb);
+            if (rgb != null && !rgb.equals(logged)) AppLog.add("focus peaking: Custom is " + hex(rgb));
+            logged = rgb;
         } catch (NativeException e) {
             AppLog.add("focus peaking: could not set the custom colour: " + e.getMessage());
         }
@@ -159,13 +142,15 @@ final class PeakingColor {
     };
     private static final String[] PRESET_NAMES = { "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Black", "White" };
 
-    /** The picker: hue, saturation and brightness on sliders (left and right move them), a row of ready colours,
-     *  and the colour itself with its RGB value. OK keeps it; Cancel (or Back) puts the one before back. done runs
-     *  after either, on the main thread. */
-    static void pick(final Activity a, final Runnable done) {
-        final int before = get(a);
-        final boolean wasSet = isSet(a);
-        final Writer writer = new Writer(wasSet ? Integer.valueOf(before) : null);
+    interface Done { void done(int rgb); }
+
+    /** The picker, starting at before (RGB, the one the camera shows now): hue, saturation and brightness on sliders
+     *  (left and right move them), a row of ready colours, and the colour itself with its RGB value. OK hands the
+     *  colour to done (on the main thread; A7HACKS.INI gets it at the settings' Apply); Cancel (or Back) puts the one
+     *  before back on the camera. */
+    static void pick(final Activity a, int beforeRgb, final Done done) {
+        final int before = beforeRgb | 0xFF000000;
+        final Writer writer = new Writer(null);     // the first colour written too (the file may say another)
         final float[] hsv = new float[3];
         Color.colorToHSV(before, hsv);
 
@@ -295,11 +280,10 @@ final class PeakingColor {
         ok.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 int rgb = Color.HSVToColor(hsv) | 0xFF000000;
-                save(a, rgb);
                 writer.show(Integer.valueOf(rgb));
                 kept[0] = true;
-                AppLog.add("focus peaking: Custom is " + hex(rgb));
                 d.dismiss();
+                done.done(rgb);
             }
         });
         cancel.setOnClickListener(new View.OnClickListener() {
@@ -307,8 +291,7 @@ final class PeakingColor {
         });
         d.setOnDismissListener(new DialogInterface.OnDismissListener() {
             public void onDismiss(DialogInterface di) {
-                if (!kept[0]) writer.show(wasSet ? Integer.valueOf(before) : null);   // Cancel, Back: the one from before
-                if (done != null) done.run();
+                if (!kept[0]) writer.show(Integer.valueOf(before));   // Cancel, Back: the one from before
             }
         });
         Navigation.keys(a, d);           // MENU: as Cancel (the dismiss listener puts the one from before back)

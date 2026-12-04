@@ -28,9 +28,11 @@ import java.lang.reflect.Field;
  * with every check: when its TZ files have changed (another card, a new file), the tzdata is read again.
  *
  * The Area is the zone's lower offset of now and half a year on (so Ireland, whose tzdata counts winter as the
- * negative saving, comes out as Area 0 with summer time in summer), the switch the rest. A zone the camera can't
- * show (an offset that isn't one of its Areas, AREAS; summer time that isn't one hour) is said so and the camera
- * left alone.
+ * negative saving, comes out as Area 0 with summer time in summer), the switch the rest. The Area can be any
+ * offset from -12:00 to +14:00, also one the camera's menu has no city for (Nepal's +5:45; tested 2026-12-04:
+ * clock, EXIF and file times right, a cold boot keeps it; that menu then shows its first city, Midway Island, and
+ * would set -11:00 if confirmed there). Summer time that isn't one hour (Lord Howe's half hour) the camera's
+ * switch can't show: said so, and the camera left alone.
  */
 final class SummerTime {
     /** For the info dialog: the tzdata in use, "2026f (built in)" or "2027a (TZDATA.TGZ)"; "not used" without a
@@ -52,7 +54,8 @@ final class SummerTime {
 
     SummerTime(Context ctx) { this.ctx = ctx; }
 
-    /** the offsets (minutes) of the camera's Areas: one city each in its menu (viewUnified6.so's area table) */
+    /** the offsets (minutes) that have a city in the camera's Area menu (viewUnified6.so's area table; any other
+     *  works too, the menu shows Midway Island for it) */
     static final int[] AREAS = {-660, -600, -540, -480, -420, -360, -300, -240, -210, -180, -120, -60, 0, 60, 120,
         180, 210, 240, 270, 300, 330, 360, 390, 420, 480, 540, 570, 600, 660, 720};
 
@@ -155,7 +158,7 @@ final class SummerTime {
                 + "), and so is the camera: Area " + utc(area) + ", summer time " + (want == 0 ? "off" : "on"));
             return false;
         }
-        if (!isArea(area) || (want != 0 && want != 60)) {
+        if (area < -12 * 60 || area > 14 * 60 || (want != 0 && want != 60)) {
             once("cant " + now + " " + area, "time zone: " + name + " is " + utc(now) + " now (Area " + utc(area)
                 + ", summer time " + want + " minutes), which the camera can't show: left as it is (Area "
                 + utc(cam[0]) + ", summer time " + (cam[1] == 0 ? "off" : "on") + ")");
@@ -167,6 +170,11 @@ final class SummerTime {
         try {
             r = Sony.set(area, want);
             after = Sony.get();
+            // Sony's own numbers can lag the change by a moment (seen with +5:45): look again, up to 2 s
+            for (int i = 0; i < 20 && r == 0 && (after[0] != area || after[1] != want); i++) {
+                SystemClock.sleep(100);
+                after = Sony.get();
+            }
         } catch (Throwable e) {
             AppLog.add("time zone: setting " + what + " failed (" + e + ")");
             stopped = true;
@@ -179,7 +187,9 @@ final class SummerTime {
             return false;
         }
         AppLog.add("time zone set: " + what + " (was Area " + utc(cam[0]) + ", summer time " + (cam[1] == 0 ? "off" : "on")
-            + "): " + name + " is " + utc(now) + " now (tzdata " + tz.version + ", " + source + ")");
+            + "): " + name + " is " + utc(now) + " now (tzdata " + tz.version + ", " + source + ")"
+            + (isArea(area) ? "" : "; the camera's Area menu has no city for it and shows Midway Island: don't confirm"
+                + " it there (that would set -11:00)"));
         logged = "ok " + now;
         staleOffset = offset;
         switchedAt = System.currentTimeMillis();

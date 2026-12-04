@@ -79,7 +79,7 @@ public class StartService extends Service {
     }
 
     /**
-     * Restart button: stops the root sampler and all three liba7hacks.so loops (--exposure-patcher, --label-patcher, --font-patcher); the
+     * Settings' Apply: stops the root sampler and all three liba7hacks.so loops (--exposure-patcher, --label-patcher, --font-patcher); the
      * supervisor then starts new ones, reads A7HACKS.INI again (so a changed switch takes effect)
      * and writes the lens info afresh. Call from a background thread (the root exec call may block briefly).
      * (A card put back in does only the A7HACKS.INI and lens info part of this: see supervise().)
@@ -327,7 +327,7 @@ public class StartService extends Service {
                     picturesOld = null;
                 }
                 // a card put back in (the owner may have changed A7HACKS.INI or put tzdata on it on a PC): read
-                // A7HACKS.INI again and write the lens info afresh, as Restart does, but leave the root loops running
+                // A7HACKS.INI again and write the lens info afresh, as restart() does, but leave the root loops running
                 boolean in = Starter.sdRoot() != null;
                 boolean cardBack = in && !cardIn && cardSeen;
                 cardIn = in;

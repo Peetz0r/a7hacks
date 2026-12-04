@@ -34,6 +34,9 @@ public class MainActivity extends Activity {
     private ProgressBar progressBar;
     private TextView logView;
     private ScrollView logScroll;
+    private boolean followLog = true;   // the log keeps its end in view (it was there when the last text came in)
+    private int followEnd = -1;         // where the last slide to the end went
+    private long followAt;              // and when it started (uptimeMillis)
     private int shownLog = -1;
     private int shownMm = Integer.MIN_VALUE;
     private TreeMap<Integer, LensProfiles.Profile> shownProfiles;
@@ -97,7 +100,23 @@ public class MainActivity extends Activity {
         fp.setMargins(0, 8, 0, 8);
         root.addView(frame, fp);
 
-        LinearLayout bottom = new LinearLayout(this);       // patching progress at the left, restart at the right
+        // the log follows its end: once a new text is laid out (or the box changes size), it slides to the bottom (the
+        // first text: there at once). Not fullScroll(View.FOCUS_DOWN), which takes the focus (annoying with the
+        // camera's keys), and not a guessed smoothScrollBy: run before the new text's layout, it stopped at the old end
+        View.OnLayoutChangeListener follow = new View.OnLayoutChangeListener() {
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if (!followLog || b - t == ob - ot) return;
+                int end = Math.max(0, logView.getHeight() - logScroll.getHeight());
+                if (v == logView && ob == ot) logScroll.scrollTo(0, end);
+                else logScroll.smoothScrollTo(0, end);
+                followEnd = end;
+                followAt = android.os.SystemClock.uptimeMillis();
+            }
+        };
+        logView.addOnLayoutChangeListener(follow);
+        sv.addOnLayoutChangeListener(follow);
+
+        LinearLayout bottom = new LinearLayout(this);       // patching progress at the left, settings and info at the right
         bottom.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout progress = new LinearLayout(this);
         progress.setOrientation(LinearLayout.VERTICAL);
@@ -112,27 +131,7 @@ public class MainActivity extends Activity {
         pp.setMargins(0, 0, 24, 0);
         bottom.addView(progress, pp);
         showProgress(null);
-        // focus peaking's custom colour: a square in that colour, like a player's stop symbol
-        final ImageButton peaking = (ImageButton) iconButton(0, "Focus peaking custom color");
-        peaking.setImageDrawable(PeakingColor.symbol(this, PeakingColor.get(this)));
-        peaking.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                PeakingColor.pick(MainActivity.this, new Runnable() {
-                    public void run() { peaking.setImageDrawable(PeakingColor.symbol(MainActivity.this, PeakingColor.get(MainActivity.this))); }
-                });
-            }
-        });
-        bottom.addView(peaking);
-        // restart, settings and info: icons from the system (public since API 1, so the camera's Android has them)
-        View restart = iconButton(android.R.drawable.ic_menu_rotate, "Restart");
-        restart.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                new Thread() {
-                    public void run() { StartService.restart(MainActivity.this); }
-                }.start();
-            }
-        });
-        bottom.addView(restart);
+        // settings and info: icons from the system (public since API 1, so the camera's Android has them)
         View settings = iconButton(android.R.drawable.ic_menu_preferences, "Settings");
         settings.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { startActivity(new Intent(MainActivity.this, SettingsActivity.class)); }
@@ -217,16 +216,14 @@ public class MainActivity extends Activity {
             fillLenses(pr, mm);
         }
         int v = AppLog.version();
-        if (v != shownLog) {                        // new output (or first load): show it and scroll to the end
+        if (v != shownLog) {                        // new output (or first load): show it; the end follows (see onCreate)
             shownLog = v;
+            // only while the end is shown (or nothing is laid out yet): scrolled up to read, it stays where it is
+            // (still sliding there counts as there: ScrollView's slide takes 250 ms)
+            boolean sliding = android.os.SystemClock.uptimeMillis() - followAt < 300;
+            int y = sliding ? Math.max(logScroll.getScrollY(), followEnd) : logScroll.getScrollY();
+            followLog = y + logScroll.getHeight() >= logView.getHeight() - 4;
             logView.setText(AppLog.text());
-            logScroll.post(new Runnable() {
-                public void run() {
-                    // do not use fullScroll(View.FOCUS_DOWN), it steals focus which is especially
-                    // annoying with button navigation on a non-touch device
-                    logScroll.smoothScrollBy(0, 1000); // 1000 should be enough. probably. who knows.
-                }
-            });
         }
     }
 

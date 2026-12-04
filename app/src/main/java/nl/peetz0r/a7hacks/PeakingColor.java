@@ -115,8 +115,7 @@ final class PeakingColor {
         return d;
     }
 
-    /** the main screen's button symbol: the size of the system's menu icons next to it (Restart's), the square half
-     *  of it, so the buttons come out the same size */
+    /** the settings' button symbol: the size of the system's menu icons (ic_menu_rotate's), the square half of it */
     static Drawable symbol(Context c, int rgb) {
         Drawable ref = c.getResources().getDrawable(android.R.drawable.ic_menu_rotate);
         int box = ref.getIntrinsicWidth() > 0 ? ref.getIntrinsicWidth() : 48;

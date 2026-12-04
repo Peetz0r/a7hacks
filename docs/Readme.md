@@ -56,6 +56,8 @@ Warning: these are silly, but they can be disabled
 4. The view on the EVF with all the settings and icons
 
 ## Configuration
+Most options can be controlled with the Settings panel in the app. But for full control and especially adding lenses, you can do that on a PC with any text editor.
+
 Create a file `A7hacks.ini` with the following contents on the SD card root:
 ```
 [config]
@@ -64,7 +66,7 @@ accentcolor = off                 # Any hue shift you'd like, or 'off'
 time24 = on                       # 24h time notation regardless of selected date notation
 manuallens = on                   # Features that make vintage/adapted lenses more usable
 displevel = on                    # DISP mode Level also shows Histogram
-peaking = on                      # Custom Focus Peaking color
+peaking = accent                  # Custom Focus Peaking color in RRGGBB, or 'accent' to copy the accent color, or 'off'
 filesystem = on                   # File names are case insensitive and preserving, file times are timezone aware
 timezone = Europe/Amsterdam       # Automatically toggle DST for your timezone, in the form of 'Europe/Amsterdam'
 

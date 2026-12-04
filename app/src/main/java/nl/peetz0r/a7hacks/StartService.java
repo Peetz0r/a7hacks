@@ -160,8 +160,8 @@ public class StartService extends Service {
      * Hands the switches to the helper (Starter.writeSwitches) and its loops: a loop whose switches changed is stopped,
      * so that the supervisor starts it again with the new ones (each loop puts back, when it starts, what is off);
      * one with all of them off isn't started again, and its restore runs once instead (not the font loop, which
-     * always runs: our pictures can't go back, and it keeps them whole). The first time (applied
-     * null) every loop counts as changed. Returns false if the helper couldn't be told (try again).
+     * always runs: it puts Sony's pictures back from flash, and keeps whole any of ours that couldn't be). The first
+     * time (applied null) every loop counts as changed. Returns false if the helper couldn't be told (try again).
      */
     static boolean applySwitches(Switches sw, String tool, LensWriter.Tool lens, boolean fsRuns) {
         Switches was = applied;
@@ -516,7 +516,8 @@ public class StartService extends Service {
                     }
                 }
                 // 1d. the font loop: UI font, pictures, accent colour, 24 hour time, F--, DISP Level, peaking colour
-                //     (each by its switch; it runs with all of them off too: it holds our pictures, which can't go back)
+                //     (each by its switch; it runs with all of them off too: it puts Sony's pictures back, and holds
+                //     any of ours it couldn't)
                 String ft = Starter.fontStatus();
                 if (!fontStopped && SystemClock.elapsedRealtime() - lastFontTry > 30000) {
                     lastFontTry = SystemClock.elapsedRealtime();

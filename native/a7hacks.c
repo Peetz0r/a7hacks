@@ -285,8 +285,8 @@ static void exstatus(const char *s) { statusto(EXSTATUS, EXSTATUS ".t", s); }
  * hue). No file: the defaults, all on but font and accentcolor (SW_DEFAULT, as the app's
  * Switches.DEFAULT_OFF; so before the app has read A7HACKS.INI, and when a loop is started by hand). Each loop
  * reads it when it starts and puts the camera's own back for a group that is off; the app starts a loop again when
- * its switches change, or runs its restore when all of them are off. Only the pictures can't go back (see pics.c,
- * picway).
+ * its switches change, or runs its restore when all of them are off. Not the font loop: it keeps running, to put
+ * Sony's pictures back (from flash, pics.c picorig) and to hold any of ours that couldn't be (see font).
  *   font        the UI font, the icons' lettering, the lettering in the pictures (and their warning signs)
  *   accentcolor Sony's orange in another hue: the pictures (the warnings and the level by rules of their own,
  *               picbuild.c) and the text colours

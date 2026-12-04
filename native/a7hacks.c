@@ -60,7 +60,8 @@
  * stay Sony's (no room in this colour); M: pictures with shades merged to fit (or only our lettering kept); hH: the time in 24
  * hours (pics.c, clock24) in H places; dD: DISP Level with the histogram, D places; iI: live view shows the focal
  * length I instead of F--; kYYCBCR: focus peaking's
- * "Custom" colour (Sony's Yellow) is ours, in Y, Cb, Cr (from /android/dev/a7hacks.pk); fF, sS: seconds from the
+ * "Custom" colour (Sony's Yellow) is ours, in Y, Cb, Cr (from /android/dev/a7hacks.pk); u: the NFC tag is our link
+ * (pics.c, NFC); fF, sS: seconds from the
  * patcher's start until the font, and the pictures, were all in) goes to
  * /android/dev/a7hacks.ft. A stop (SIGTERM, the app's Restart) is held off while
  * the patcher writes, so nothing is left half written.
@@ -280,9 +281,10 @@ static void exstatus(const char *s) { statusto(EXSTATUS, EXSTATUS ".t", s); }
 
 /* ---- the switches ----
  * Which groups of changes are wanted: A7HACKS.INI's [config] (font, accentcolor, time24, manuallens, displevel, peaking,
- * filesystem; the app reads it), as the names of the groups that are on in /android/dev/a7hacks.on (RAM), written
- * by the app, e.g. "font accentcolor=75 time24 manuallens displevel peaking filesystem" (accentcolor with its
- * hue). No file: the defaults, all on but font and accentcolor (SW_DEFAULT, as the app's
+ * filesystem, nfc; the app reads it), as the names of the groups that are on in /android/dev/a7hacks.on (RAM), written
+ * by the app, e.g. "font accentcolor=75 time24 manuallens displevel peaking filesystem nfc=https://example.org/"
+ * (accentcolor with its hue, nfc with its link). No file: the defaults, all on but font, accentcolor and nfc
+ * (SW_DEFAULT, as the app's
  * Switches.DEFAULT_OFF; so before the app has read A7HACKS.INI, and when a loop is started by hand). Each loop
  * reads it when it starts and puts the camera's own back for a group that is off; the app starts a loop again when
  * its switches change, or runs its restore when all of them are off. Not the font loop: it keeps running, to put
@@ -295,7 +297,9 @@ static void exstatus(const char *s) { statusto(EXSTATUS, EXSTATUS ".t", s); }
  *               the menu label "Manual Focal Length" (--label-patcher); the app: the lens info for the EXIF
  *   displevel   DISP's Level with the histogram (LAY)
  *   peaking     focus peaking's Custom colour (PKC, PKL, the label "Custom")
- *   filesystem  SD card file names in any case, the files' offset from UTC (--fs-patcher) */
+ *   filesystem  SD card file names in any case, the files' offset from UTC (--fs-patcher)
+ *   nfc         the NFC tag: a link (nfc=URL, nfcbuild) instead of the Wi-Fi details for Sony's PlayMemories
+ *               app (pics.c clock24, NFC, NFCD; NFC only works while airplane mode is off) */
 #define SW_FONT 1u
 #define SW_ACCENT 2u
 #define SW_TIME24 4u
@@ -303,13 +307,39 @@ static void exstatus(const char *s) { statusto(EXSTATUS, EXSTATUS ".t", s); }
 #define SW_DISP 16u
 #define SW_PEAKING 32u
 #define SW_FS 64u
-#define SW_ALL 127u
-#define SW_DEFAULT (SW_ALL & ~(SW_FONT | SW_ACCENT))
-static const char *const swnames[] = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem"};
+#define SW_NFC 128u
+#define SW_ALL 255u
+#define SW_DEFAULT (SW_ALL & ~(SW_FONT | SW_ACCENT | SW_NFC))
+static const char *const swnames[] = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem", "nfc"};
 static u32 sw = SW_DEFAULT;
 static int swhue;                         /* accentcolor's hue */
+/* The NFC tag's link as the bytes our code in libInfraNfc.so's page starts with (pics.c, NFCD; at 0x4eb0, one
+ * word a place): the code (Thumb: push {r4, lr}; adr r1, rec; movs r2, #N; blx memcpy@plt; movs r0, #N;
+ * pop {r4, pc}; nop), then the NDEF record it copies, N bytes: one URI record (MB ME SR, type U), the link's
+ * prefix as its NFC Forum code (04 for https:// ...; 0: none), the rest of the link; zeros up to the end.
+ * N at most 255 (create_ndef_data's limit), so the rest at most 250 characters, printable ASCII without spaces. */
+#define NFCW 272
+static u8 nfcw[NFCW];
+static int nfcbuild(const char *u, int n) {
+    static const char *const pre[] = {"https://www.", "http://www.", "https://", "http://", "tel:", "mailto:"};
+    static const u8 code[] = {2, 1, 4, 3, 5, 6};
+    if (n < 1 || n > 250) return 0;
+    for (int i = 0; i < n; i++) if (u[i] <= ' ' || u[i] > '~') return 0;
+    int c = 0, skip = 0;
+    for (unsigned k = 0; k < sizeof pre / sizeof pre[0] && !c; k++) {
+        int m = 0; while (pre[k][m] && m < n && u[m] == pre[k][m]) m++;
+        if (!pre[k][m] && m < n) { c = code[k]; skip = m; }
+    }
+    int pl = 1 + n - skip, len = 4 + pl;
+    static const u8 op[16] = {0x10, 0xb5, 0x03, 0xa1, 0, 0x22, 0xfd, 0xf7, 0xb4, 0xee, 0, 0x20, 0x10, 0xbd, 0x00, 0xbf};
+    for (int i = 0; i < NFCW; i++) nfcw[i] = i < 16 ? op[i] : 0;
+    nfcw[4] = nfcw[10] = (u8)len;
+    nfcw[16] = 0xd1; nfcw[17] = 0x01; nfcw[18] = (u8)pl; nfcw[19] = 'U'; nfcw[20] = (u8)c;
+    for (int i = skip; i < n; i++) nfcw[21 + i - skip] = (u8)u[i];
+    return 1;
+}
 static void swread(void) {
-    char t[160];
+    char t[512];
     int f = sc(SYS_OPEN, (long)SWFILE, 0, 0, 0, 0);
     if (f < 0) { sw = SW_DEFAULT; return; }
     int n = sc(SYS_READ, f, (long)t, sizeof t - 1, 0, 0);
@@ -322,11 +352,14 @@ static void swread(void) {
         for (unsigned g = 0; g < sizeof swnames / sizeof swnames[0]; g++) {
             int k = 0; while (swnames[g][k] && i + k < j && t[i + k] == swnames[g][k]) k++;
             if (swnames[g][k]) continue;
-            if (i + k == j) { if ((1u << g) != SW_ACCENT) v |= 1u << g; }   /* (accentcolor needs its hue) */
+            if (i + k == j) { if ((1u << g) != SW_ACCENT && (1u << g) != SW_NFC) v |= 1u << g; }   /* (accentcolor needs its hue, nfc its link) */
             else if ((1u << g) == SW_ACCENT && t[i + k] == '=') {      /* accentcolor=hue: -999 .. 999 */
                 int m = i + k + 1, neg = m < j && t[m] == '-', h = 0, any = 0;
                 for (m += neg; m < j && t[m] >= '0' && t[m] <= '9' && h < 1000; m++, any = 1) h = h * 10 + t[m] - '0';
                 if (any && m == j) { swhue = neg ? -h : h; if (swhue % 360) v |= SW_ACCENT; }
+            }
+            else if ((1u << g) == SW_NFC && t[i + k] == '=') {         /* nfc=URL */
+                if (nfcbuild(t + i + k + 1, j - (i + k + 1))) v |= SW_NFC;
             }
         }
         i = j;
@@ -2009,6 +2042,7 @@ static void ftreport(char *st, char *last, int left, int done, int total, int ca
         if (pics && picother) { k = scat(st, k, " q"); k = scatn(st, k, picother); }
         if (pics && picnoroom) { k = scat(st, k, " r"); k = scatn(st, k, picnoroom); }
         if (pics && picmerged) { k = scat(st, k, " m"); k = scatn(st, k, picmerged); }
+        if (nfcin) k = scat(st, k, " u");
         if (pkin) { k = scat(st, k, " k"); char x[7]; for (int i = 0; i < 6; i++) x[i] = "0123456789abcdef"[(pkin >> (20 - 4 * i)) & 15]; x[6] = 0; k = scat(st, k, x); }
         if (pics && texd >= 0) { k = scat(st, k, " g"); k = scatn(st, k, (u32)(texd + (texe > 0 ? texe : 0) + (texa > 0 ? texa : 0))); }
         if (noicons) k = scat(st, k, " noicons");

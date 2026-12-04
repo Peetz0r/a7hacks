@@ -21,7 +21,7 @@ import java.util.TreeMap;
  * itself always comes from the section name. Other keys are ignored.
  *
  * Options go in a [config] section: the switches, each on or off (accentcolor: off or a hue; peaking: off, a
- * colour or accent; the default: on, but font and accentcolor off;
+ * colour or accent; nfc: off or a link; the default: on, but font, accentcolor and nfc off;
  * Switches.java says what each one does):
  *
  *   [config]
@@ -32,6 +32,7 @@ import java.util.TreeMap;
  *   displevel = on      # DISP's Level with the histogram
  *   peaking = accent    # focus peaking's "Custom" colour instead of Yellow: the accent colour, or RRGGBB
  *   filesystem = on     # SD card: file names in any case, files' offset from UTC
+ *   nfc = https://example.org/   # the NFC tag: this link instead of Sony's Wi-Fi details (airplane mode off)
  *
  * A change takes effect when the card goes back in (or at Restart); the pictures (font, accentcolor) only fully once the
  * camera starts afresh (battery and USB out).

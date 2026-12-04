@@ -495,6 +495,7 @@ static struct h24f { const char *path; u32 size, page, hash; const u8 *map; } h2
     {"/usr/lib/viewUnified2.so", 5317568u, 0x11f000u, 0x5a8e6b1eu, 0},
     {"/usr/lib/libObj.so", 16454084u, 0x3e9000u, 0xdd39ba51u, 0},
     {"/usr/lib/libInfraFsys.so", 374316u, 0x26000u, 0x92fb909au, 0},
+    {"/usr/lib/libInfraNfc.so", 22816u, 0x4000u, 0xab609b35u, 0},
 };
 /* kind: H24 the time in 24 hours (always); IRIS_T, IRIS_W the focal length where live view says F-- (only with a
  * lens that tells no aperture: see irisfl below), IRIS_W a code word written at once; IRIS_S always Sony's (it was
@@ -508,6 +509,8 @@ static struct h24f { const char *path; u32 size, page, hash; const u8 *map; } h2
 #define PKL 6
 #define TZC 7
 #define TZL 8
+#define NFC 9
+#define NFCD 10
 static const struct h24p { int f; u32 off; u8 n, kind, old[4], nw[4]; } h24ps[] = {
     {0, 0x26142u, 2, H24, {0x03, 0x2d}, {0x03, 0x25}},     /* cmp r5, #3  ->  movs r5, #3 */
     {0, 0x26148u, 2, H24, {0x2d, 0xd0}, {0x2d, 0xe0}},     /* beq (24 hours)  ->  b */
@@ -583,6 +586,24 @@ static const struct h24p { int f; u32 off; u8 n, kind, old[4], nw[4]; } h24ps[] 
     {10, 0x2604cu, 4, TZL, {0x83, 0x42, 0x88, 0xbf}, {0}},  /* the year clamp's cmp, it  ->  the offset word */
     {10, 0x26040u, 4, TZC, {0x68, 0x81, 0x98, 0xbf}, {0xa8, 0x60, 0x98, 0xbf}},  /* strh r0, [r5, #0xa]  ->  str r0, [r5, #8] */
     {10, 0x2603cu, 4, TZC, {0xe8, 0x80, 0x28, 0x81}, {0xe8, 0x80, 0x03, 0x48}},  /* strh r0, [r5, #8]  ->  ldr r0, =word */
+    /* The NFC tag: a link (A7HACKS.INI's nfc = URL). The camera's NFC chip (Sony's NFC Dynamic Tag, "FeliCa
+     * Plug", kernel side nfc.ko) acts as an NFC Forum Type 3 Tag whose blocks im.elf's libInfraNfc.so hands out:
+     * on every read of block 0 create_ndef_data builds them anew from get_wifi_configuration (a record of type
+     * application/x-sony-pmm with the Wi-Fi Direct SSID and passphrase) and get_aar (an Android app record for
+     * PlayMemories), and once a phone has read them all, action_notify_handover starts the Wi-Fi handover.
+     * Ours: get_wifi_configuration branches to our code in the zeros at the end of the code page (past the last
+     * section, 0x4eac; 0x4eb0..0x4fc0 used), which copies one URI record and returns its length (NFCD: the words
+     * a7hacks.c's nfcbuild makes from the link, zeros past it); get_aar adds nothing; the call to
+     * action_notify_handover goes. NFC is only on while airplane mode is off (guard_airplane_setting). Each a
+     * word written at once, our code before the branch to it, Sony's back the other way round. A new link while
+     * ours is in: the words change in place (a phone reading at that moment may get a mixed record once). */
+#define NFCD1(o) {11, 0x4eb0u + 4 * (o), 4, NFCD, {0}, {0}}
+#define NFCD4(o) NFCD1(o), NFCD1(o + 1), NFCD1(o + 2), NFCD1(o + 3)
+#define NFCD16(o) NFCD4(o), NFCD4(o + 4), NFCD4(o + 8), NFCD4(o + 12)
+    NFCD16(0), NFCD16(16), NFCD16(32), NFCD16(48), NFCD4(64),       /* NFCW / 4 words */
+    {11, 0x4104u, 4, NFC, {0x0b, 0x49, 0x54, 0x23}, {0x00, 0x20, 0x70, 0x47}},  /* get_aar: movs r0, #0; bx lr */
+    {11, 0x40bcu, 4, NFC, {0x10, 0x49, 0x92, 0x23}, {0x00, 0xf0, 0xf8, 0xbe}},  /* get_wifi_configuration: b.w 0x4eb0 */
+    {11, 0x4458u, 4, NFC, {0xfe, 0xf7, 0xbc, 0xea}, {0xaf, 0xf3, 0x00, 0x80}},  /* blx action_notify_handover  ->  nop.w */
 };
 #define NH24F ((int)(sizeof h24fs / sizeof h24fs[0]))
 #define NH24P ((int)(sizeof h24ps / sizeof h24ps[0]))
@@ -598,6 +619,7 @@ static int h24fsgrp;
 static int h24ours(const struct h24p *P, const u8 *q) {
     if (P->kind == PKL) return q[3] == 0;
     if (P->kind == TZL) return q[0] == 1 && q[1] == 0;
+    if (P->kind == NFCD) return 1;           /* any link (ours alone use these zeros) */
     if (P->kind != IRIS_S) { for (int j = 0; j < P->n; j++) if (q[j] != P->nw[j]) return 0; return 1; }
     int d = 0; while (d < P->n && q[d] >= '0' && q[d] <= '9') d++;
     if (!d) return 0;
@@ -615,6 +637,7 @@ static int h24ours(const struct h24p *P, const u8 *q) {
  * decides ours or Sony's now), 0 for Sony's. */
 static u32 irisfl, irisin;              /* irisin: the focal length the label has been given (status iN) */
 static u32 pkin;                        /* 0x1YYCBCR: the peaking colour that is in (status k), 0: Sony's */
+static int nfcin;                       /* the NFC tag is our link (status u) */
 static int tzin, tzinon;                /* the offset the files get (status z), tzinon: ours is in */
 static u32 h24in, layin;                /* places of the 24 hour time, of the DISP layouts, ours (status h, d) */
 static u32 pkold;                       /* the peaking colour clock24 just took out (Sony's back), 0x1YYCBCR */
@@ -666,10 +689,12 @@ static int clock24(int on) {
                      : P->kind == IRIS_S ? 0
                      : (P->kind == PKC || P->kind == PKL) ? (on && pkon && (sw & SW_PEAKING))
                      : (P->kind == TZC || P->kind == TZL) ? (on && tzon && (sw & SW_FS))
+                     : (P->kind == NFC || P->kind == NFCD) ? (on && (sw & SW_NFC))
                      : (on && (sw & SW_LENS) && irisfl > 0 && irisfl < 10000);
             if (mine != pass) continue;
             if (!ok[P->f]) { bad = -2; continue; }        /* not the library we know: leave it */
-            const u8 *want = !mine ? P->old : P->kind == PKL ? pkw : P->kind == TZL ? tzw : P->nw;
+            const u8 *want = !mine ? P->old : P->kind == PKL ? pkw : P->kind == TZL ? tzw
+                          : P->kind == NFCD ? nfcw + (P->off - 0x4eb0u) : P->nw;
             u8 *q = (u8 *)F->map + (P->off - F->page);
             int same = 1;
             for (int j = 0; j < P->n; j++) if (q[j] != want[j]) same = 0;
@@ -678,7 +703,7 @@ static int clock24(int on) {
                 if (P->kind == PKL && !mine && h24ours(P, q))        /* our colour goes: which one it was */
                     pkold = 0x1000000u | (u32)q[2] << 16 | (u32)q[1] << 8 | q[0];
                 hold(1);
-                if (P->kind == IRIS_W || P->kind == PKL || P->kind == TZC || P->kind == TZL)
+                if (P->kind == IRIS_W || P->kind == PKL || P->kind == TZC || P->kind == TZL || P->kind == NFC || P->kind == NFCD)
                     r = vrw(mypid, (u32)(unsigned long)q, (u8 *)want, P->n, 1);   /* one aligned word */
                 else for (int j = 0; j < P->n && r > 0; j++) {  /* a byte at a time: low first, Sony's back high first */
                     int bb = mine ? j : P->n - 1 - j;
@@ -709,6 +734,14 @@ static int clock24(int on) {
           const u8 *q = h24fs[P->f].map ? h24fs[P->f].map + (P->off - h24fs[P->f].page) : 0;
           all++; if (q && h24ours(P, q)) { t++; if (P->kind == TZL) w = q; } }
       if (t == all && on && tzon && w) { tzinon = 1; tzin = (short)(w[2] | w[3] << 8); } }
+    if (!h24fsgrp) {                             /* every NFC place ours, with this link: the tag is it (status u) */
+        int t = 0, all = 0; for (int k = 0; k < NH24P; k++) { const struct h24p *P = &h24ps[k];
+            if (P->kind != NFC && P->kind != NFCD) continue;
+            const u8 *q = h24fs[P->f].map ? h24fs[P->f].map + (P->off - h24fs[P->f].page) : 0;
+            const u8 *w = P->kind == NFCD ? nfcw + (P->off - 0x4eb0u) : P->nw;
+            all++; if (q) { int same = 1; for (int j = 0; j < P->n; j++) if (q[j] != w[j]) same = 0; t += same; } }
+        nfcin = t == all && on && (sw & SW_NFC);
+    }
     if (!on) for (int f = 0; f < NH24F; f++) if (h24fs[f].map) { sc(SYS_MUNMAP, (long)h24fs[f].map, 4096, 0, 0, 0); h24fs[f].map = 0; }
     return n ? n : bad;
 }

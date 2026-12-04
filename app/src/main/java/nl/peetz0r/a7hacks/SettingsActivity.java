@@ -16,6 +16,7 @@ import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.FrameLayout;
+import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ListPopupWindow;
@@ -53,9 +54,9 @@ public class SettingsActivity extends Activity {
     private static final int HIGHLIGHT = 0xFF316E85;     // the drop-down lists' chosen line (see Picker.open)
 
     /** the switches that take effect at once, in this order, and their labels */
-    private static final int[] NOW = {Switches.TIME24, Switches.LENS, Switches.DISP, Switches.FS};
+    private static final int[] NOW = {Switches.TIME24, Switches.LENS, Switches.DISP, Switches.FS, Switches.NFC};
     private static final String[] NOW_LABELS = {"24-hour clock", "Vintage lens improvements",
-        "Histogram on Level display", "Filesystem driver fixes"};
+        "Histogram on Level display", "Filesystem driver fixes", "Custom NFC tag, http(s):// or tel: or mailto:"};
     /** the looks: the font, focus peaking's colour with its picker below it, and the accent colour with its hue
      *  below it (next to each other: peaking can take the accent colour) */
     private static final int[] LOOKS = {Switches.FONT, Switches.PEAKING, Switches.ACCENT};
@@ -71,6 +72,7 @@ public class SettingsActivity extends Activity {
     private boolean accentAtStart;       // accentcolor as read (until its checkbox is there)
     private Button peakButton;           // the picker
     private CheckBox peakAccent;         // "Use accent color": peaking = accent
+    private EditText nfcText;            // the NFC tag's link, below its checkbox
     private ImageView peakSquare;        // the colour peaking gets, at the end of its line
     private boolean peakShown;           // the picker put a colour on the camera (put A7HACKS.INI's back without Apply)
     private boolean applied;             // Apply wrote A7HACKS.INI (the service hands its colour to the helper)
@@ -100,7 +102,10 @@ public class SettingsActivity extends Activity {
         list.addView(header("Settings"));
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         p.setMargins(0, -8, 0, -12);
-        for (int i = 0; i < NOW.length; i++) list.addView(box(NOW[i], NOW_LABELS[i], sw), p);
+        for (int i = 0; i < NOW.length; i++) {
+            list.addView(box(NOW[i], NOW_LABELS[i], sw), p);
+            if (NOW[i] == Switches.NFC) list.addView(nfcRow(sw));
+        }
         list.addView(zoneRow(p));
         for (int i = 0; i < LOOKS.length; i++) {
             list.addView(box(LOOKS[i], LOOKS_LABELS[i], sw), p);
@@ -274,6 +279,28 @@ public class SettingsActivity extends Activity {
         peakButton.setEnabled(on && !acc);
         peakAccent.setEnabled(on);
         peakSquare.setImageDrawable(PeakingColor.symbol(this, rgb | 0xFF000000, 48, 48));
+    }
+
+    /** below the NFC checkbox: the link phones get, in a text field (Sony's soft keyboard); only while the
+     *  checkbox is on. Empty at first: "https://" to go on from. */
+    private View nfcRow(Switches sw) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(40, 0, 0, 8);
+        nfcText = new EditText(this);
+        nfcText.setSingleLine(true);
+        nfcText.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        nfcText.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(Switches.NFC_MAX)});
+        nfcText.setTextSize(15);
+        Fonts.comic(nfcText, false);
+        nfcText.setText(sw.nfcUrl().length() > 0 ? sw.nfcUrl() : "https://");
+        final CheckBox box = boxes[Switches.NFC];
+        nfcText.setEnabled(box.isChecked());
+        box.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(android.widget.CompoundButton c, boolean on) { nfcText.setEnabled(on); }
+        });
+        row.addView(nfcText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        return row;
     }
 
     /** below "Accent color": its hue on a slider (left and right move it, 5 degrees at a time; -180 and 180 are the
@@ -517,6 +544,15 @@ public class SettingsActivity extends Activity {
         sw.setHue(hueBar.getProgress() + HUE_MIN);
         sw.setPeak(peak);
         sw.setPeakAccent(peakAccent.isChecked());
+        sw.setNfcUrl(nfcText.getText().toString());
+        if (sw.get(Switches.NFC) && !Switches.validUrl(sw.nfcUrl())) {
+            AlertDialog d = new AlertDialog.Builder(this).setTitle("Settings")
+                .setMessage("The NFC tag needs a link such as https://example.org/ (at most " + Switches.NFC_MAX
+                    + " characters, no spaces)").setPositiveButton(android.R.string.ok, null).create();
+            Navigation.keys(this, d);
+            d.show();
+            return;
+        }
         final String tz = chosenZone();
         apply.setEnabled(false);
         new Thread() {

@@ -4,7 +4,7 @@ import java.util.Map;
 
 /**
  * The switches in A7HACKS.INI's [config]: which groups of changes are wanted, each on or off. The default is on,
- * but for font and accentcolor: the biggest changes, and only for looks (DEFAULT_OFF).
+ * but for font and accentcolor (the biggest changes, and only for looks) and nfc (it needs a link) (DEFAULT_OFF).
  *
  *   font        the UI font, the icons' lettering, the lettering in the pictures: Comic Relief
  *   accentcolor Sony's orange accent in another hue, pictures and text colours: off, or the hue in degrees
@@ -17,26 +17,29 @@ import java.util.Map;
  *               the settings' picker shows it; FFFF00 is Sony's Yellow itself), or accent (the default): the
  *               accent colour (accentcolor's hue; Sony's orange while accentcolor is off)
  *   filesystem  SD card: file names in any case, the files' offset from UTC
+ *   nfc         the NFC tag: off, or a link (https://example.org/, tel:..., mailto:..., at most 250 characters,
+ *               no spaces) that phones open, instead of the Wi-Fi details for Sony's PlayMemories app (NFC only
+ *               works while airplane mode is off)
  *
  * (The camera's time zone, its Area and summer time, is set by "timezone" alone: an IANA name, or off; see
  * SummerTime.)
  *
  * The helper gets them as the names of the ones on, in /android/dev/a7hacks.on, accentcolor with its hue
- * ("accentcolor=75"; see "the switches" in native/a7hacks.c); peaking's colour goes in a file of its own
+ * ("accentcolor=75"; see "the switches" in native/a7hacks.c), nfc with its link ("nfc=https://example.org/"); peaking's colour goes in a file of its own
  * (PeakingColor), which the settings' picker also changes as it moves. Pure Java, so it can be tested on a PC.
  */
 final class Switches {
-    static final String[] NAMES = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem"};
-    static final int FONT = 0, ACCENT = 1, TIME24 = 2, LENS = 3, DISP = 4, PEAKING = 5, FS = 6;
+    static final String[] NAMES = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem", "nfc"};
+    static final int FONT = 0, ACCENT = 1, TIME24 = 2, LENS = 3, DISP = 4, PEAKING = 5, FS = 6, NFC = 7;
     /** keys that were switches once: A7HACKS.INI may still have them; Apply takes them out (IniFile) */
     static final String[] GONE = {"summertime"};
     /** what the font loop looks after */
-    static final int[] FONT_LOOP = {FONT, ACCENT, TIME24, LENS, DISP, PEAKING};
+    static final int[] FONT_LOOP = {FONT, ACCENT, TIME24, LENS, DISP, PEAKING, NFC};
     /** what the label loop looks after */
     static final int[] LABEL_LOOP = {LENS, PEAKING};
 
     /** the switches that are off unless A7HACKS.INI says on (also the helper's default: SW_DEFAULT) */
-    static final int[] DEFAULT_OFF = {FONT, ACCENT};
+    static final int[] DEFAULT_OFF = {FONT, ACCENT, NFC};
 
     private final boolean[] on = new boolean[NAMES.length];
     /** accentcolor's hue (AccentHue.DEFAULT, the slider's start, unless A7HACKS.INI has one) */
@@ -48,6 +51,10 @@ final class Switches {
     private int peak = PEAK_DEFAULT;
     /** peaking takes the accent colour instead (peaking = accent; the default) */
     private boolean peakAccent = true;
+    /** the NFC tag's link ("" until A7HACKS.INI or the settings give one; nfc can only be on with one) */
+    private String nfcUrl = "";
+    /** the longest link the helper can put on the tag (one NDEF record of at most 255 bytes) */
+    static final int NFC_MAX = 250;
 
     /** Each switch as its default (no A7HACKS.INI, or none of them in it): on, but those in DEFAULT_OFF. */
     static Switches defaults() {
@@ -64,7 +71,7 @@ final class Switches {
         for (int g = 0; g < NAMES.length; g++) {
             String v = options.get(NAMES[g]);
             if (v == null) continue;
-            if (v.equals("on") && g != ACCENT && g != PEAKING) s.on[g] = true;
+            if (v.equals("on") && g != ACCENT && g != PEAKING && g != NFC) s.on[g] = true;
             else if (v.equals("off")) s.on[g] = false;
             else if (g == ACCENT && AccentHue.parse(v) != null) {
                 int h = AccentHue.parse(v);
@@ -77,8 +84,13 @@ final class Switches {
             } else if (g == PEAKING && v.trim().equalsIgnoreCase("accent")) {
                 s.on[g] = true;
                 s.peakAccent = true;
+            } else if (g == NFC && validUrl(v)) {
+                s.on[g] = true;
+                s.nfcUrl = v.trim();
             } else log.log("A7HACKS.INI: " + NAMES[g] + " = " + v + "? (" + (g == ACCENT ? "off or a hue, -999 .. 999"
-                : g == PEAKING ? "off, a colour (RRGGBB) or accent" : "on or off") + "), using " + (s.on[g] ? "on" : "off"));
+                : g == PEAKING ? "off, a colour (RRGGBB) or accent"
+                : g == NFC ? "off or a link, at most " + NFC_MAX + " characters, no spaces" : "on or off")
+                + "), using " + (s.on[g] ? "on" : "off"));
         }
         return s;
     }
@@ -89,6 +101,13 @@ final class Switches {
     static Integer parseColour(String v) {
         v = v.trim();
         return v.matches("[0-9A-Fa-f]{6}") ? Integer.valueOf(Integer.parseInt(v, 16)) : null;
+    }
+
+    /** a link the NFC tag can hold: a scheme ("https:", "tel:", ...), printable ASCII without spaces, at most
+     *  NFC_MAX characters (the helper's nfcbuild takes the same) */
+    static boolean validUrl(String v) {
+        v = v.trim();
+        return v.length() <= NFC_MAX && v.matches("[A-Za-z][A-Za-z0-9+.-]*:[\\x21-\\x7E]+");
     }
 
     boolean get(int g) { return on[g]; }
@@ -109,6 +128,14 @@ final class Switches {
     void setPeak(int rgb) { peak = rgb & 0xFFFFFF; }
 
     boolean peakAccent() { return peakAccent; }
+
+    /** the NFC tag's link ("" if there is none, even while nfc is off: the settings' text field's start) */
+    String nfcUrl() { return nfcUrl; }
+
+    void setNfcUrl(String u) { nfcUrl = u.trim(); }
+
+    /** nfc's value in A7HACKS.INI: off, or the link */
+    String nfcValue() { return on[NFC] ? nfcUrl : "off"; }
 
     void setPeakAccent(boolean v) { peakAccent = v; }
 
@@ -132,7 +159,9 @@ final class Switches {
     /** these the same in o (null: not the same)? */
     boolean same(Switches o, int[] gs) {
         if (o == null) return false;
-        for (int g : gs) if (on[g] != o.on[g] || (g == ACCENT && on[g] && hue != o.hue)) return false;
+        for (int g : gs)
+            if (on[g] != o.on[g] || (g == ACCENT && on[g] && hue != o.hue) || (g == NFC && on[g] && !nfcUrl.equals(o.nfcUrl)))
+                return false;
         return true;
     }
 
@@ -140,7 +169,8 @@ final class Switches {
     String words() {
         StringBuilder b = new StringBuilder();
         for (int g = 0; g < NAMES.length; g++)
-            if (on[g]) b.append(b.length() > 0 ? " " : "").append(NAMES[g]).append(g == ACCENT ? "=" + hue : "");
+            if (on[g]) b.append(b.length() > 0 ? " " : "").append(NAMES[g])
+                .append(g == ACCENT ? "=" + hue : g == NFC ? "=" + nfcUrl : "");
         return b.toString();
     }
 

@@ -9,7 +9,8 @@ from camera import Camera, LTT, ICONS, PICTURES, COLOURS
 
 HELP = """usage: python3 gen.py COMMAND [options]
 
-  fonts      fontpatch.h: the camera's UI font (Univers) and the lettering in its icon font, in another font
+  fonts      fontpatch.h: the camera's UI font (Univers) and the lettering in its icon font, in another font;
+             the same for Android's fonts (its Univers is the same; Roboto Bold; its older icon font)
   pictures   picpatch.h: the lettering in the camera's pictures (pics/lettering.json) drawn again in the bold
              font, and which pictures take the accent colour (its hue is chosen on the camera)
   sheets     before/after sheets for checking by eye: the icons changed, and some pictures as the camera makes
@@ -22,6 +23,7 @@ HELP = """usage: python3 gen.py COMMAND [options]
 
 options (all commands):
   --camera DIR    the copy of the camera's /usr/share/app (default: camera)
+  --android DIR   the copy of the camera's /android/system/fonts (default: android; fonts only)
   --out DIR       where to write (default: the current folder)
   --font FILE     the font for the UI (default: Comic Relief Regular, the app's own copy)
   --bold FILE     the font for the icons and pictures (default: Comic Relief Bold)
@@ -36,6 +38,7 @@ def options(argv):
     p.add_argument('command', nargs='?', choices=['fonts', 'pictures', 'sheets', 'find', 'review'])
     p.add_argument('-h', '--help', action='store_true')
     p.add_argument('--camera', default='camera'); p.add_argument('--out', default='.')
+    p.add_argument('--android', default='android')
     p.add_argument('--font', default=os.path.join(camera.FONTS, 'ComicRelief-Regular.ttf'))
     p.add_argument('--bold', default=os.path.join(camera.FONTS, 'ComicRelief-Bold.ttf'))
     p.add_argument('--hue', type=int, default=75)
@@ -58,17 +61,59 @@ def icon_letters(cam, bold):
     runs.mark(S)
     return letters.replace(S, cam.path(ICONS), bold) + (S, G)
 
+def moved(patches, frm, to):
+    """patches [(offset, old, new)] of whole glyphs of the TrueType font frm, moved to the same glyphs (by
+    codepoint, else by name) in the font to; only where the old bytes there are the same. (moved patches, the
+    index in patches (sorted) of each, how many not)"""
+    import io, bisect
+    from fontTools.ttLib import TTFont
+    A, B = TTFont(io.BytesIO(frm)), TTFont(io.BytesIO(to))
+    def table(raw, tag):
+        import struct
+        for i in range(struct.unpack('>H', raw[4:6])[0]):
+            t, _, o, _ = struct.unpack('>4sIII', raw[12 + 16 * i:28 + 16 * i])
+            if t == tag: return o
+    ga, gb = table(frm, b'glyf'), table(to, b'glyf')
+    oa, ob = A.getGlyphOrder(), B.getGlyphOrder()
+    la, lb = A['loca'], B['loca']
+    starts = [ga + la[i] for i in range(len(oa))]
+    rev = {g: c for c, g in A.getBestCmap().items()}; cb = B.getBestCmap(); ib = {g: i for i, g in enumerate(ob)}
+    out, idx, miss = [], [], 0
+    for k, (off, old, new) in enumerate(sorted(patches)):
+        i = bisect.bisect_right(starts, off) - 1; g = oa[i]
+        h = cb.get(rev[g]) if g in rev else (g if g in ib else None)
+        if h is None: miss += 1; continue
+        o2 = gb + lb[ib[h]] + (off - starts[i])
+        if to[o2:o2 + len(old)] != old or o2 + len(old) > gb + lb[ib[h] + 1]: miss += 1; continue
+        out.append((o2, old, new)); idx.append(k)
+    return out, idx, miss
+
+ANDROID = ['UniversOTS-SJ.ttf', 'Roboto-Bold.ttf', 'Sony_DI_Icons.ttf']
+
 def fonts(a):
     import univers, fontheader
     cam = Camera(a.camera, need=[LTT, ICONS])
+    miss = [n for n in ANDROID if not os.path.exists(os.path.join(a.android, n))]
+    if miss: sys.exit('not in %s: %s\n(copy them from the camera\'s /android/system/fonts)' % (a.android, ', '.join(miss)))
+    adroid = Camera(a.android)
+    if adroid.read(ANDROID[0]) != cam.read(LTT)[camera.UNIVERS_AT:camera.UNIVERS_AT + camera.UNIVERS_LEN]:
+        sys.exit('Android\'s Univers isn\'t the one inside %s: the patcher counts on that (FP_AT)' % LTT)
     print('the UI font (Univers) ...')
     up, _, report, s = univers.make(cam.read(LTT), a.font)
     for l in univers.describe(report, s): print('  ' + l)
     print('the lettering in the icons ...')
     ip, _, done, report, _, _ = icon_letters(cam, a.bold)
     print('  %d icons changed (%s)' % (len(done), ', '.join('%s %d' % kv for kv in sorted(report.items()))))
+    print('Android\'s Roboto Bold (its glyph table shared out anew) ...')
+    rp, _, report, s = univers.make(adroid.read(ANDROID[1]), a.bold, serif=1.0, at=0, length=None, relayout=True)
+    for l in univers.describe(report, s): print('  ' + l)
+    print('  glyph table: %d of %d bytes; dropped (unused) %d' % (report['bytes'] + (len(report.get('dropped', [])),)))
+    aip, aidx, miss = moved(ip, cam.read(ICONS), adroid.read(ANDROID[2]))
+    print('Android\'s (older) icon font: %d of the %d icons changed, %d not in it' % (len(aip), len(ip), miss))
     print(out(a, 'fontpatch.h') + ':')
-    fontheader.header(out(a, 'fontpatch.h'), [('FP', up, cam.read(LTT), LTT), ('IP', ip, cam.read(ICONS), ICONS)],
+    fontheader.header(out(a, 'fontpatch.h'), [('FP', up, cam.read(LTT), LTT), ('IP', ip, cam.read(ICONS), ICONS),
+                                             ('RP', rp, adroid.read(ANDROID[1]), 'Android ' + ANDROID[1]),
+                                             ('AIP', aip, adroid.read(ANDROID[2]), 'Android ' + ANDROID[2], ('IP', aidx))],
                       camera.credit(a.font, a.bold))
 
 def pictures_setup(a, need=()):

@@ -10,11 +10,16 @@ from fontTools.pens.recordingPen import DecomposingRecordingPen, RecordingPen
 from fontTools.pens.boundsPen import BoundsPen, ControlBoundsPen
 from fontTools.ttLib.tables._g_l_y_f import flagOnCurve, Glyph
 
-def make(ltt_bytes, src_path, serif=2.2):
+def make(ltt_bytes, src_path, serif=2.2, at=EMB, length=UNIVERS_LEN, relayout=False):
     """the font at src_path reshaped into the slots of the camera's Univers (inside ltt_bytes, the camera's
-    UniversOTS-SJ_wIcon.ltt): (patches [(offset, old bytes, new bytes)], the patched .ltt, a report)"""
+    UniversOTS-SJ_wIcon.ltt): (patches [(offset, old bytes, new bytes)], the patched .ltt, a report).
+    With at=0, length=None: into the slots of a plain TrueType font of its own (Android's Roboto Bold).
+    relayout: don't keep each glyph in its own slot, but share the whole 'glyf' table out anew (new 'loca', same
+    place and size; see relay below): for a font whose slots are too small for the new outlines."""
     ltt = bytearray(ltt_bytes)
-    uni_raw = bytes(ltt[EMB:EMB + UNIVERS_LEN])
+    if length is None: length = len(ltt) - at
+    EMB = at
+    uni_raw = bytes(ltt[EMB:EMB + length])
     import io
     U = TTFont(io.BytesIO(uni_raw)); C = TTFont(src_path)
     ucmap = U.getBestCmap(); ccmap = C.getBestCmap(); cgs = C.getGlyphSet()
@@ -234,13 +239,15 @@ def make(ltt_bytes, src_path, serif=2.2):
 
     report = {'replaced': [], 'kept': [], 'dots': [], 'grid': []}
     patches = []
+    steps = ({}, {'dots': True}, {'dots': True, 'grid': 4}, {'dots': True, 'grid': 8},
+             {'dots': True, 'tol': 20}, {'dots': True, 'tol': 30}, {'dots': True, 'tol': 40}, {'dots': True, 'tol': 60})
+    if relayout:
+        return relay(ltt, EMB, U, uni_raw, tabs, src, build, steps, rev, IFAMILY, report), bytes(ltt), report, s
     for gi, cg in sorted(src.items()):
         gn = uorder[gi]; ug = uglyf[gn]
         if ug.numberOfContours <= 0: continue          # composites (accented letters) and empty glyphs stay
         budget = uloca[gi + 1] - uloca[gi]
         data = None; how = None
-        steps = ({}, {'dots': True}, {'dots': True, 'grid': 4}, {'dots': True, 'grid': 8},
-                 {'dots': True, 'tol': 20}, {'dots': True, 'tol': 30}, {'dots': True, 'tol': 40}, {'dots': True, 'tol': 60})
         for opts in [dict(o) for o in steps] + [dict(o, anchor=False) for o in steps]:
             g, fx, nd = build(cg, gn, **opts)
             if g is None: break
@@ -266,6 +273,104 @@ def make(ltt_bytes, src_path, serif=2.2):
         ltt[off:off + budget] = new
 
     return patches, bytes(ltt), report, s
+
+def relay(ltt, EMB, U, raw, tabs, src, build, steps, rev, IFAMILY, report):
+    """the whole 'glyf' table shared out anew (ltt changed in place; returns the patches): every glyph the new font
+    has, as little simplified as the room allows (rare characters first, ASCII letters and digits last); composites
+    and glyphs it hasn't keep their own bytes; glyphs with a '.' in their name (small capitals, ...) that nothing
+    else uses get none. 'loca' (same format) and 'maxp' (raised where needed) to match; table places and sizes stay."""
+    old = bytes(ltt)
+    order = U.getGlyphOrder(); uglyf = U['glyf']; uloca = U['loca']
+    GLYF, GLEN = tabs['glyf']; LOCA, LLEN = tabs['loca']
+    short = U['head'].indexToLocFormat == 0
+    orig = lambda gi: raw[GLYF + uloca[gi]:GLYF + uloca[gi + 1]]
+    # glyphs in use: those without a '.', and what their composites refer to (all the way down)
+    use = {g for g in order if '.' not in g or g in ('.notdef',)}
+    todo = list(use)
+    while todo:
+        g = uglyf[todo.pop()]
+        if g.isComposite():
+            for c in g.components:
+                if c.glyphName not in use: use.add(c.glyphName); todo.append(c.glyphName)
+    cands = {}                                         # gi -> [(data, opts, fx)], least simplified first
+    for gi, cg in sorted(src.items()):
+        gn = order[gi]
+        if uglyf[gn].numberOfContours <= 0 or gn not in use: continue
+        seen = []
+        for opts in steps:
+            g, fx, nd = build(cg, gn, **opts)
+            if g is None: break
+            d = g.compile(uglyf, recalcBBoxes=False)
+            if not seen or len(d) < len(seen[-1][0]): seen.append((d, dict(opts, ndots=nd), fx, g))
+        if seen: cands[gi] = seen
+    def tier(gi):
+        c = rev.get(order[gi], 0)
+        return 1 if (0x30 <= c <= 0x39 or 0x41 <= c <= 0x5a or 0x61 <= c <= 0x7a) else 2 if c < 0x80 else 4
+    pad = lambda n: n + (n & 1 if short else (-n) & 3)
+    pick = {gi: 0 for gi in cands}
+    def size(gi):
+        if gi in cands: return pad(len(cands[gi][pick[gi]][0]))
+        return pad(len(orig(gi))) if order[gi] in use else 0
+    total = sum(size(gi) for gi in range(len(order)))
+    while total > GLEN:
+        best = None
+        for gi in cands:
+            k = pick[gi]
+            if k + 1 < len(cands[gi]):
+                save = pad(len(cands[gi][k][0])) - pad(len(cands[gi][k + 1][0]))
+                sc = save * tier(gi)
+                if best is None or sc > best[0]: best = (sc, gi, save)
+        if best is None: raise SystemExit('relayout: the new outlines don\'t fit, even simplified (%d > %d bytes)' % (total, GLEN))
+        pick[best[1]] += 1; total -= best[2]
+    # the new table
+    glyf = bytearray(); offs = []; maxpts = maxcont = 0
+    for gi in range(len(order)):
+        offs.append(len(glyf)); gn = order[gi]
+        if gi in cands:
+            d, how, fx, g = cands[gi][pick[gi]]
+            maxpts = max(maxpts, len(g.coordinates)); maxcont = max(maxcont, g.numberOfContours)
+            label = chr(rev[gn]) if gn in rev else gn
+            report['replaced'].append(label)
+            if how.get('ndots'): report['dots'].append(label)
+            if how.get('grid') or how.get('tol'): report['grid'].append((label, how.get('grid', 1), how.get('tol', 0)))
+            if fx < 0.75: report.setdefault('squeezed', []).append('%s %d%%' % (label, round(fx * 100)))
+            if gn in IFAMILY:                          # its lsb: xMin (as in make)
+                ho = EMB + tabs['hmtx'][0] + 4 * gi + 2
+                ltt[ho:ho + 2] = struct.pack('>h', g.xMin)
+                report.setdefault('lsb', []).append('%s %d->%d' % (gn, U['hmtx'][gn][1], g.xMin))
+        elif gn in use: d = orig(gi)
+        else: d = b''; report.setdefault('dropped', []).append(gn)
+        glyf += d + b'\0' * (pad(len(d)) - len(d))
+    offs.append(len(glyf))
+    assert len(glyf) <= GLEN
+    glyf += b'\0' * (GLEN - len(glyf))
+    loca = b''.join(struct.pack('>H', o >> 1) if short else struct.pack('>I', o) for o in offs)
+    assert len(loca) <= LLEN
+    loca += b'\0' * (LLEN - len(loca))
+    report['kept'] = [chr(rev[order[gi]]) for gi in sorted(src) if gi not in cands and order[gi] in rev
+                      and uglyf[order[gi]].numberOfContours > 0]
+    report['bytes'] = (total, GLEN)
+    ltt[EMB + GLYF:EMB + GLYF + GLEN] = glyf; ltt[EMB + LOCA:EMB + LOCA + LLEN] = loca
+    # maxp: the most points and contours in one glyph, raised where ours need more (composites: counted again)
+    MP = EMB + tabs['maxp'][0]
+    from fontTools.ttLib import TTFont
+    import io
+    N = TTFont(io.BytesIO(bytes(ltt[EMB:EMB + len(raw)])))
+    N['maxp'].recalc(N)
+    for k, field in enumerate(('maxPoints', 'maxContours', 'maxCompositePoints', 'maxCompositeContours')):
+        o = MP + 6 + 2 * k
+        v = max(struct.unpack('>H', ltt[o:o + 2])[0], getattr(N['maxp'], field))
+        ltt[o:o + 2] = struct.pack('>H', v)
+    report['maxp'] = (maxpts, maxcont)
+    # the patches: whole tables (glyf, loca, maxp), and the lsb words that changed
+    patches = []
+    for o, n in ((GLYF, GLEN), (LOCA, LLEN), (tabs['maxp'][0], tabs['maxp'][1])):
+        if old[EMB + o:EMB + o + n] != ltt[EMB + o:EMB + o + n]:
+            patches.append((EMB + o, old[EMB + o:EMB + o + n], bytes(ltt[EMB + o:EMB + o + n])))
+    H, HL = tabs['hmtx']
+    for o in range(EMB + H, EMB + H + HL, 2):
+        if old[o:o + 2] != ltt[o:o + 2]: patches.append((o, old[o:o + 2], bytes(ltt[o:o + 2])))
+    return patches
 
 def describe(report, s):
     """the report as lines of text"""

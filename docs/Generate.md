@@ -5,7 +5,7 @@ through making the two generated files the helper is built from:
 
 | File | What's in it | Made by |
 |---|---|---|
-| `native/fontpatch.h` | The new letter shapes for the camera's UI font (Univers) and for the lettering inside its icon font | `gen.py fonts` |
+| `native/fontpatch.h` | The new letter shapes for the camera's UI font (Univers) and for the lettering inside its icon font, and the same for Android's fonts (the launcher and its menus) | `gen.py fonts` |
 | `native/picpatch.h` | The lettering redrawn in about 3600 of the camera's pictures, which pictures take the accent colour, and where the text colours are | `gen.py pictures` |
 
 Both are made by one script, `generate/gen.py`. How they work is explained in
@@ -102,7 +102,17 @@ for f in UniversOTS-SJ_wIcon.ltt Sony_DI_Icons.ttf color_cmn.uxc style_cmn.uxc \
 done
 ```
 
-This copies about 40 MB into `~/a7work/camera`, where the script looks for them. It only reads from the camera.
+Then Android's fonts, which live elsewhere on the camera:
+
+```sh
+mkdir -p android
+for f in UniversOTS-SJ.ttf Roboto-Bold.ttf Sony_DI_Icons.ttf; do
+    python3 $REPO/tools/camsh.py pull /android/system/fonts/$f android/$f
+done
+```
+
+This copies about 41 MB into `~/a7work/camera` and `~/a7work/android`, where the script looks for them. It
+only reads from the camera.
 
 ## Step 3: check your setup
 
@@ -141,6 +151,13 @@ Things to know:
 
 * Every new letter has to fit in the exact bytes the Univers letter used. When a letter doesn't fit, the
   script keeps Univers's letter and lists it after `kept:`. A font with simple shapes fits best.
+* Android uses the same Univers file for its normal text, so that needs nothing extra. Its bold text is Roboto
+  Bold, whose letters are too small to hold another font's one by one. There the script shares Roboto Bold's
+  whole letter table out anew: everything Android doesn't use (small capitals and the like) gets no room, and
+  letters are simplified, rare ones first, until all of them fit. If your bold font doesn't fit even then,
+  `gen.py fonts` stops and says so.
+* Android's icon font is an older copy of the camera's, missing its newest icons. The icons that are in it
+  get the same new lettering; the line `Android's (older) icon font: ...` says how many.
 * Lettering in pictures is drawn at the same height as Sony's. Where it is too wide, it is squeezed. A wide
   font gets squeezed a lot.
 * The headers name the font and its licence in their first lines, taken from the font file itself. Add your
@@ -230,8 +247,9 @@ the terminal.
 
 ## When something goes wrong
 
-* **`not in camera: ...`**: the script looks for the camera's files in `camera` in the current folder. Run it
-  from `~/a7work`, or give the folder with `--camera`.
+* **`not in camera: ...`** or **`not in android: ...`**: the script looks for the camera's files in `camera`
+  and `android` in the current folder. Run it from `~/a7work`, or give the folders with `--camera` and
+  `--android`.
 * **`No module named 'fontTools'`** (or numpy, scipy, PIL): a Python package from "Before you start" is missing.
 * **The colour looks different from what you expected**: look at the sheets (`gen.py sheets --hue` with your
   turn), and remember the panel's 4 bits per colour.

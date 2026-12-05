@@ -95,3 +95,53 @@ def buildHelper = tasks.register('buildHelper', Exec) {
 }
 android.sourceSets.main.jniLibs.srcDirs += helperDir.get().asFile
 tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn buildHelper }
+
+// libtweak.so, the root exec call from OpenMemories-Tweak (Shell.exec), built from ../native/tweak.c and the
+// OpenMemories-Platform submodule in ../native/openmemories-platform. Unlike the helper this is a real Android
+// library (it needs libc and Sony's libosal_uipc.so on the camera), so it needs the NDK's clang and its headers:
+// a7hacks.clang isn't used here. It links against a stub libosal_uipc.so (Platform's stubs/osal_uipc.S), which
+// only gives the linker the names and doesn't go into the APK.
+// armv7-a without VFP like the helper; API 21 is the oldest the NDK has, which only matters for the libc
+// headers (strlen, strcpy). SysV hash and no RELRO: Android 4.0's linker knows neither the GNU hash nor RELRO.
+def tweakDir = layout.buildDirectory.dir('tweak')
+def stubDir = layout.buildDirectory.dir('tweak-stub') // not under tweakDir: everything there goes into the APK
+def platformDir = rootProject.file('native/openmemories-platform')
+def tweakFlags = ['--target=armv7a-linux-androideabi21', '-march=armv7-a', '-mfpu=none', '-mfloat-abi=soft', '-Os',
+                  '-fPIC', '-shared', '-nostdlib', '-Wl,--hash-style=sysv', '-Wl,-z,norelro', '-Wl,-s']
+def checkPlatform = {
+    if (!new File(platformDir, 'api/shell.c').exists())
+        throw new GradleException("$platformDir is empty: run git submodule update --init")
+}
+def buildOsalStub = tasks.register('buildOsalStub', Exec) {
+    description = 'Builds a stub libosal_uipc.so to link libtweak.so against'
+    def out = stubDir.get().file('libosal_uipc.so').asFile
+    inputs.files(new File(platformDir, 'stubs/osal_uipc.S'), new File(platformDir, 'stubs/stubs.h'))
+    outputs.file(out)
+    args tweakFlags + ['-Wl,-soname,libosal_uipc.so', '-o', out.absolutePath,
+                       new File(platformDir, 'stubs/osal_uipc.S').absolutePath]
+    doFirst {
+        checkPlatform()
+        out.parentFile.mkdirs()
+        executable = ndkClang()
+    }
+}
+def buildTweak = tasks.register('buildTweak', Exec) {
+    description = 'Builds libtweak.so (root exec) from native/tweak.c and OpenMemories-Platform'
+    dependsOn buildOsalStub
+    def src = rootProject.file('native/tweak.c')
+    def shell = new File(platformDir, 'api/shell.c')
+    def out = tweakDir.get().file('armeabi/libtweak.so').asFile
+    inputs.files(src, shell, new File(platformDir, 'api/shell.h'), new File(platformDir, 'drivers/osal_uipc.h'))
+    outputs.file(out)
+    args tweakFlags + ['-Wall', '-Werror', '-fvisibility=hidden', '-Wl,-soname,libtweak.so', '-I' + platformDir.absolutePath,
+                       '-o', out.absolutePath, src.absolutePath, shell.absolutePath,
+                       '-L' + stubDir.get().asFile.absolutePath, '-losal_uipc', '-lc']
+    doFirst {
+        checkPlatform()
+        out.parentFile.mkdirs()
+        executable = ndkClang()
+        logger.lifecycle("libtweak.so with $executable")
+    }
+}
+android.sourceSets.main.jniLibs.srcDirs += tweakDir.get().asFile
+tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn buildTweak }

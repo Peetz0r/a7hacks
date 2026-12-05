@@ -33,7 +33,13 @@ command -v "$zig" >/dev/null || { echo "build.sh: no zig ($zig); install the zig
 # zig keeps its caches under WORKDIR, not in the home directory
 export ZIG_GLOBAL_CACHE_DIR="$work/zig-cache" ZIG_LOCAL_CACHE_DIR="$work/zig-cache"
 cc="$zig cc -target arm-linux-musleabi -mcpu=cortex_a5-neon"   # Cortex-A5 with VFPv4-D16, no NEON
+# -O2 for Dropbear and sftp-server: the camera has no crypto instructions or engine, so the ciphers are plain C
 jobs=$(nproc 2>/dev/null || echo 2)
+
+# other compiler or flags than the last build in WORKDIR: configure and build everything afresh
+flags="$cc -O2 v1"
+[ "$(cat "$work/flags" 2>/dev/null)" = "$flags" ] || rm -rf "$work/openssh" "$work/openssh-src" "$work/dropbear"
+echo "$flags" > "$work/flags"
 
 # OpenSSH: only sftp-server, so no OpenSSL, zlib, PAM or sandbox. Built from a copy: a git checkout can leave
 # configure.ac newer than configure, which configure then refuses ("run autoreconf"); the copy's configure is
@@ -47,7 +53,7 @@ fi
 mkdir -p "$work/openssh"
 cd "$work/openssh"
 if [ ! -f Makefile ]; then
-	CC="$cc" AR="$zig ar" RANLIB="$zig ranlib" CFLAGS=-Os LDFLAGS=-static \
+	CC="$cc" AR="$zig ar" RANLIB="$zig ranlib" CFLAGS=-O2 LDFLAGS=-static \
 	"$work/openssh-src/configure" --host=arm-linux-musleabi --without-openssl --without-zlib \
 		--with-sandbox=no --without-pam --without-selinux --disable-lastlog --disable-utmp --disable-utmpx \
 		--disable-wtmp --disable-wtmpx > configure.log 2>&1 || { tail -20 configure.log >&2; exit 1; }
@@ -60,7 +66,7 @@ mkdir -p "$work/dropbear"
 cd "$work/dropbear"
 cp "$here/localoptions.h" localoptions.h
 if [ ! -f Makefile ]; then
-	CC="$cc" AR="$zig ar" RANLIB="$zig ranlib" CFLAGS="-Os -I$work/dropbear" LDFLAGS=-static \
+	CC="$cc" AR="$zig ar" RANLIB="$zig ranlib" CFLAGS="-O2 -I$work/dropbear" LDFLAGS=-static \
 	"$src/dropbear/configure" --host=arm-linux-musleabi --disable-zlib --enable-static --disable-syslog \
 		--disable-lastlog --disable-utmp --disable-utmpx --disable-wtmp --disable-wtmpx --disable-pututline \
 		--disable-pututxline > configure.log 2>&1 || { tail -20 configure.log >&2; exit 1; }

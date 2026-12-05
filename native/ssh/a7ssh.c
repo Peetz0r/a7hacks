@@ -158,7 +158,24 @@ static char *readfile(const char *path, size_t *len) {
 static void msleep(int ms) { struct timespec t = {ms / 1000, (ms % 1000) * 1000000L}; while (nanosleep(&t, &t) && errno == EINTR); }
 
 /* ---- im.elf: airplane mode, the Wi-Fi board ---- */
+/* is PID im.elf (its /proc/PID/stat says so)? */
+static int isimelf(int pid) {
+    char p[64], b[64];
+    snprintf(p, sizeof p, "/proc/%d/stat", pid);
+    int fd = open(p, O_RDONLY);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, b, sizeof b - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    b[n] = 0;
+    char *s = strchr(b, '(');
+    return s && !strncmp(s, "(im.elf)", 8);
+}
+/* im.elf's pid: the one found before while it still is im.elf (one small read), else a search through /proc */
 static int imelf(void) {
+    static int known = -1;
+    if (known > 0 && isimelf(known)) return known;
+    known = -1;
     DIR *d = opendir("/proc");
     if (!d) return -1;
     struct dirent *e;
@@ -177,7 +194,7 @@ static int imelf(void) {
         if (s && !strncmp(s, "(im.elf)", 8)) { pid = atoi(e->d_name); break; }
     }
     closedir(d);
-    return pid;
+    return known = pid;
 }
 /* where library LIB starts in process PID (its first mapping), if it is the file of SIZE bytes we know */
 static unsigned long libbase(int pid, const char *lib, long size) {
@@ -206,9 +223,11 @@ static int peek(int pid, unsigned long addr, void *buf, size_t n) {
 }
 /* 1 on, 0 off, -1 unknown (then the service stays down) */
 static int airplane(void) {
+    static int bpid = -1;
+    static unsigned long b;
     int pid = imelf();
     if (pid < 0) return -1;
-    unsigned long b = libbase(pid, "libInfraAirplaneMode.so", 7912);
+    if (pid != bpid || !b) { b = libbase(pid, "libInfraAirplaneMode.so", 7912); bpid = pid; }
     uint32_t v;
     if (!b || peek(pid, b + 0x99c4, &v, 4)) return -1;
     return v == 0 ? 0 : v == 1 ? 1 : -1;
@@ -224,12 +243,15 @@ static int boardok(void) {
 }
 
 /* ---- Sony's own Wi-Fi ---- */
-/* its /tmp_network outside our namespace (init's view), or one of its processes */
-static int sonywifi(void) {
+/* its /tmp_network outside our namespace (init's view), the Wi-Fi drivers loaded while ours is down, or (only
+ * with PROCS, every 10 s: a look through all of /proc costs) one of its processes */
+static int loaded(const char *name);
+static int sonywifi(int ours, int procs) {
     char *m = readfile("/proc/1/mounts", 0);
     int busy = m && strstr(m, " /tmp_network ");
     free(m);
-    if (busy) return 1;
+    if (busy || (!ours && loaded("ath6kl_sdio"))) return 1;
+    if (!procs) return 0;
     DIR *d = opendir("/proc");
     if (!d) return 0;
     struct dirent *e;
@@ -577,8 +599,9 @@ static int up(void) {
     st.pumpat = st.sshdat = st.failat = 0;
     return 0;
 }
-/* while up: wpa_supplicant kept running, pump once connected (again every 30 s until it has an address),
- * Dropbear (again 10 s after it ended, e.g. a listen address that isn't there yet) */
+/* while up: wpa_supplicant kept running, Dropbear (again 10 s after it ended, e.g. a listen address that isn't
+ * there yet; before pump, so that IPv6 can be used while DHCP still waits), pump once connected (again every 30 s
+ * until it has an address) */
 static void tend(void) {
     if (!alive(&st.wpa)) {
         char *a[] = {"/usr/bin/wpa_supplicant", "-Dnl80211", "-i" IFACE, "-c" WORK "/wpa.conf", 0};
@@ -588,12 +611,6 @@ static void tend(void) {
     char v4[64] = "", v6[64] = "";
     int has4 = ipv4(v4, sizeof v4), has6 = ipv6(v6, sizeof v6);
     time_t now = time(0);
-    if (fl >= 0 && (fl & IFF_RUNNING) && !has4 && now - st.pumpat >= 30) {
-        st.pumpat = now;
-        char *a[] = {"/usr/sbin/pump", "-i", IFACE, "-h", cfg.hostname, "-d", 0};
-        run(a);
-        has4 = ipv4(v4, sizeof v4);
-    }
     if (!alive(&st.sshd) && now - st.sshdat >= 10) {
         st.sshdat = now;
         char port[96];
@@ -602,6 +619,12 @@ static void tend(void) {
         else snprintf(port, sizeof port, "%s:%d", cfg.listen, cfg.port);
         char *a[] = {DROPBEAR, "-F", "-R", "-r", HOSTKEY, "-p", port, 0};
         st.sshd = spawn(a, logfd);
+    }
+    if (fl >= 0 && (fl & IFF_RUNNING) && !has4 && now - st.pumpat >= 30) {
+        st.pumpat = now;
+        char *a[] = {"/usr/sbin/pump", "-i", IFACE, "-h", cfg.hostname, "-d", 0};
+        run(a);
+        has4 = ipv4(v4, sizeof v4);
     }
     if (has4 || has6) status("up%s%s%s%s%s", has4 ? " " : "", v4, has6 ? " " : "", v6, st.ps ? " (power saving on)" : "");
     else status("connecting");
@@ -634,7 +657,9 @@ static int loop(void) {
         if (resumed() != slept) { slept = resumed(); down(); }       /* after a suspend: the chip starts anew */
         struct stat ls;
         if (logfd >= 0 && !fstat(logfd, &ls) && ls.st_size > 65536) ftruncate(logfd, 0);
-        int air = airplane(), sony = sonywifi();
+        static int cycle, sonyseen;
+        int air = airplane(), sony = sonywifi(st.on, cycle++ % 5 == 0 || sonyseen);
+        sonyseen = sony;
         if (!cfg.nkeys) { down(); status("nokeys"); }
         else if (sony) { down(); status("waiting sony"); }
         else if (air != 0) { down(); status(air < 0 ? "waiting airplane (unknown)" : "waiting airplane"); }

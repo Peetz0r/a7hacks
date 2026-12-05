@@ -496,6 +496,7 @@ static struct h24f { const char *path; u32 size, page, hash; const u8 *map; } h2
     {"/usr/lib/libObj.so", 16454084u, 0x3e9000u, 0xdd39ba51u, 0},
     {"/usr/lib/libInfraFsys.so", 374316u, 0x26000u, 0x92fb909au, 0},
     {"/usr/lib/libInfraNfc.so", 22816u, 0x4000u, 0xab609b35u, 0},
+    {"/usr/lib/libInfraNfc.so", 22816u, 0x3000u, 0x04906d38u, 0},
 };
 /* kind: H24 the time in 24 hours (always); IRIS_T, IRIS_W the focal length where live view says F-- (only with a
  * lens that tells no aperture: see irisfl below), IRIS_W a code word written at once; IRIS_S always Sony's (it was
@@ -594,8 +595,10 @@ static const struct h24p { int f; u32 off; u8 n, kind, old[4], nw[4]; } h24ps[] 
      * Ours: get_wifi_configuration branches to our code in the zeros at the end of the code page (past the last
      * section, 0x4eac; 0x4eb0..0x4fc0 used), which copies one URI record and returns its length (NFCD: the words
      * a7hacks.c's nfcbuild makes from the link, zeros past it); get_aar adds nothing; the call to
-     * action_notify_handover goes. NFC is only on while airplane mode is off (guard_airplane_setting). Each a
-     * word written at once, our code before the branch to it, Sony's back the other way round. A new link while
+     * action_notify_handover goes; guard_airplane_setting says airplane mode is off (Sony's: NFC only then;
+     * its state machine asks it at start and on each airplane mode change, so with airplane mode on already,
+     * ours counts from the next of those). Each a word written at once, our code before the branch to it,
+     * Sony's back the other way round. A new link while
      * ours is in: the words change in place (a phone reading at that moment may get a mixed record once). */
 #define NFCD1(o) {11, 0x4eb0u + 4 * (o), 4, NFCD, {0}, {0}}
 #define NFCD4(o) NFCD1(o), NFCD1(o + 1), NFCD1(o + 2), NFCD1(o + 3)
@@ -604,6 +607,7 @@ static const struct h24p { int f; u32 off; u8 n, kind, old[4], nw[4]; } h24ps[] 
     {11, 0x4104u, 4, NFC, {0x0b, 0x49, 0x54, 0x23}, {0x00, 0x20, 0x70, 0x47}},  /* get_aar: movs r0, #0; bx lr */
     {11, 0x40bcu, 4, NFC, {0x10, 0x49, 0x92, 0x23}, {0x00, 0xf0, 0xf8, 0xbe}},  /* get_wifi_configuration: b.w 0x4eb0 */
     {11, 0x4458u, 4, NFC, {0xfe, 0xf7, 0xbc, 0xea}, {0xaf, 0xf3, 0x00, 0x80}},  /* blx action_notify_handover  ->  nop.w */
+    {12, 0x37ccu, 4, NFC, {0x1e, 0x4b, 0xf0, 0xb5}, {0x01, 0x20, 0x70, 0x47}},  /* guard_airplane_setting: movs r0, #1; bx lr */
 };
 #define NH24F ((int)(sizeof h24fs / sizeof h24fs[0]))
 #define NH24P ((int)(sizeof h24ps / sizeof h24ps[0]))

@@ -133,12 +133,13 @@ public class Starter {
      * the Univers ones in the camera's cached copy of its UI font file (same layout, nothing written to flash)
      * and keeps them there, and marks the characters the UI had already drawn (and kept) as stale, so they get
      * drawn again. It does the same for the lettering inside the icons (Sony_DI_Icons.ttf) and in the camera's
-     * pictures (the image_*.uxc files: focal lengths, page numbers, AWB, ISO, ...), and turns the orange accent
+     * pictures (the image_*.uxc files: focal lengths, page numbers, AWB, ISO, ...), and in Android's own font (the
+     * launcher, its menus and other apps; the launcher and the keyboard are restarted to show it), and turns the orange accent
      * colour green (the pictures and color_cmn.uxc), and the smaller patches (24 hour time, F--, DISP Level, the
      * peaking colour): each as the switches say (writeSwitches). The labels the camera had already drawn and kept as pictures (menu items, page numbers, icons) are taken out
      * of its store, so they get drawn again in the new font when next shown. "--font-restore" puts the camera's
      * own back. Status in /dev/a7hacks.ft:
-     * "on N [cM | nocache] [tK | nolabels] [pP | nopics] [aA] [noicons]" | "off [pics]" |
+     * "on N [cM | nocache] [tK | nolabels] [pP | nopics] [aA] [noicons] [noandroid]" | "off [pics]" |
      * "partial N/M" | "off" | "badfile" | "error ...".
      */
     static final File FONT_STATUS = new File("/dev/a7hacks.ft");

@@ -51,10 +51,12 @@
  * the engine draws them again from the file (see "the UI's glyph cache" below); --font-restore does the same
  * after putting Univers back. The icon font /usr/share/app/Sony_DI_Icons.ttf gets the same treatment: the
  * lettering inside its icons (AWB, MF, ISO ...) is redrawn in Comic Relief Bold, each icon keeping its own bytes
- * (generate/icons/); so do the camera's pictures (pics.c), and the orange accent colour turns green (pictures and
+ * (generate/icons/); so does Android's own Univers (/android/system/fonts/UniversOTS-SJ.ttf, the same font: see AF),
+ * put back from flash rather than dropped, after which the launcher and the soft keyboard are restarted (arestart);
+ * so do the camera's pictures (pics.c), and the orange accent colour turns green (pictures and
  * color_cmn.uxc, style_cmn.uxc). Each by its switch (font, accentcolor, ...: see "the switches" below); the patcher
- * leaves a file alone that isn't exactly the one this was made for (status gets "noicons" / "nopics"). Status (on N
- * [cM | nocache] [tK | nolabels] [pP[/T] | nopics] [qQ] [rR] [mM] [aA] [noicons] | partial N/M [pP/T] | off [pics] |
+ * leaves a file alone that isn't exactly the one this was made for (status gets "noicons" / "noandroid" / "nopics"). Status (on N
+ * [cM | nocache] [tK | nolabels] [pP[/T] | nopics] [qQ] [rR] [mM] [aA] [noicons] [noandroid] | partial N/M [pP/T] | off [pics] |
  * badfile | error ...; M = cached characters marked; P/T: pictures done of how many, while they are still being done; Q:
  * pictures left as another way did them (font or accentcolor switched since the camera started); R: pictures that
  * stay Sony's (no room in this colour); M: pictures with shades merged to fit (or only our lettering kept); hH: the time in 24
@@ -105,6 +107,8 @@ static long sc6(long n, long a, long b, long c, long d, long e, long f) {
 #define FSSTATUS "/android/dev/a7hacks.fs"
 #define FONTFILE "/usr/share/app/UniversOTS-SJ_wIcon.ltt"
 #define ICONFILE "/usr/share/app/Sony_DI_Icons.ttf"
+#define AFONTFILE "/android/system/fonts/UniversOTS-SJ.ttf"
+#define AFONTMNT "/android/system"
 #define PICDIR "/usr/share/app/"
 #define DROPCACHES "/proc/sys/vm/drop_caches"
 #define SSFILE "/android/dev/a7hacks.ss"
@@ -132,6 +136,10 @@ long sc6(long n, long a, long b, long c, long d, long e, long f);
 #ifndef ICONFILE
 #define ICONFILE "icons.ttf"
 #endif
+#ifndef AFONTFILE
+#define AFONTFILE "afont.ttf"
+#define AFONTMNT "."
+#endif
 #ifndef PICDIR
 #define PICDIR ""
 #endif
@@ -150,6 +158,7 @@ long sc6(long n, long a, long b, long c, long d, long e, long f);
 #define SYS_OPEN 5
 #define SYS_CLOSE 6
 #define SYS_GETPID 20
+#define SYS_KILL 37
 #define SYS_RENAME 38
 #define SYS_LLSEEK 140
 #define SYS_NANOSLEEP 162
@@ -799,7 +808,17 @@ __attribute__((used)) static const char fontnotice[] =
     "Font outlines from Comic Relief (Regular and Bold), Copyright 2013 The Comic Relief Project Authors "
     "(https://github.com/loudifier/Comic-Relief), licensed under the SIL Open Font License, Version 1.1 "
     "(https://openfontlicense.org); modified to fit the camera's Univers font and the lettering of its icons.";
-/* the files we change: the UI font, and the icon font (whose icons have lettering in them) */
+/* Android's default font (system_fonts.xml: the first family, for the launcher, its menus and every app that
+ * doesn't bring its own) is the very same Univers as the one inside FONTFILE, byte for byte, at FP_AT
+ * (generate/camera.py UNIVERS_AT): so the same ranges, FP_AT earlier. Every Android process maps the file
+ * shared (Skia's SkMMAPStream), so our bytes in its cached pages reach them all at once; and since its pages
+ * stay mapped they can't be dropped from the cache to put Univers back: forig reads the originals from flash. */
+#define FP_AT 53808u
+#define AFONT_SIZE 377056u
+#define AF 2                      /* its place in pfs */
+static const u8 afont_head[] = {0x00,0x01,0x00,0x00,0x00,0x13,0x01,0x00,0x00,0x04,0x00,0x30,0x47,0x44,0x45,0x46};
+static u32 afp_off[FP_COUNT], afp_src[FP_COUNT];
+/* the files we change: the UI font, the icon font (whose icons have lettering in them), Android's font */
 static u32 fp_src[FP_COUNT], ip_src[IP_COUNT];
 static struct pf {
     const char *path; u32 size; const u8 *head; int count;
@@ -809,6 +828,7 @@ static struct pf {
 } pfs[] = {
     {FONTFILE, FP_SIZE, fp_head, FP_COUNT, fp_off, fp_len, fp_dlen, fp_oldhash, fp_new, fp_src, 0},
     {ICONFILE, IP_SIZE, ip_head, IP_COUNT, ip_off, ip_len, ip_dlen, ip_oldhash, ip_new, ip_src, 0},
+    {AFONTFILE, AFONT_SIZE, afont_head, FP_COUNT, afp_off, fp_len, fp_dlen, fp_oldhash, fp_new, afp_src, 0},
 };
 #define NPF ((int)(sizeof pfs / sizeof pfs[0]))
 static u8 act[NPF];               /* the files the font patcher looks after (font switched off: none of them) */
@@ -819,6 +839,10 @@ static void ftstatus(const char *s) { statusto(FTSTATUS, FTSTATUS ".t", s); }
 /* maps file f (lock: and locks it, so its file-cache pages stay where they are): 0 ok, <0 error */
 static int fontmap(int f, int lock) {
     struct pf *P = &pfs[f];
+    if (f == AF) for (int i = 0; i < FP_COUNT; i++) {
+        if (fp_off[i] < FP_AT || fp_off[i] - FP_AT + fp_len[i] > AFONT_SIZE) return -2;
+        afp_off[i] = fp_off[i] - FP_AT;
+    }
     int h = sc(SYS_OPEN, (long)P->path, 0, 0, 0, 0);
     if (h < 0) return -1;
     unsigned long long end = 0;
@@ -869,6 +893,107 @@ static int fset1(int f, int i) {
 
 #define PIC_BATCH 100                   /* pictures per pass of the font patcher's loop (passes 10 ms apart while there are more) */
 #include "pics.c"
+
+/* ---- Android's font back, from flash ----
+ * As with the pictures (pics.c, picorig): the partition's block device has a cache of its own that never saw our
+ * bytes, so the original bytes of range i of file f are still there, at the blocks the file system says the file
+ * has (FIBMAP). Used only if they hash to the original's hash. */
+static int mountdev(const char *mnt) {
+    static char t[4096];
+    int f = sc(SYS_OPEN, (long)"/proc/mounts", 0, 0, 0, 0);
+    if (f < 0) return -1;
+    int n = 0, r;
+    while (n < (int)sizeof t - 1 && (r = sc(SYS_READ, f, (long)(t + n), (long)sizeof t - 1 - n, 0, 0)) > 0) n += r;
+    sc(SYS_CLOSE, f, 0, 0, 0, 0);
+    int m = 0; while (mnt[m]) m++;
+    for (int i = 0; i < n; ) {                         /* the line "DEVICE MNT ..." */
+        int e = i; while (e < n && t[e] != '\n') e++;
+        int sp = i; while (sp < e && t[sp] != ' ') sp++;
+        if (t[i] == '/' && e - sp > m + 1 && same((const u8 *)t + sp + 1, (const u8 *)mnt, m) && t[sp + 1 + m] == ' ') {
+            t[sp] = 0;
+            return sc(SYS_OPEN, (long)(t + i), 0, 0, 0, 0);
+        }
+        i = e + 1;
+    }
+    return -1;
+}
+static u8 forigb[4096];
+static const u8 *forig(int f, int i) {
+    static int dev = -2;
+    const struct pf *P = &pfs[f];
+    if (dev == -2) dev = mountdev(AFONTMNT);
+    if (dev < 0 || P->len[i] > sizeof forigb) return 0;
+    int h = sc(SYS_OPEN, (long)P->path, 0, 0, 0, 0);
+    if (h < 0) return 0;
+    int bs = 0;
+    const u8 *res = 0;
+    if (sc(SYS_IOCTL, h, FIGETBSZ, (long)&bs, 0, 0) == 0 && bs > 0 && bs <= (int)sizeof pblk && !(bs & (bs - 1))) {
+        u32 o = P->off[i], n = P->len[i], got = 0, sh = 0;   /* no division here: bs is a power of 2 */
+        while ((1 << sh) < bs) sh++;
+        for (u32 lb = o >> sh; got < n; lb++) {
+            int b = (int)lb;
+            if (sc(SYS_IOCTL, h, FIBMAP, (long)&b, 0, 0) != 0 || b <= 0) break;
+            unsigned long long at = (unsigned long long)(u32)b * (u32)bs, pos;
+            if (sc(SYS_LLSEEK, dev, (long)(at >> 32), (long)(u32)at, (long)&pos, 0) < 0) break;
+            if (sc(SYS_READ, dev, (long)pblk, bs, 0, 0) != bs) break;
+            u32 from = lb == o >> sh ? o & (u32)(bs - 1) : 0, m = (u32)bs - from;
+            if (m > n - got) m = n - got;
+            for (u32 j = 0; j < m; j++) forigb[got + j] = pblk[from + j];
+            got += m;
+        }
+        if (got == n && fnv(forigb, (int)n) == P->oldhash[i]) res = forigb;
+    }
+    sc(SYS_CLOSE, h, 0, 0, 0, 0);
+    return res;
+}
+/* Android apps keep images of the characters they have drawn (Skia's glyph cache), so a running app goes on
+ * drawing the font it had. Once Android's font changed (either way), the launcher and the soft keyboard are
+ * stopped; Android starts them again, drawing with the font as it is now. That happens mostly at the start (nothing
+ * of theirs on screen yet) or when the switch changes in our app (ours: they're in the background). Other apps
+ * get the new font when they next start. Returns how many were stopped. */
+static const char *const arapps[] = {"com.sony.scalar.dlsys.scalaralauncher", "com.sony.scalar.dlsys.scalarasoftkeyboard"};
+static int arestart(void) {
+    static char cbuf[64];
+    int d = sc(SYS_OPEN, (long)"/proc", 0, 0, 0, 0), k = 0;
+    if (d < 0) return 0;
+    for (;;) {
+        int n = sc(SYS_GETDENTS64, d, (long)dbuf, sizeof dbuf, 0, 0);
+        if (n <= 0) break;
+        for (int o = 0; o + 19 < n; ) {
+            int reclen = (u8)dbuf[o + 16] | (u8)dbuf[o + 17] << 8;
+            const char *name = dbuf + o + 19;
+            int pid = 0, ok = *name != 0;
+            for (const char *c = name; *c; c++) { if (*c < '0' || *c > '9') { ok = 0; break; } pid = pid * 10 + (*c - '0'); }
+            if (ok) {
+                char path[64]; procpath(path, pid, "cmdline");
+                int h = sc(SYS_OPEN, (long)path, 0, 0, 0, 0);
+                int r = h >= 0 ? sc(SYS_READ, h, (long)cbuf, sizeof cbuf - 1, 0, 0) : 0;
+                if (h >= 0) sc(SYS_CLOSE, h, 0, 0, 0, 0);
+                for (int a = 0; r > 0 && a < (int)(sizeof arapps / sizeof arapps[0]); a++) {
+                    int m = 0; while (arapps[a][m]) m++;
+                    if (r > m && same((const u8 *)cbuf, (const u8 *)arapps[a], m) && !cbuf[m]) {
+                        if (sc(SYS_KILL, pid, 15 /* SIGTERM */, 0, 0, 0) == 0) k++;
+                    }
+                }
+            }
+            if (reclen <= 0) break;
+            o += reclen;
+        }
+    }
+    sc(SYS_CLOSE, d, 0, 0, 0, 0);
+    return k;
+}
+/* puts range i of file f back as it is on flash (the file mapped): 0, or -1 */
+static int funset(int f, int i) {
+    const u8 *o = forig(f, i);
+    if (!o) return -1;
+    if (fd < 0) fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
+    if (!mypid) mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
+    hold(1);
+    int r = vrw(mypid, (u32)(unsigned long)(pfs[f].map + pfs[f].off[i]), (u8 *)o, pfs[f].len[i], 1);
+    hold(0);
+    return r > 0 && frange(f, i) == 0 ? 0 : -1;
+}
 
 /* The UI reads the fonts through buffered file reads (1 KB at a time, at 1 KB boundaries). A character that
  * crosses the edge of the block sitting in its buffer could come out half old and half new, so ranges that
@@ -1667,7 +1792,10 @@ static int cacheshow(int mark) {
 static int picsleft;            /* --font-restore: pictures still new (the UI keeps the picture files mapped, so their pages
                                    only go at the next start) */
 static int fontwas;                     /* fontoff: font ranges that were ours when it began */
-static int fontoff(void) {
+static int afput;                       /* fontoff: ranges of Android's font put back from flash */
+static int fontoff1(void);
+static int fontoff(void) { afput = 0; int r = fontoff1(); if (afput) arestart(); return r; }
+static int fontoff1(void) {
     int left = 0;
     fontwas = -1;
     for (int tries = 0; tries < 10; tries++) {
@@ -1677,6 +1805,7 @@ static int fontoff(void) {
             if (r < 0) { if (f == 0) return r == -2 ? -2 : -1; continue; }
             for (int i = 0; i < pfs[f].count; i++) {
                 int st = frange(f, i);
+                if (st == 1 && f == AF && funset(f, i) == 0) { st = 0; afput++; }   /* Android's: from flash (mapped, can't drop) */
                 if (st < 0 && f == 0) left = -2; else if (st == 1 && left >= 0) left++;
             }
             fontunmap(f);
@@ -2020,7 +2149,7 @@ static void pkupdate(void) {
     }
 }
 static void ftreport(char *st, char *last, int left, int done, int total, int cache, int labels, int pics,
-                     u32 pdone, int pleft, int acc, int noicons) {
+                     u32 pdone, int pleft, int acc, int noicons, int noandroid) {
     int k = 0;
     if (!left) {
         k = scat(st, k, "on "); k = scatn(st, k, (u32)done);
@@ -2046,6 +2175,7 @@ static void ftreport(char *st, char *last, int left, int done, int total, int ca
         if (pkin) { k = scat(st, k, " k"); char x[7]; for (int i = 0; i < 6; i++) x[i] = "0123456789abcdef"[(pkin >> (20 - 4 * i)) & 15]; x[6] = 0; k = scat(st, k, x); }
         if (pics && texd >= 0) { k = scat(st, k, " g"); k = scatn(st, k, (u32)(texd + (texe > 0 ? texe : 0) + (texa > 0 ? texa : 0))); }
         if (noicons) k = scat(st, k, " noicons");
+        if (noandroid) k = scat(st, k, " noandroid");
         if (tookf) { k = scat(st, k, " f"); k = scatn(st, k, tookf); }
         if (tookp) { k = scat(st, k, " s"); k = scatn(st, k, tookp); }
     }
@@ -2147,8 +2277,8 @@ static int font(int on) {
     fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
     if (fd < 0) { ftstatus("error open /dev/mem"); out("error open /dev/mem"); return 2; }
     mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
-    act[0] = act[1] = 0;
-    int noicons = 0, pics = 0;
+    act[0] = act[1] = act[AF] = 0;
+    int noicons = 0, noandroid = 0, pics = 0;
     /* the pictures first, each file only if it is exactly the one we know: their pages stay locked for as long as
      * this runs, whatever the switches (a page read again from flash next to one of ours: a broken picture). Then
      * the pictures our lettering, the accent, both, or (both off) none, whatever they were: one ours another way
@@ -2171,6 +2301,10 @@ static int font(int on) {
         int ok = fontmap(1, 1) == 0;
         for (int i = 0; ok && i < pfs[1].count; i++) if (frange(1, i) < 0) ok = 0;
         if (ok) act[1] = 1; else { noicons = 1; fontunmap(1); }
+        /* Android's font: only if it is exactly the file we know too */
+        ok = fontmap(AF, 1) == 0;
+        for (int i = 0; ok && i < pfs[AF].count; i++) if (frange(AF, i) < 0) ok = 0;
+        if (ok) act[AF] = 1; else { noandroid = 1; fontunmap(AF); }
     } else if (fontoff() == 0 && fontwas > 0) { flushcache(); labelflush(1); }   /* the font switched off: the
                                        camera's own (and what the UI drew in Comic, drawn again; the pictures held) */
     if (!(sw & SW_ACCENT)) colours(0);                          /* the text colours: Sony's */
@@ -2190,7 +2324,7 @@ static int font(int on) {
     int labels = -2;                 /* -1: no label cache found */
     u32 fwin[MAXWIN]; int fwf[MAXWIN], nfwin = -1; u32 fwt = 0;   /* read positions at that flush (-1: no recheck) */
     for (u32 t = 0; ; t++) {
-        int done = 0, left = 0, wrote = 0; u32 pdone = 0;
+        int done = 0, left = 0, wrote = 0, afw = 0; u32 pdone = 0;
         for (int f = 0; f < NPF; f++) if (act[f]) for (int i = 0; i < pfs[f].count; i++)
             { if (frange(f, i) == 1) done++; else left++; }
         if (left) {
@@ -2201,8 +2335,14 @@ static int font(int on) {
                                                                             mostly does within seconds; a buffer that stays
                                                                             put isn't being read from) */
                 if (fset(f, i) < 0) { ftstatus("error write"); out("error write"); return 2; }
-                done++; left--; wrote = 1;
+                done++; left--;
+                if (f == AF) afw++; else wrote = 1;   /* the UI's caches: not for Android's font (arestart) */
             }
+        }
+        if (afw) {                            /* Android's font all in: the apps that show it now draw it anew */
+            int al = 0;
+            for (int i = 0; i < pfs[AF].count; i++) if (frange(AF, i) != 1) al++;
+            if (!al) arestart();
         }
         int acc = (sw & SW_ACCENT) ? colours(1) : 0;   /* the text accent colour too */
         irisfl = lens && mountok ? manualfl() : 0;    /* a lens that tells no aperture: its focal length for F-- */
@@ -2242,7 +2382,7 @@ static int font(int on) {
         if (!tookf && !left) { tookf = secs() - t0; if (!tookf) tookf = 1; }
         if (!tookp && pics && pics_state == 2) { tookp = secs() - t0; if (!tookp) tookp = 1; }
         char st[80];
-        ftreport(st, last, left, done, total, cache, labels, pics, pdone, pleft, acc, noicons);
+        ftreport(st, last, left, done, total, cache, labels, pics, pdone, pleft, acc, noicons, noandroid);
 #ifdef HOST
         out(st); out(" | ");
         if (++hostticks >= HOST_TICKS) return 0;
@@ -2268,7 +2408,7 @@ static int font(int on) {
                 if (peak) pkupdate();
                 if (ch || pk != pkin) {
                     char st2[80];
-                    ftreport(st2, last, left, done, total, cache, labels, pics, pdone, pleft, acc, noicons);
+                    ftreport(st2, last, left, done, total, cache, labels, pics, pdone, pleft, acc, noicons, noandroid);
                 }
             }
         } else sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0);
@@ -2945,7 +3085,9 @@ static const char usage[] =
     "                                                24 hour time, F--, DISP Level, peaking colour (each as switched)\n"
     "  liba7hacks.so --font-restore                  all of those: put the camera's own back (the pictures: at the\n"
     "                                                next start of the camera)\n"
-    "  liba7hacks.so --fs-patcher                    run forever: SD card file names in any case, files' UTC offset\n"
+    "  liba7hacks.so --android-font [--off]          test: Comic in Android's font only, held until stopped (--off:\n"
+    "                                                Univers back, from flash)\n"
+    "  liba7hacks.so --fs-patcher                   run forever: SD card file names in any case, files' UTC offset\n"
     "  liba7hacks.so --fs-restore                    those two: put the camera's own back\n"
     "  liba7hacks.so --set-clock                     Linux's clock: set it from the camera's own (see the source)\n"
     "  liba7hacks.so --version                       when this helper was built (UTC)\n"
@@ -2982,6 +3124,31 @@ static const char usage[] =
     "/android/dev/a7hacks.*.\n"
     "\n"
     "This help text was written by an LLM\n";
+/* --android-font: Comic Relief into Android's font only (by hand, to try it), then keeps its pages locked until
+ * stopped, saying "on N" (ranges written) on stdout; --android-font --off: Univers back from flash, "off" or
+ * "error N left". Not the file we know: "badfile", nothing written. */
+static int afont(int on) {
+    fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
+    if (fd < 0) { say("error open /dev/mem\n"); return 2; }
+    mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
+    int r = fontmap(AF, on);
+    if (r < 0) { say(r == -2 ? "badfile\n" : "error map\n"); return r == -2 ? 3 : 2; }
+    for (int i = 0; i < pfs[AF].count; i++) if (frange(AF, i) < 0) { say("badfile\n"); return 3; }
+    int n = 0;
+    for (int i = 0; i < pfs[AF].count; i++) {
+        int st = frange(AF, i);
+        if (on ? st == 1 : st == 0) continue;
+        if (on ? fset(AF, i) < 0 : funset(AF, i) < 0) { if (on) { say("error write\n"); return 2; } } else n++;
+    }
+    if (!on) {
+        int left = 0;
+        for (int i = 0; i < pfs[AF].count; i++) if (frange(AF, i) != 0) left++;
+        if (left) { say("error "); sayn((u32)left); say(" left\n"); return 2; }
+        say("off "); sayn((u32)n); say("\n"); return 0;
+    }
+    say("on "); sayn((u32)n); say("\n");
+    for (;;) { long ts[2] = {3600, 0}; sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0); }
+}
 static int eqn(const char *a, const char *b, int n) { for (int i = 0; i < n; i++) if (a[i] != b[i]) return 0; return 1; }
 static int eq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 static int run(int argc, char **argv) {
@@ -2994,6 +3161,8 @@ static int run(int argc, char **argv) {
     if (argc == 2 && eq(o, "--label-patcher")) return label();
     if (argc == 2 && eq(o, "--font-patcher")) return font(1);
     if (argc == 2 && eq(o, "--font-restore")) return font(0);
+    if (argc == 2 && eq(o, "--android-font")) return afont(1);
+    if (argc == 3 && eq(o, "--android-font") && eq(o2, "--off")) return afont(0);
     if (argc == 2 && eq(o, "--fs-patcher")) return fspatch(1);
     if (argc == 2 && eq(o, "--fs-restore")) return fspatch(0);
     if (argc == 2 && eq(o, "--set-clock")) return setclock();

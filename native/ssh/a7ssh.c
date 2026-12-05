@@ -23,13 +23,22 @@
  * Airplane mode: the live state is a u32 in im.elf, in libInfraAirplaneMode.so's .bss (0x99c4), read through
  * /proc/PID/mem. Android's own setting only follows when an Android app opens.
  * Sony's Wi-Fi in use: its /tmp_network mounted (outside our namespace), or one of its processes (WS_SubProcess,
- * its wpa_supplicant or pump) running. Then ours goes down at once and stays down until Sony's is gone.
+ * its wpa_supplicant or pump) running, or its "Wi-Fi resource busy" inhibit (below) set. Then ours goes down at
+ * once and stays down until Sony's is gone.
+ * Keeping Sony's Wi-Fi out while ours runs: opening its Wi-Fi menu then starts its own bring-up at once (on the
+ * chip we hold), which ends in "System Error" and a battery pull. While ours is up the loop sets Sony's own "Wi-Fi
+ * resource busy" inhibit factor 0x69f (what libWlanResource's noticeWifiInh sets while Sony's Wi-Fi runs; it blocks
+ * the same 28 Wi-Fi functions as airplane mode, libSysDef's DefInh::sm_refTbl) in the UI's global inhibit table
+ * (libMWF's MWF::InhInfo::mp_inhTbl, 110 words, in im.elf): Sony's Wi-Fi functions then refuse before touching the
+ * chip ("An unexpected error has occurred."). Written through /proc/PID/mem, one word, only if libMWF is the file
+ * we know, the table lies in an anonymous mapping of im.elf, and the word holds what was read just before.
  * Suspend (the camera switched off, warm; also its automatic power off, an empty battery ...): it must not happen
  * with our Wi-Fi up (with ath6kl loaded the UI hangs after the resume, cold boot needed; with ath6kl_sdio unloaded
  * and the chip off, mmcioWrapper, mmc_core and cfg80211 still loaded, it resumes fine). The warning: the camera
  * UI logs why it switches off ("[M_ROOT] setCautionOffFactor() OffFactor : OFF_BY_KEY", OFF_BY_APO1, ...) into
  * Sony's debug print buffer, a 32 KB ring in RAM (address and size in /proc/osal/ulogio), some 7 ms after the
- * switch and about 2 s before everything is frozen. The loop reads that buffer through /dev/mem every 20 ms and
+ * switch and about 2 s before everything is frozen. The loop reads that buffer through /dev/mem every 50 ms (it
+ * is outside Linux's RAM, so read uncached; the ring holds ~1.5 s of the UI's busiest logging) and
  * then takes Wi-Fi down at once: first what a suspend can't stand (~150 ms: the programs killed, ath6kl_sdio
  * unloaded, the chip's power off; the freezer can catch a process between two system calls, so that part goes
  * first), then the rest (~0.4 s, mostly Sony's mmc_hwip_system_off in mmcioWrapper's unload). Up again only 10 s
@@ -274,6 +283,62 @@ static int boardok(void) {
     return ch == 1 && type == 5;
 }
 
+/* ---- Sony's inhibit table (see the top) ---- */
+#define INH_WORD (0x69f / 32)
+#define INH_BIT (1u << (0x69f % 32))
+static struct { int pid, ours; unsigned long tbl; } inh;
+/* the table's address in im.elf, checked: 0 if anything isn't as expected */
+static unsigned long inhtable(int pid) {
+    if (inh.pid == pid && inh.tbl) return inh.tbl;
+    inh.pid = pid; inh.tbl = 0;
+    unsigned long b = libbase(pid, "libMWF.so", 238040);
+    uint32_t t;
+    if (!b || peek(pid, b + 0x41cc0, &t, 4) || !t || (t & 3)) return 0;
+    char path[64], line[256];
+    snprintf(path, sizeof path, "/proc/%d/maps", pid);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    while (fgets(line, sizeof line, f)) {                  /* an anonymous rw mapping that holds all 110 words */
+        unsigned long lo, hi;
+        char perm[8], rest[128] = "";
+        if (sscanf(line, "%lx-%lx %7s %*s %*s %*s %127s", &lo, &hi, perm, rest) < 3) continue;
+        if (t >= lo && t + 110 * 4 <= hi && !strncmp(perm, "rw", 2) && !rest[0]) inh.tbl = t;
+    }
+    fclose(f);
+    return inh.tbl;
+}
+/* our bit on (1: set, 0: Sony's own is set already, -1: can't) or off (clears it only if we set it) */
+static int inhset(int on) {
+    int pid = imelf();
+    unsigned long t = pid > 0 ? inhtable(pid) : 0;
+    if (!t) return -1;
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/mem", pid);
+    int fd = open(path, O_RDWR);
+    if (fd < 0) return -1;
+    unsigned long a = t + INH_WORD * 4;
+    uint32_t v, w, r = -1;
+    if (pread(fd, &v, 4, a) == 4) {
+        if (on && (v & INH_BIT)) r = 0;                     /* Sony's Wi-Fi resource is busy */
+        else if (!on && (!inh.ours || !(v & INH_BIT))) r = 1;
+        else {
+            w = on ? v | INH_BIT : v & ~INH_BIT;
+            uint32_t again;
+            if (pread(fd, &again, 4, a) == 4 && again == v && pwrite(fd, &w, 4, a) == 4 && pread(fd, &again, 4, a) == 4 && again == w) r = 1;
+        }
+    }
+    close(fd);
+    if (r == 1) inh.ours = on;
+    return r;
+}
+/* Sony's own "Wi-Fi resource busy" (not ours) */
+static int inhsony(void) {
+    int pid = imelf();
+    unsigned long t = pid > 0 ? inhtable(pid) : 0;
+    uint32_t v;
+    return t && !inh.ours && !peek(pid, t + INH_WORD * 4, &v, 4) && (v & INH_BIT);
+}
+
 /* ---- Sony's own Wi-Fi ---- */
 /* its /tmp_network outside our namespace (init's view), the Wi-Fi drivers loaded while ours is down, or (only
  * with PROCS, every 10 s: a look through all of /proc costs) one of its processes */
@@ -282,7 +347,7 @@ static int sonywifi(int ours, int procs) {
     char *m = readfile("/proc/1/mounts", 0);
     int busy = m && strstr(m, " /tmp_network ");
     free(m);
-    if (busy || (!ours && loaded("ath6kl_sdio"))) return 1;
+    if (busy || (!ours && loaded("ath6kl_sdio")) || inhsony()) return 1;
     if (!procs) return 0;
     DIR *d = opendir("/proc");
     if (!d) return 0;
@@ -575,22 +640,37 @@ static int wpaconf(void) {
 }
 
 /* ---- the UI's power-off reason in Sony's debug print buffer (see the top) ---- */
-static struct { int fd; unsigned long addr; size_t len; double last; char *buf; } plog = {-1};
-static double plogscan(int *off) {         /* the newest timestamp in the buffer; *off: a new power-off line */
+static struct { int fd; unsigned long addr; size_t len; double last; char *buf, *prev; } plog = {-1};
+/* the newest timestamp in the buffer; *off: a new power-off line. Only the part that changed since the last
+ * look is parsed (from the line before it on): a memcmp of 32 KB costs next to nothing, parsing it all doesn't */
+static double plogscan(int *off) {
     if (pread(plog.fd, plog.buf, plog.len, plog.addr) != (ssize_t)plog.len) return -1;
     plog.buf[plog.len] = 0;
+    size_t lo = 0, hi = plog.len;
+    if (off) {
+        while (lo < plog.len && plog.buf[lo] == plog.prev[lo]) lo++;
+        if (lo == plog.len) return plog.last;
+        while (hi > lo && plog.buf[hi - 1] == plog.prev[hi - 1]) hi--;
+        while (lo > 0 && plog.buf[lo - 1] != '\n') lo--;
+        while (hi < plog.len && plog.buf[hi] != '\n') hi++;
+    }
+    memcpy(plog.prev, plog.buf, plog.len);
+    char save = plog.buf[hi];
+    plog.buf[hi] = 0;
     double newest = plog.last;
     static const char key[] = "setCautionOffFactor() ";
-    for (char *p = plog.buf; (p = memchr(p, '[', plog.buf + plog.len - p)); p++) {
+    char *end = plog.buf + hi;
+    for (char *p = plog.buf + lo; (p = memchr(p, '[', end - p)); p++) {
         if (p[1] < '0' || p[1] > '9') continue;
         double t = strtod(p + 1, 0);
         if (t <= plog.last) continue;
         if (t > newest) newest = t;
-        char *e = memchr(p, '\n', plog.buf + plog.len - p);
+        char *e = memchr(p, '\n', end - p);
         size_t n = e ? (size_t)(e - p) : strlen(p);
         char *k = memmem(p, n, key, sizeof key - 1);
         if (off && k && !memmem(k, n - (k - p), "OFF_BY_NOTHING", 14)) *off = 1;
     }
+    plog.buf[hi] = save;
     return newest;
 }
 static void ploginit(void) {
@@ -602,23 +682,26 @@ static void ploginit(void) {
     free(s);
     if (!plog.addr || !plog.len || plog.len > (1 << 20)) return;
     plog.buf = malloc(plog.len + 1);
-    plog.fd = plog.buf ? open("/dev/mem", O_RDONLY | O_SYNC) : -1;
+    plog.prev = malloc(plog.len);
+    plog.fd = plog.buf && plog.prev ? open("/dev/mem", O_RDONLY) : -1;    /* cached: O_SYNC reads are slow */
     if (plog.fd >= 0) { double t = plogscan(0); if (t > 0) plog.last = t; }
 }
-/* the UI is switching the camera off (a new setCautionOffFactor line), or Sony's Wi-Fi suspend flag is up */
+/* the UI is switching the camera off (a new setCautionOffFactor line; every call), or Sony's Wi-Fi suspend flag is
+ * up (a late backup: every 2nd call) */
 static int offsoon(void) {
+    static int n;
     int off = 0;
     if (plog.fd >= 0) { double t = plogscan(&off); if (t > plog.last) plog.last = t; }
-    return off || suspending() == 1;
+    return off || (n++ % 2 == 0 && suspending() == 1);
 }
 
 /* ---- up and down ---- */
 /* Sony's suspend step seen (by nap() during a bring-up, or by the loop): everything goes down at once */
 static int susp;
 static int nap(int ms) {
-    for (int t = 0; t < ms; t += 20) {
+    for (int t = 0; t < ms; t += 50) {
         if (offsoon()) { susp = 1; return -1; }
-        msleep(20);
+        msleep(50);
     }
     return susp ? -1 : 0;
 }
@@ -651,6 +734,7 @@ static void down2(int fast) {
         if (st.power && poweroff()) bad = 1;
         st.power = 0;
         st.half = 1;
+        inhset(0);
         if (bad) status("error down: driver or power left");
         return;
     }
@@ -659,6 +743,7 @@ static void down2(int fast) {
     st.mods = 0;
     if (st.power && poweroff()) bad = 1;
     st.power = 0;
+    if (inhset(0) < 0 && inh.ours) bad = 1;
     if (st.oldhost[0]) sethostname(st.oldhost, strlen(st.oldhost));
     st.oldhost[0] = 0;
     rmdir(WORK "/ctrl"); unlink(WORK "/wpa.conf"); rmdir(WORK);
@@ -695,6 +780,9 @@ static int up(void) {
     if (!boardok()) { down(); status("error unknown board"); return -1; }
     for (int i = 0; i < 4; i++) if (loaded(mods[i])) { down(); status("error drivers already loaded"); return -1; }
     if (wpaconf() <= 0) { down(); status("error no saved networks"); return -1; }
+    int ih = inhset(1);                        /* Sony's Wi-Fi functions refuse from now on */
+    if (ih == 0) { st.on = 0; st.failat = 0; status("waiting sony"); return -1; }
+    if (ih < 0) { down(); status("error inhibit table"); return -1; }
     if (poweron()) { down(); status("error power on"); return -1; }
     st.power = 1;
     if (nap(0)) { down2(1); return -1; }
@@ -828,14 +916,14 @@ static int loop(void) {
         else if (air != 0) { down(); status(air < 0 ? "waiting airplane (unknown)" : "waiting airplane"); }
         else if (!st.on) { if (!st.failat) status("starting"); if (!up()) tend(); }
         else tend();
-        for (int i = 0; i < 100 && !quit; i++) {       /* 2 s, the power-off warnings every 20 ms */
+        for (int i = 0; i < 40 && !quit; i++) {        /* 2 s, the power-off warnings every 50 ms */
             if (test) { test = 0; suspenddown("test"); }
             if (susp || offsoon()) {
                 if (mono() >= holdoff) { suspenddown("suspend"); status("waiting suspend"); }
                 else holdoff = mono() + 10;       /* the same pulse, still: only the hold-off longer */
                 susp = 0;
             }
-            msleep(20);
+            msleep(50);
         }
     }
     down();

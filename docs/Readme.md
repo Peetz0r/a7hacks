@@ -36,12 +36,16 @@ Those frustrations lead me to this project, and while working on it I found a bu
 * Update the Level view to also have the Histogram on the same screen.
 	+ [People have](https://www.dpreview.com/forums/threads/a7i-evf-with-both-histogram-and-level.4822662/) [been asking](https://www.reddit.com/r/SonyAlpha/comments/vx4vjy/comment/n5l3lb5/) [for this ](https://ca.community.sony.com/s/question/0D54O00006v8fOQSAY/sony-a7-series-incorporate-histogram-and-level-on-same-screen?language=en_US) [across many](https://www.reddit.com/r/SonyAlpha/comments/1hnrdmb/level_and_hist_on_displayevf_with_a6700/) [Sony Alpha](https://www.dpreview.com/forums/threads/showing-both-level-and-histogram-in-viewfinder-for-a6400.4430248/#post-63143887) [models for](https://www.dpreview.com/forums/threads/a6500-histogram-and-level-at-same-time.4115862/) [14 years](https://www.dpreview.com/forums/threads/no-level-and-histogram-at-the-same-time-nex7.3234071/)!
 * Custom color for focus peaking
+* a proper Dropbear SSH + OpenSSH SFTP server for file transfers
+    + only key-based auth
+    + read-only and no shell by default
 
 
 ## Customisations
 Warning: these are silly, but they can be disabled
 * The UI font is now Comic Relief (a very close clone of Comic Sans)
 * The accent color is now configurable
+* Repurpose the NFC tag with your own URL (website, email, phone number, etc)
 
 ## Screenshots
 

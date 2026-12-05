@@ -1,8 +1,9 @@
 # How the fonts and pictures are changed
 
-The camera's own interface (not Android, but Sony's menus, live view and playback) shows lettering in three
-different ways. α7-hacks changes all three to another font (Comic Relief), and turns Sony's orange accent
-colour any other colour (green by default, chosen in the app). This page explains how. To make the files
+The camera's own interface (Sony's menus, live view and playback) shows lettering in three different ways.
+α7-hacks changes all three to another font (Comic Relief), and turns Sony's orange accent colour any other
+colour (green by default, chosen in the app). Android's side (the app launcher, its menus and the apps) gets
+the same font too (see "Android's fonts"). This page explains how. To make the files
 yourself, with your own font, see [Generate.md](Generate.md).
 
 ## Text, icons and pictures
@@ -46,7 +47,8 @@ exactly where the original was:
 * an icon must fit in its own bytes,
 * a new picture, packed, must fit in the room the original picture had in its file.
 
-Whatever doesn't fit stays as Sony made it. The helper also checks, before it writes anything, that the bytes
+Whatever doesn't fit stays as Sony made it. (One exception, Android's bold font, is explained under "Android's
+fonts".) The helper also checks, before it writes anything, that the bytes
 it replaces are exactly the ones the headers were made from (by a hash). On another firmware, or another
 camera, it finds something else and leaves it alone.
 
@@ -93,6 +95,30 @@ look-alike shapes, which helps when making corrections.
 789 icons get new lettering. Left as they are: icons whose letters are very narrow (video formats like
 1080/60p), where Comic Relief squeezed that far looks worse; icons that don't fit their bytes even simplified;
 and plain bars (I, 1, the stem of an i), which in Comic Relief would look like an exclamation mark.
+
+## Android's fonts
+
+Android has fonts of its own, in `/android/system/fonts`. Which one is used for what is in
+`/android/system/etc/system_fonts.xml`: the first family, used by every app that doesn't bring its own font,
+is `UniversOTS-SJ.ttf` for normal text and `Roboto-Bold.ttf` for bold. Android's icon font is
+`Sony_DI_Icons.ttf` (the launcher uses at least its MENU icon).
+
+* **Univers** is the very same font as the one inside the camera's `.ltt`, byte for byte (it's checked when the
+  header is made). So it needs no new outlines: the UI font's ranges are used again, 53808 bytes earlier.
+* **Roboto Bold** stores its outlines much more tightly than Univers, so Comic Relief Bold's letters don't fit
+  one by one: 115 of 272 would stay Roboto, among them most capitals. Here, and only here, the script shares
+  Roboto Bold's whole `glyf` table out anew: the table stays where it is and as long as it is, but where each
+  letter starts changes (a new `loca`), and `maxp` (the most points in one letter) is raised where needed.
+  Letters Android never uses get no room (small capitals and the like, 137 of them); accented letters keep
+  Roboto's own bytes (they are built from the plain letters, which become Comic). Then letters are simplified,
+  rare ones first and ASCII letters and digits last, until everything fits: all 272 do, in 53180 of the table's
+  53188 bytes. The capital I gets shorter serifs here than in the UI font, so it doesn't touch the J. While the
+  helper writes the table and the new `loca` one after the other, the font is briefly a mix of old and new; an
+  app drawing bold text at that moment could show it wrong until it starts again.
+* **The icon font** is an older version of the camera's (2013 against 2014): 1317 icons against 1366, and every
+  icon it has is in the camera's, the same outlines and widths. Only their places in the file differ. So 770
+  of the 789 icons with new lettering get the same new bytes, at their own places; the other 19 are newer icons
+  this version doesn't have.
 
 ## Pictures
 
@@ -193,9 +219,11 @@ again, or puts Sony's back, from Sony's originals, which it reads from flash (se
 
 The headers hold only what is ours, and hashes to recognise what is Sony's.
 
-**`native/fontpatch.h`**: for the UI font (`FP`) and the icon font (`IP`): the file's size and first 16 bytes,
-and for every byte range that changes: where it is, how long, a hash of the original bytes (FNV-1a, 32 bits),
-and the new bytes (without the zeros at the end).
+**`native/fontpatch.h`**: for the UI font (`FP`), the icon font (`IP`), Android's Roboto Bold (`RP`) and
+Android's icon font (`AIP`): the file's size and first 16 bytes, and for every byte range that changes: where it
+is, how long, a hash of the original bytes (FNV-1a, 32 bits), and the new bytes (without the zeros at the end).
+`AIP` has no new bytes of its own: for each range, the number of the `IP` range with the same new bytes. Android's
+Univers uses `FP` (53808 bytes earlier), so it has no part of its own.
 
 **`native/picpatch.h`**, for each of the four picture files (`PC`, `PE`, `PD`, `PS`) and each picture changed:
 
@@ -237,6 +265,13 @@ start:
   about 2 seconds.
 * **Colours:** the orange entries of `color_cmn.uxc` and `style_cmn.uxc`, turned like the pictures, if the files
   are exactly the known ones.
+* **Android's fonts:** written the same way as the camera's, each only if it is exactly the known file. Every
+  Android app keeps its fonts mapped in memory, which has two effects. Our bytes reach all apps at once; but
+  their pages can't be dropped to bring Sony's back, so switching off reads Sony's originals from flash (as for
+  the pictures, with `FIBMAP`) and writes them back. And apps keep images of the letters they have drawn, so
+  after a change either way the helper stops the launcher and the on-screen keyboard; Android starts them again
+  at once, now drawing with the font as it is. Other apps get it when they next start. This mostly happens at
+  the camera's start, or when the font switch changes in our app, when neither is on screen.
 
 Nothing reaches the flash: a reboot brings everything back as Sony made it, and so does switching off.
 
@@ -246,9 +281,9 @@ Everything that makes the headers is in `generate/`. `native/` holds only what g
 
 | File | What it does |
 |---|---|
-| `gen.py` | the one command: `fonts`, `pictures`, `sheets`, `find`, `review` |
+| `gen.py` | the one command: `fonts`, `pictures`, `sheets`, `find`, `review`; `moved`: the icon patches moved to Android's icon font |
 | `camera.py` | what the rest shares: the camera's files, system fonts, the hash, C arrays, the packer, the outline simplifier |
-| `univers.py` | the UI font |
+| `univers.py` | the UI font, and Android's Roboto Bold (`relay`: its glyph table shared out anew) |
 | `icons/shapes.py`, `classify.py`, `runs.py`, `letters.py` | the icons, in four steps; `fixshapes.json`: corrections by eye |
 | `fontheader.py` | writes `fontpatch.h` |
 | `pics/uxc.py`, `lz.py`, `tile.py` | reading the picture files |

@@ -8,6 +8,7 @@ import android.os.SystemClock;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.TreeMap;
 
@@ -24,6 +25,11 @@ public class StartService extends Service {
     static volatile long lastClockTry = 0;
     static volatile long lastFsTry = 0;
     static volatile long lastSummerTry = 0;
+    static volatile long lastSshTry = 0;
+    /** A7HACKS.INI's [ssh] section (Ssh.section) as read last; null: not read (yet) */
+    static volatile String sshSection = null;
+    /** the [ssh] section the running SSH loop was started with (null: none started) */
+    static String sshRunning = null;
     /** From A7HACKS.INI [config]: the switches (see Switches); null until A7HACKS.INI is read. */
     static volatile Switches switches = null;
     /** The switches the helper's loops were last given (kept over a Restart, to see what went off); null: none yet. */
@@ -123,6 +129,16 @@ public class StartService extends Service {
         synchronized (StartService.class) { lastStart = 0; }
     }
 
+    private static byte[] readAll(File f) throws IOException {
+        java.io.InputStream in = new java.io.FileInputStream(f);
+        try {
+            java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            for (int n; (n = in.read(buf)) > 0; ) b.write(buf, 0, n);
+            return b.toByteArray();
+        } finally { in.close(); }
+    }
+
     /** Reads A7HACKS.INI once the SD card is there. Returns false while there is no card. */
     static boolean loadProfiles() {
         File sd = Starter.sdRoot();
@@ -141,6 +157,11 @@ public class StartService extends Service {
             AppLog.add(hidden + " is on the SD card in another case, which the camera can't open now (file system: "
                 + Starter.fsStatus() + "): keeping what it said before");
             return true;
+        }
+        try {
+            sshSection = used != null ? Ssh.section(new String(readAll(used), "UTF-8")) : "";
+        } catch (IOException e) {
+            AppLog.add("reading [ssh] from " + used.getName() + ": " + e);
         }
         switches = used != null ? Switches.from(options, new Switches.Log() {
             public void log(String line) { AppLog.add(line); }
@@ -302,6 +323,7 @@ public class StartService extends Service {
         AppLog.add("Services started");
         boolean labelRan = false;              // the label loop has run (so it is the one to put Sony's labels back)
         String picturesOld = null;             // the "qN" last logged
+        String sshLogged = null;               // the SSH loop's status as last logged
         boolean dispLogged = false;
         while (true) {
             try {
@@ -518,6 +540,32 @@ public class StartService extends Service {
                 // 1d. the font loop: UI font, pictures, accent colour, 24 hour time, F--, DISP Level, peaking colour
                 //     (each by its switch; it runs with all of them off too: it puts Sony's pictures back, and holds
                 //     any of ours it couldn't)
+                // SSH/SFTP: its root loop while [ssh] says enabled = on; a changed section starts it anew (with
+                // the new keys and options; that takes Wi-Fi down and up), enabled = off stops it
+                String sshSec = sshSection;
+                if (sshSec != null) {
+                    boolean want = Ssh.enabled(sshSec);
+                    try {
+                        if (sshRunning != null && (!want || !sshSec.equals(sshRunning))) {
+                            Starter.stopSsh();
+                            AppLog.add(want ? "SSH: [ssh] changed, starting anew" : "SSH: off");
+                            sshRunning = null;
+                        }
+                        if (want && (sshRunning == null || SystemClock.elapsedRealtime() - lastSshTry > 30000)) {
+                            if (sshRunning == null) AppLog.add("SSH: on");
+                            sshRunning = sshSec;
+                            lastSshTry = SystemClock.elapsedRealtime();
+                            Starter.startSsh(tool.sshPath());
+                        }
+                    } catch (Throwable t) {
+                        jlog(ctx, "SSH loop: " + t);
+                    }
+                    String shs = sshRunning != null ? Starter.sshStatus() : null;
+                    if (shs != null && !shs.equals(sshLogged)) {
+                        sshLogged = shs;
+                        AppLog.add("SSH: " + shs);
+                    }
+                }
                 String ft = Starter.fontStatus();
                 if (!fontStopped && SystemClock.elapsedRealtime() - lastFontTry > 30000) {
                     lastFontTry = SystemClock.elapsedRealtime();

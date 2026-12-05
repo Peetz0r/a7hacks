@@ -85,7 +85,7 @@ final class IniFile {
 
     /** "key = old    # comment" with the new value; the comment stays in its column if there is room (else one space
      *  after the value) */
-    private static String withValue(String raw, String value) {
+    static String withValue(String raw, String value) {
         int eq = raw.indexOf('=');
         int hash = raw.indexOf('#', eq);
         String head = raw.substring(0, eq + 1) + " " + value;

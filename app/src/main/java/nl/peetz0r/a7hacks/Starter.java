@@ -155,6 +155,27 @@ public class Starter {
     }
 
 
+    /**
+     * SSH/SFTP: "liba7ssh.so --run" (native/ssh/a7ssh.c) runs as a root loop of its own while A7HACKS.INI's [ssh]
+     * says enabled = on; it reads that section itself and brings Wi-Fi and the server up while airplane mode is off.
+     * Stopping it takes Wi-Fi down (a few seconds); stopSsh waits for that, so a new loop never meets an old one's
+     * drivers. Status in /dev/a7hacks.sh: "up IPV4 [IPV6]" | "connecting" | "waiting airplane" | "waiting sony" |
+     * "nokeys" | "off" | "error ...".
+     */
+    static final File SSH_STATUS = new File("/dev/a7hacks.sh");
+
+    static void startSsh(String tool) throws NativeException {
+        startLoop(tool, "--run", "sh");
+    }
+
+    static void stopSsh() throws NativeException {
+        Shell.exec("cd /android/dev;read p<a7hacks.sh.p;[ -n \"$p\" ]&&kill $p&&{ i=0;while [ -d /proc/$p ]&&[ $i -lt 20 ];do sleep 1;i=$((i+1));done;};rm -f a7hacks.sh.p");
+    }
+
+    static String sshStatus() {
+        return readLine(SSH_STATUS);
+    }
+
     /** The font loop's last status line, or null. */
     static String fontStatus() {
         return readLine(FONT_STATUS);
@@ -267,6 +288,9 @@ public class Starter {
         }
 
         String path() { return path; }
+
+        /** the SSH service's loop, next to the helper */
+        String sshPath() { return path.substring(0, path.lastIndexOf('/') + 1) + "liba7ssh.so"; }
 
         public int nameBudget() {
             return Math.max(0, (MAX_COMMAND - path.length() - NUMBERS) / 2);

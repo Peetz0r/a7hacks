@@ -145,3 +145,38 @@ def buildTweak = tasks.register('buildTweak', Exec) {
 }
 android.sourceSets.main.jniLibs.srcDirs += tweakDir.get().asFile
 tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn buildTweak }
+
+// The SSH service: liba7ssh.so (its loop, native/ssh/a7ssh.c), libdropbear.so (Dropbear's server) and
+// libsftpserver.so (OpenSSH's sftp-server), static ARM executables built by native/ssh/build.sh from the submodules native/dropbear and native/openssh-portable with
+// zig cc (musl). zig: a7hacks.zig in local.properties, ZIG in the environment, or zig from PATH. The configure
+// and make runs stay in build/ssh-work between builds; a fresh one takes a few minutes.
+def sshDir = layout.buildDirectory.dir('ssh')
+def sshWork = layout.buildDirectory.dir('ssh-work') // not under sshDir: everything there goes into the APK
+def localZig = {
+    def p = new Properties()
+    def f = rootProject.file('local.properties')
+    if (f.exists()) f.withInputStream { p.load(it) }
+    p.getProperty('a7hacks.zig') ?: System.getenv('ZIG') ?: 'zig'
+}()
+def buildSsh = tasks.register('buildSsh', Exec) {
+    description = 'Builds liba7ssh.so, libdropbear.so and libsftpserver.so (native/ssh, native/dropbear, native/openssh-portable)'
+    def script = rootProject.file('native/ssh/build.sh')
+    def out = sshDir.get().dir('armeabi').asFile
+    inputs.files(script, rootProject.file('native/ssh/localoptions.h'), rootProject.file('native/ssh/a7ssh.c'))
+    inputs.files(fileTree(rootProject.file('native/dropbear')) { exclude '.git' })
+    inputs.files(fileTree(rootProject.file('native/openssh-portable')) { exclude '.git' })
+    outputs.files(new File(out, 'liba7ssh.so'), new File(out, 'libdropbear.so'), new File(out, 'libsftpserver.so'))
+    executable script.absolutePath
+    args out.absolutePath, sshWork.get().asFile.absolutePath
+    environment 'ZIG', localZig
+    doFirst {
+        ['dropbear/configure', 'openssh-portable/configure'].each {
+            if (!rootProject.file('native/' + it).exists())
+                throw new GradleException("native/${it.tokenize('/')[0]} is empty: run git submodule update --init")
+        }
+        logger.lifecycle("liba7ssh.so, libdropbear.so and libsftpserver.so with $localZig")
+    }
+    doLast { delete layout.buildDirectory.dir('outputs/apk') } // as with the helper: no ever-growing APK
+}
+android.sourceSets.main.jniLibs.srcDirs += sshDir.get().asFile
+tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn buildSsh }

@@ -1,3 +1,9 @@
 [submodule "native/openmemories-platform"]
 	path = native/openmemories-platform
 	url = https://github.com/ma1co/OpenMemories-Platform
+[submodule "native/dropbear"]
+	path = native/dropbear
+	url = https://github.com/mkj/dropbear
+[submodule "native/openssh-portable"]
+	path = native/openssh-portable
+	url = https://github.com/openssh/openssh-portable

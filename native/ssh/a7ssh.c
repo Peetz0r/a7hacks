@@ -1,0 +1,702 @@
+/* a7ssh - the SSH/SFTP service of α7-hacks (ILCE-7M2 firmware 4.01 only), shipped in the app as liba7ssh.so and
+ * run as root by the app while A7HACKS.INI's [ssh] says enabled = on. Static, with musl (zig cc, native/ssh/build.sh).
+ *
+ * --run is a loop: every 2 s it decides whether the service should be up (SSH enabled, airplane mode off, Sony's
+ * own Wi-Fi not in use) and brings it up or down. Up means, in this order:
+ *   1. the Wi-Fi chip's power and SDIO pins on, through /dev/gpio, the way Sony's libWlanResource.so does it for
+ *      this board (setPortToStartWlan_Stamina, board type 5, channel 1; both checked in im.elf first);
+ *   2. the drivers: cfg80211, mmc_core, mmcioWrapper, ath6kl_sdio (ath6kl_p2p=1), with the kernel's firmware
+ *      hotplug pointed at Sony's /usr/bin/compat_firmware.sh while they load;
+ *   3. Sony's wpa_supplicant with our own configuration: the networks saved in the camera's Wi-Fi menu
+ *      (/android/data/system/wpa_supplicant.conf), nothing else;
+ *   4. Sony's DHCP client pump (IPv6 needs nothing: the kernel does it from router advertisements);
+ *   5. Dropbear (liba7ssh's neighbour libdropbear.so), with OpenSSH's sftp-server (libsftpserver.so).
+ * Down is the same backwards, the chip's power included. Never the drivers without the power: mmcioWrapper then
+ * fails, and on its way out it switches the SDIO host off (mmc_hwip_system_off), after which Sony's own Wi-Fi
+ * menu only says "An unexpected error has occurred." until the camera has been switched off and on.
+ *
+ * Everything runs in a mount namespace of its own: /etc there is a RAM copy with a root account (the camera's
+ * /etc has no passwd, which Dropbear and sftp-server need) and root's authorized_keys, and /tmp_network (where
+ * pump keeps its socket, as with Sony) is RAM too. Outside, nothing changes but the network itself, the host
+ * name, the host key (/android/data/ssh, flash, made once) and the status file.
+ *
+ * Airplane mode: the live state is a u32 in im.elf, in libInfraAirplaneMode.so's .bss (0x99c4), read through
+ * /proc/PID/mem. Android's own setting only follows when an Android app opens.
+ * Sony's Wi-Fi in use: its /tmp_network mounted (outside our namespace), or one of its processes (WS_SubProcess,
+ * its wpa_supplicant or pump) running. Then ours goes down at once and stays down until Sony's is gone.
+ * After a suspend (the camera switched off and on, warm) the chip has lost its state: everything goes down and,
+ * if still wanted, comes up again.
+ *
+ * Status line in /android/dev/a7hacks.sh (RAM): up IPV4 [IPV6] [(power saving on)] | connecting | waiting airplane | waiting sony |
+ * nokeys | off | error ...; Dropbear's log in /android/dev/a7hacks.sh.log (cut back to nothing past 64 KB).
+ */
+#define _GNU_SOURCE
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <net/if.h>
+#include <arpa/inet.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <dirent.h>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include <linux/netlink.h>
+
+#define LIBDIR "/android/data/lib/nl.peetz0r.a7hacks/lib/"
+#define DROPBEAR LIBDIR "libdropbear.so"
+#define SFTPSERVER LIBDIR "libsftpserver.so"
+#define INI "/android/storage/sdcard0/A7HACKS.INI"
+#define STATUS "/android/dev/a7hacks.sh"
+#define LOG "/android/dev/a7hacks.sh.log"
+#define WORK "/android/dev/a7hacks.sh.d"          /* wpa_supplicant's configuration and control socket */
+#define HOSTKEY "/android/data/ssh/dropbear_ed25519_host_key"
+#define NETWORKS "/android/data/system/wpa_supplicant.conf"
+#define KMOD "/usr/kmod/"
+#define HOTPLUG "/proc/sys/kernel/hotplug"
+#define FWLOADER "/usr/bin/compat_firmware.sh"
+#define IFACE "ath0"
+
+/* ---- settings: A7HACKS.INI [ssh] ---- */
+#define MAXKEYS 16
+static struct {
+    int enabled, readonly, port;
+    char listen[64], hostname[64];
+    char *keys[MAXKEYS];
+    int nkeys;
+} cfg;
+
+static char *trim(char *s) {
+    while (isspace((unsigned char)*s)) s++;
+    char *e = s + strlen(s);
+    while (e > s && isspace((unsigned char)e[-1])) *--e = 0;
+    return s;
+}
+static int onoff(const char *v, int def) {
+    if (!strcasecmp(v, "on") || !strcasecmp(v, "yes") || !strcasecmp(v, "true") || !strcmp(v, "1")) return 1;
+    if (!strcasecmp(v, "off") || !strcasecmp(v, "no") || !strcasecmp(v, "false") || !strcmp(v, "0")) return 0;
+    return def;
+}
+/* the [ssh] section; as the app reads the rest: a # starts a comment anywhere, keys in any case */
+static const char *ini = INI;
+static void readcfg(void) {
+    for (int i = 0; i < cfg.nkeys; i++) free(cfg.keys[i]);
+    memset(&cfg, 0, sizeof cfg);
+    cfg.readonly = 1; cfg.port = 22;
+    strcpy(cfg.listen, "any"); strcpy(cfg.hostname, "a7");
+    FILE *f = fopen(ini, "r");
+    if (!f) return;
+    char line[2048];
+    int in = 0;
+    while (fgets(line, sizeof line, f)) {
+        char *h = strchr(line, '#');
+        if (h) *h = 0;
+        char *l = trim(line);
+        if (*l == '[') { char *e = strchr(l, ']'); if (e) { *e = 0; in = !strcasecmp(trim(l + 1), "ssh"); } continue; }
+        char *eq = strchr(l, '=');
+        if (!in || !eq) continue;
+        *eq = 0;
+        char *k = trim(l), *v = trim(eq + 1);
+        if (!strcasecmp(k, "enabled")) cfg.enabled = onoff(v, 0);
+        else if (!strcasecmp(k, "readonly")) cfg.readonly = onoff(v, 1);
+        else if (!strcasecmp(k, "port")) { int p = atoi(v); if (p > 0 && p < 65536) cfg.port = p; }
+        else if (!strcasecmp(k, "listen") && *v && strlen(v) < sizeof cfg.listen) strcpy(cfg.listen, v);
+        else if (!strcasecmp(k, "hostname") && *v && strlen(v) < sizeof cfg.hostname) strcpy(cfg.hostname, v);
+        else if (!strcasecmp(k, "key") && *v && cfg.nkeys < MAXKEYS && !strchr(v, '"')) cfg.keys[cfg.nkeys++] = strdup(v);
+    }
+    fclose(f);
+}
+
+/* ---- small helpers ---- */
+static void status(const char *fmt, ...) {
+    static char last[256];
+    char s[256];
+    va_list ap; va_start(ap, fmt); vsnprintf(s, sizeof s, fmt, ap); va_end(ap);
+    if (!strcmp(s, last)) return;
+    strcpy(last, s);
+    FILE *f = fopen(STATUS ".t", "w");
+    if (!f) return;
+    fprintf(f, "%s\n", s);
+    fclose(f);
+    rename(STATUS ".t", STATUS);
+}
+static int writefile(const char *path, const char *data, int mode) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    if (fd < 0) return -1;
+    size_t n = strlen(data);
+    int r = write(fd, data, n) == (ssize_t)n ? 0 : -1;
+    close(fd);
+    return r;
+}
+static char *readfile(const char *path, size_t *len) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    size_t cap = 4096, n = 0;
+    char *b = malloc(cap + 1);
+    for (;;) {
+        if (n == cap) b = realloc(b, (cap *= 2) + 1);
+        ssize_t r = read(fd, b + n, cap - n);
+        if (r <= 0) break;
+        n += r;
+    }
+    close(fd);
+    b[n] = 0;
+    if (len) *len = n;
+    return b;
+}
+static void msleep(int ms) { struct timespec t = {ms / 1000, (ms % 1000) * 1000000L}; while (nanosleep(&t, &t) && errno == EINTR); }
+
+/* ---- im.elf: airplane mode, the Wi-Fi board ---- */
+static int imelf(void) {
+    DIR *d = opendir("/proc");
+    if (!d) return -1;
+    struct dirent *e;
+    int pid = -1;
+    while ((e = readdir(d))) {
+        if (!isdigit((unsigned char)e->d_name[0])) continue;
+        char p[64], b[128];
+        snprintf(p, sizeof p, "/proc/%s/stat", e->d_name);
+        int fd = open(p, O_RDONLY);
+        if (fd < 0) continue;
+        ssize_t n = read(fd, b, sizeof b - 1);
+        close(fd);
+        if (n <= 0) continue;
+        b[n] = 0;
+        char *s = strchr(b, '(');
+        if (s && !strncmp(s, "(im.elf)", 8)) { pid = atoi(e->d_name); break; }
+    }
+    closedir(d);
+    return pid;
+}
+/* where library LIB starts in process PID (its first mapping), if it is the file of SIZE bytes we know */
+static unsigned long libbase(int pid, const char *lib, long size) {
+    struct stat st;
+    char path[128];
+    snprintf(path, sizeof path, "/usr/lib/%s", lib);
+    if (stat(path, &st) || st.st_size != size) return 0;
+    snprintf(path, sizeof path, "/proc/%d/maps", pid);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char line[256];
+    unsigned long base = 0;
+    while (fgets(line, sizeof line, f))
+        if (strstr(line, lib)) { base = strtoul(line, 0, 16); break; }
+    fclose(f);
+    return base;
+}
+static int peek(int pid, unsigned long addr, void *buf, size_t n) {
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/mem", pid);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    int r = pread(fd, buf, n, addr) == (ssize_t)n ? 0 : -1;
+    close(fd);
+    return r;
+}
+/* 1 on, 0 off, -1 unknown (then the service stays down) */
+static int airplane(void) {
+    int pid = imelf();
+    if (pid < 0) return -1;
+    unsigned long b = libbase(pid, "libInfraAirplaneMode.so", 7912);
+    uint32_t v;
+    if (!b || peek(pid, b + 0x99c4, &v, 4)) return -1;
+    return v == 0 ? 0 : v == 1 ? 1 : -1;
+}
+/* the board type (5) and channel (1) libWlanResource.so has; anything else and we don't touch the pins */
+static int boardok(void) {
+    int pid = imelf();
+    if (pid < 0) return 0;
+    unsigned long b = libbase(pid, "libWlanResource.so", 33116);
+    uint8_t ch, type;
+    if (!b || peek(pid, b + 0xfc01, &ch, 1) || peek(pid, b + 0xfcc5, &type, 1)) return 0;
+    return ch == 1 && type == 5;
+}
+
+/* ---- Sony's own Wi-Fi ---- */
+/* its /tmp_network outside our namespace (init's view), or one of its processes */
+static int sonywifi(void) {
+    char *m = readfile("/proc/1/mounts", 0);
+    int busy = m && strstr(m, " /tmp_network ");
+    free(m);
+    if (busy) return 1;
+    DIR *d = opendir("/proc");
+    if (!d) return 0;
+    struct dirent *e;
+    while (!busy && (e = readdir(d))) {
+        if (!isdigit((unsigned char)e->d_name[0]) || atoi(e->d_name) == getpid()) continue;
+        char p[64];
+        snprintf(p, sizeof p, "/proc/%s/cmdline", e->d_name);
+        size_t n;
+        char *c = readfile(p, &n);
+        if (!c) continue;
+        for (size_t i = 0; i + 1 < n; i++) if (!c[i]) c[i] = ' ';
+        if (strstr(c, "WS_SubProcess") || strstr(c, "/usr/lib/netconf/")) busy = 1;
+        free(c);
+    }
+    closedir(d);
+    return busy;
+}
+
+/* ---- the chip: /dev/gpio (Sony's libWlanResource, setPortToStartWlan_Stamina / setPortToStopWlan_Stamina) ---- */
+struct gpio { uint32_t zero; uint8_t port, p1[3]; uint8_t pin, p2[3]; uint32_t mode; };
+#define GPIO_SET 0xc0104702
+static const int sdio[6] = {4, 5, 0, 1, 2, 3};   /* port 3: the SDIO lines, channel 1 */
+static int gpio(int fd, int port, int pin, int mode) {
+    struct gpio g;
+    memset(&g, 0, sizeof g);
+    g.port = port; g.pin = pin; g.mode = mode;
+    return ioctl(fd, GPIO_SET, &g);
+}
+/* Sony waits 10000 + 1000 units of its timer before the pins and 3000 before the power pin, 1000 when switching
+ * off: microseconds, by all appearances (the first tests waited that many milliseconds; nothing changed). Here
+ * ten times the microseconds.
+ * The power pin (port 1, pin 4) is what Sony's backup store says for this camera (0x00f90365, 0x00f90366). */
+static int poweron(void) {
+    int fd = open("/dev/gpio", O_RDWR);
+    if (fd < 0) return -1;
+    int r = 0;
+    msleep(110);
+    for (int i = 0; i < 6 && !r; i++) r = gpio(fd, 3, sdio[i], i ? 6 : 0xa);
+    if (!r) { msleep(30); r = gpio(fd, 1, 4, 9); }
+    close(fd);
+    return r;
+}
+static int poweroff(void) {
+    int fd = open("/dev/gpio", O_RDWR);
+    if (fd < 0) return -1;
+    int r = 0;
+    for (int i = 0; i < 6; i++) r |= gpio(fd, 3, sdio[i], 5);
+    msleep(10);
+    r |= gpio(fd, 1, 4, 0x11);
+    for (int i = 0; i < 6; i++) r |= gpio(fd, 3, sdio[i], 5);
+    close(fd);
+    return r;
+}
+
+/* ---- the drivers ---- */
+static const char *const mods[] = {"cfg80211", "mmc_core", "mmcioWrapper", "ath6kl_sdio"};
+static int loaded(const char *name) {
+    char *m = readfile("/proc/modules", 0);
+    int r = 0;
+    if (m) {
+        size_t n = strlen(name);
+        for (char *l = m; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : 0)
+            if (!strncmp(l, name, n) && l[n] == ' ') { r = 1; break; }
+        free(m);
+    }
+    return r;
+}
+static int insmod(const char *name, const char *params) {
+    char path[128];
+    snprintf(path, sizeof path, KMOD "%s.ko", name);
+    size_t n;
+    char *b = readfile(path, &n);
+    if (!b) return -1;
+    int r = syscall(SYS_init_module, b, n, params);
+    free(b);
+    return r;
+}
+static int rmmod(const char *name) { return loaded(name) ? syscall(SYS_delete_module, name, O_NONBLOCK) : 0; }
+
+/* ---- the interface ---- */
+static int ifflags(int set, int clear) {
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s < 0) return -1;
+    struct ifreq r;
+    memset(&r, 0, sizeof r);
+    strcpy(r.ifr_name, IFACE);
+    int f = ioctl(s, SIOCGIFFLAGS, &r) ? -1 : r.ifr_flags;
+    if (f >= 0 && (set || clear)) {
+        r.ifr_flags = (f | set) & ~clear;
+        if (ioctl(s, SIOCSIFFLAGS, &r)) f = -1;
+    }
+    close(s);
+    return f;
+}
+static int ipv4(char *out, size_t n) {
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s < 0) return 0;
+    struct ifreq r;
+    memset(&r, 0, sizeof r);
+    strcpy(r.ifr_name, IFACE);
+    int ok = !ioctl(s, SIOCGIFADDR, &r);
+    close(s);
+    if (ok) inet_ntop(AF_INET, &((struct sockaddr_in *)&r.ifr_addr)->sin_addr, out, n);
+    return ok;
+}
+/* the interface's global IPv6 address, if any (/proc/net/if_inet6: scope 00) */
+static int ipv6(char *out, size_t n) {
+    FILE *f = fopen("/proc/net/if_inet6", "r");
+    if (!f) return 0;
+    char hex[33], dev[20];
+    unsigned idx, plen, scope, fl;
+    int ok = 0;
+    while (fscanf(f, "%32s %x %x %x %x %19s", hex, &idx, &plen, &scope, &fl, dev) == 6)
+        if (!strcmp(dev, IFACE) && scope == 0) {
+            unsigned char a[16];
+            for (int i = 0; i < 16; i++) { unsigned v; sscanf(hex + 2 * i, "%2x", &v); a[i] = v; }
+            inet_ntop(AF_INET6, a, out, n);
+            ok = 1;
+            break;
+        }
+    fclose(f);
+    return ok;
+}
+
+/* power saving off, as Sony does after loading the driver ("iw ath0 set power_save off", through its iw.so):
+ * nl80211's SET_POWER_SAVE over generic netlink. With it on, the camera answers pings in ~180 ms instead of a few. */
+#define GENL_ID_CTRL 16
+#define CTRL_CMD_GETFAMILY 3
+#define CTRL_ATTR_FAMILY_ID 1
+#define CTRL_ATTR_FAMILY_NAME 2
+#define NL80211_CMD_SET_POWER_SAVE 61
+#define NL80211_ATTR_IFINDEX 3
+#define NL80211_ATTR_PS_STATE 93
+#define NL80211_PS_DISABLED 0
+struct genlmsghdr_ { uint8_t cmd, version; uint16_t reserved; };
+static int nlattr(char *buf, int off, int type, const void *data, int len) {
+    struct nlattr *a = (struct nlattr *)(buf + off);
+    a->nla_type = type;
+    a->nla_len = NLA_HDRLEN + len;
+    memcpy(buf + off + NLA_HDRLEN, data, len);
+    return off + NLA_ALIGN(a->nla_len);
+}
+/* sends a generic netlink request, returns the first answer's payload length (or -1) in buf */
+static int genl(int s, int family, int cmd, char *buf, int len) {
+    struct nlmsghdr *h = (struct nlmsghdr *)buf;
+    h->nlmsg_len = len; h->nlmsg_type = family; h->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK; h->nlmsg_seq = time(0); h->nlmsg_pid = 0;
+    struct genlmsghdr_ *g = (struct genlmsghdr_ *)NLMSG_DATA(h);
+    g->cmd = cmd; g->version = 1; g->reserved = 0;
+    if (send(s, buf, len, 0) != len) return -1;
+    int n = recv(s, buf, 4096, 0);
+    return n < (int)sizeof *h ? -1 : n;
+}
+static int powersave_off(const char *ifname) {
+    unsigned idx = if_nametoindex(ifname);
+    if (!idx) return -1;
+    int s = socket(AF_NETLINK, SOCK_RAW, 16 /* NETLINK_GENERIC */);
+    if (s < 0) return -1;
+    struct timeval tv = {2, 0};
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    char buf[4096];
+    int hdr = NLMSG_HDRLEN + sizeof(struct genlmsghdr_), r = -1, family = -1;
+    /* nl80211's family id */
+    memset(buf, 0, sizeof buf);
+    int len = nlattr(buf, hdr, CTRL_ATTR_FAMILY_NAME, "nl80211", 8);
+    int n = genl(s, GENL_ID_CTRL, CTRL_CMD_GETFAMILY, buf, len);
+    struct nlmsghdr *h = (struct nlmsghdr *)buf;
+    if (n > 0 && h->nlmsg_type == GENL_ID_CTRL)
+        for (int off = hdr; off + NLA_HDRLEN <= (int)h->nlmsg_len; ) {
+            struct nlattr *a = (struct nlattr *)(buf + off);
+            if (a->nla_len < NLA_HDRLEN) break;
+            if (a->nla_type == CTRL_ATTR_FAMILY_ID) { family = *(uint16_t *)(buf + off + NLA_HDRLEN); break; }
+            off += NLA_ALIGN(a->nla_len);
+        }
+    if (family > 0) {
+        uint32_t ps = NL80211_PS_DISABLED;
+        memset(buf, 0, sizeof buf);
+        len = nlattr(buf, hdr, NL80211_ATTR_IFINDEX, &idx, 4);
+        len = nlattr(buf, len, NL80211_ATTR_PS_STATE, &ps, 4);
+        n = genl(s, family, NL80211_CMD_SET_POWER_SAVE, buf, len);
+        if (n > 0 && h->nlmsg_type == NLMSG_ERROR) r = ((struct nlmsgerr *)NLMSG_DATA(h))->error;
+    }
+    close(s);
+    return r;
+}
+
+/* ---- children ---- */
+static pid_t spawn(char *const argv[], int logfd) {
+    pid_t p = fork();
+    if (p) return p;
+    setpgid(0, 0);                  /* its own process group: stop() ends Dropbear's sessions with it */
+    sigset_t s;
+    sigemptyset(&s);
+    sigprocmask(SIG_SETMASK, &s, 0);
+    signal(SIGTERM, SIG_DFL); signal(SIGINT, SIG_DFL); signal(SIGHUP, SIG_DFL); signal(SIGCHLD, SIG_DFL);
+    int nul = open("/dev/null", O_RDWR);
+    dup2(nul, 0);
+    dup2(logfd >= 0 ? logfd : nul, 1);
+    dup2(logfd >= 0 ? logfd : nul, 2);
+    execv(argv[0], argv);
+    _exit(127);
+}
+static int run(char *const argv[]) {
+    pid_t p = spawn(argv, -1);
+    int st;
+    if (p < 0 || waitpid(p, &st, 0) != p) return -1;
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+static void stop(pid_t *p) {
+    if (*p <= 0) return;
+    kill(-*p, SIGTERM);
+    for (int i = 0; i < 30 && waitpid(*p, 0, WNOHANG) == 0; i++) msleep(100);
+    if (waitpid(*p, 0, WNOHANG) == 0) { kill(-*p, SIGKILL); waitpid(*p, 0, 0); }
+    kill(-*p, SIGKILL);             /* sessions that outlived it */
+    *p = 0;
+}
+/* every process running PROG (Dropbear's sessions: each is a session leader of its own, out of stop()'s reach) */
+static void killall(const char *prog) {
+    DIR *d = opendir("/proc");
+    if (!d) return;
+    struct dirent *e;
+    size_t n = strlen(prog);
+    while ((e = readdir(d))) {
+        if (!isdigit((unsigned char)e->d_name[0])) continue;
+        char p[64], c[256];
+        snprintf(p, sizeof p, "/proc/%s/cmdline", e->d_name);
+        int fd = open(p, O_RDONLY);
+        if (fd < 0) continue;
+        ssize_t r = read(fd, c, sizeof c - 1);
+        close(fd);
+        if (r > 0 && (size_t)r > n && !memcmp(c, prog, n) && !c[n]) kill(atoi(e->d_name), SIGKILL);
+    }
+    closedir(d);
+}
+static int alive(pid_t *p) {
+    if (*p <= 0) return 0;
+    if (waitpid(*p, 0, WNOHANG) == *p) { *p = 0; return 0; }
+    return 1;
+}
+
+/* ---- the namespace: RAM /etc and /tmp_network ---- */
+static int namespace(void) {
+    size_t nd = 0, nt = 0;
+    char *dh = readfile("/etc/dhcpd.conf", &nd), *tp = readfile("/etc/toprc", &nt);
+    if (unshare(CLONE_NEWNS)) return -1;
+    mount(0, "/", 0, MS_REC | MS_PRIVATE, 0);
+    if (mount("tmpfs", "/etc", "tmpfs", MS_NOSUID | MS_NODEV, "mode=755,size=256k")) return -1;
+    if (mount("tmpfs", "/tmp_network", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=256k")) return -1;
+    mkdir("/tmp_network/run", 0755);
+    if (dh) { writefile("/etc/dhcpd.conf", dh, 0444); free(dh); }
+    if (tp) { writefile("/etc/toprc", tp, 0644); free(tp); }
+    symlink("../proc/mounts", "/etc/mtab");
+    writefile("/etc/passwd", "root:x:0:0:root:/etc/root:/bin/sh\n", 0644);
+    writefile("/etc/group", "root:x:0:\n", 0644);
+    mkdir("/etc/root", 0700);
+    mkdir("/etc/root/.ssh", 0700);
+    return 0;
+}
+static void authkeys(void) {
+    FILE *f = fopen("/etc/root/.ssh/authorized_keys.t", "w");
+    if (!f) return;
+    fchmod(fileno(f), 0600);
+    for (int i = 0; i < cfg.nkeys; i++) {
+        if (cfg.readonly)
+            fprintf(f, "command=\"" SFTPSERVER " -R\",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ");
+        fprintf(f, "%s\n", cfg.keys[i]);
+    }
+    fclose(f);
+    rename("/etc/root/.ssh/authorized_keys.t", "/etc/root/.ssh/authorized_keys");
+}
+/* our wpa_supplicant.conf: the camera's saved networks (the network={...} blocks), our control socket */
+static int wpaconf(void) {
+    char *s = readfile(NETWORKS, 0);
+    if (!s) return -1;
+    mkdir(WORK, 0700);
+    FILE *f = fopen(WORK "/wpa.conf", "w");
+    if (!f) { free(s); return -1; }
+    fchmod(fileno(f), 0600);
+    fprintf(f, "ctrl_interface=" WORK "/ctrl\nupdate_config=0\nap_scan=1\n\n");
+    int n = 0;
+    for (char *p = strstr(s, "network={"); p; p = strstr(p, "network={")) {
+        char *e = strchr(p, '}');
+        if (!e) break;
+        fprintf(f, "%.*s\n", (int)(e + 1 - p), p);
+        p = e + 1; n++;
+    }
+    fclose(f);
+    free(s);
+    return n;
+}
+
+/* ---- up and down ---- */
+static struct { int on, power, mods, ifup; pid_t wpa, sshd; char oldhost[65], hotplug[256]; time_t pumpat, sshdat, failat; int ps; } st;
+static int logfd = -1;
+
+static void down(void) {
+    if (!st.on) return;
+    stop(&st.sshd);
+    killall(DROPBEAR);
+    if (st.ifup) { char *a[] = {"/usr/sbin/pump", "-i", IFACE, "-k", 0}; run(a); }
+    stop(&st.wpa);
+    if (st.ifup) ifflags(0, IFF_UP);
+    st.ifup = 0;
+    msleep(200);
+    int bad = 0;
+    for (int i = 3; i >= 0; i--) if (rmmod(mods[i])) bad = 1;
+    if (st.mods) writefile(HOTPLUG, st.hotplug, 0644);
+    st.mods = 0;
+    if (st.power && poweroff()) bad = 1;
+    st.power = 0;
+    if (st.oldhost[0]) sethostname(st.oldhost, strlen(st.oldhost));
+    st.oldhost[0] = 0;
+    rmdir(WORK "/ctrl"); unlink(WORK "/wpa.conf"); rmdir(WORK);
+    st.on = 0;
+    if (bad) status("error down: drivers or power left");
+}
+/* the chip and the drivers; on any failure everything goes down again (never drivers without power) */
+static int up(void) {
+    if (st.on) return 0;
+    if (st.failat && time(0) - st.failat < 60) return -1;     /* after a failure: a minute before the next try */
+    st.failat = time(0);
+    st.on = 1;
+    if (!boardok()) { down(); status("error unknown board"); return -1; }
+    for (int i = 0; i < 4; i++) if (loaded(mods[i])) { down(); status("error drivers already loaded"); return -1; }
+    if (wpaconf() <= 0) { down(); status("error no saved networks"); return -1; }
+    if (poweron()) { down(); status("error power on"); return -1; }
+    st.power = 1;
+    char *h = readfile(HOTPLUG, 0);
+    snprintf(st.hotplug, sizeof st.hotplug, "%s", h ? h : "\n");
+    free(h);
+    writefile(HOTPLUG, FWLOADER "\n", 0644);
+    st.mods = 1;
+    for (int i = 0; i < 4; i++)
+        if (insmod(mods[i], i == 3 ? "ath6kl_p2p=1" : "")) { down(); status("error insmod %s: %s", mods[i], strerror(errno)); return -1; }
+    int i;
+    for (i = 0; i < 100 && ifflags(0, 0) < 0; i++) msleep(100);
+    writefile(HOTPLUG, st.hotplug, 0644);
+    if (ifflags(IFF_UP, 0) < 0) { down(); status("error no " IFACE); return -1; }
+    st.ifup = 1;
+    st.ps = powersave_off(IFACE);
+    if (if_nametoindex("ath1")) powersave_off("ath1");
+    gethostname(st.oldhost, sizeof st.oldhost - 1);
+    sethostname(cfg.hostname, strlen(cfg.hostname));
+    char *a[] = {"/usr/bin/wpa_supplicant", "-Dnl80211", "-i" IFACE, "-c" WORK "/wpa.conf", 0};
+    st.wpa = spawn(a, -1);
+    st.pumpat = st.sshdat = st.failat = 0;
+    return 0;
+}
+/* while up: wpa_supplicant kept running, pump once connected (again every 30 s until it has an address),
+ * Dropbear (again 10 s after it ended, e.g. a listen address that isn't there yet) */
+static void tend(void) {
+    if (!alive(&st.wpa)) {
+        char *a[] = {"/usr/bin/wpa_supplicant", "-Dnl80211", "-i" IFACE, "-c" WORK "/wpa.conf", 0};
+        st.wpa = spawn(a, -1);
+    }
+    int fl = ifflags(0, 0);
+    char v4[64] = "", v6[64] = "";
+    int has4 = ipv4(v4, sizeof v4), has6 = ipv6(v6, sizeof v6);
+    time_t now = time(0);
+    if (fl >= 0 && (fl & IFF_RUNNING) && !has4 && now - st.pumpat >= 30) {
+        st.pumpat = now;
+        char *a[] = {"/usr/sbin/pump", "-i", IFACE, "-h", cfg.hostname, "-d", 0};
+        run(a);
+        has4 = ipv4(v4, sizeof v4);
+    }
+    if (!alive(&st.sshd) && now - st.sshdat >= 10) {
+        st.sshdat = now;
+        char port[96];
+        if (!strcasecmp(cfg.listen, "any")) snprintf(port, sizeof port, "%d", cfg.port);
+        else if (strchr(cfg.listen, ':')) snprintf(port, sizeof port, "[%s]:%d", cfg.listen, cfg.port);
+        else snprintf(port, sizeof port, "%s:%d", cfg.listen, cfg.port);
+        char *a[] = {DROPBEAR, "-F", "-R", "-r", HOSTKEY, "-p", port, 0};
+        st.sshd = spawn(a, logfd);
+    }
+    if (has4 || has6) status("up%s%s%s%s%s", has4 ? " " : "", v4, has6 ? " " : "", v6, st.ps ? " (power saving on)" : "");
+    else status("connecting");
+}
+
+static volatile sig_atomic_t quit;
+static void onsig(int s) { (void)s; quit = 1; }
+
+static long resumed(void) {   /* seconds spent suspended so far: BOOTTIME counts them, MONOTONIC doesn't */
+    struct timespec b, m;
+    clock_gettime(CLOCK_BOOTTIME, &b);
+    clock_gettime(CLOCK_MONOTONIC, &m);
+    return b.tv_sec - m.tv_sec;
+}
+
+static int loop(void) {
+    readcfg();
+    if (!cfg.enabled) { status("off"); return 0; }
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = onsig;
+    sigaction(SIGTERM, &sa, 0); sigaction(SIGINT, &sa, 0); sigaction(SIGHUP, &sa, 0);
+    signal(SIGPIPE, SIG_IGN);
+    if (namespace()) { status("error namespace: %s", strerror(errno)); return 1; }
+    authkeys();
+    mkdir("/android/data/ssh", 0755);
+    logfd = open(LOG, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    long slept = resumed();
+    while (!quit) {
+        if (resumed() != slept) { slept = resumed(); down(); }       /* after a suspend: the chip starts anew */
+        struct stat ls;
+        if (logfd >= 0 && !fstat(logfd, &ls) && ls.st_size > 65536) ftruncate(logfd, 0);
+        int air = airplane(), sony = sonywifi();
+        if (!cfg.nkeys) { down(); status("nokeys"); }
+        else if (sony) { down(); status("waiting sony"); }
+        else if (air != 0) { down(); status(air < 0 ? "waiting airplane (unknown)" : "waiting airplane"); }
+        else if (!st.on) { if (!st.failat) status("starting"); if (!up()) tend(); }
+        else tend();
+        for (int i = 0; i < 20 && !quit; i++) msleep(100);
+    }
+    down();
+    status("off");
+    return 0;
+}
+
+static const char usage[] =
+    "usage: liba7ssh.so --run [INI] | --down | --airplane | --help\n"
+    "\n"
+    "The SSH/SFTP service of a7hacks, run as root by the app while A7HACKS.INI's [ssh] says enabled = on:\n"
+    "  --run       the loop: Wi-Fi and Dropbear up while airplane mode is off and Sony's own Wi-Fi isn't in use,\n"
+    "              down otherwise; status in " STATUS ", Dropbear's log in " LOG ".\n"
+    "              SIGTERM: everything down, then it ends. INI: another file than " INI " (tests)\n"
+    "  --down      takes down what a loop that died left behind (drivers, chip power); only with no loop running\n"
+    "  --airplane  prints airplane mode as im.elf has it (on, off or unknown)\n"
+    "\n"
+    "[ssh] in A7HACKS.INI (a # starts a comment):\n"
+    "  enabled = on|off      the service (default off)\n"
+    "  readonly = on|off     on: SFTP only, nothing written (sftp-server -R, no shell); default on\n"
+    "  key = ssh-ed25519 ... a public key allowed in as root; one line per key\n"
+    "  listen = any|ADDRESS  the address Dropbear listens on (default any)\n"
+    "  port = 22             its port\n"
+    "  hostname = a7         the camera's host name (DHCP)\n"
+    "Wi-Fi: the networks saved in the camera's own Wi-Fi menu. Host key: " HOSTKEY " (made once).\n"
+    "\n"
+    "This help text was written by an LLM\n";
+
+int main(int argc, char **argv) {
+    if ((argc == 2 || argc == 3) && !strcmp(argv[1], "--run")) { if (argc == 3) ini = argv[2]; return loop(); }
+    if (argc == 2 && !strcmp(argv[1], "--airplane")) { int a = airplane(); puts(a < 0 ? "unknown" : a ? "on" : "off"); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "--down")) {
+        /* a dead loop's wpa_supplicant and pump (pump's own socket was in that loop's namespace) */
+        DIR *d = opendir("/proc");
+        struct dirent *e;
+        while (d && (e = readdir(d))) {
+            if (!isdigit((unsigned char)e->d_name[0])) continue;
+            char p[64];
+            snprintf(p, sizeof p, "/proc/%s/cmdline", e->d_name);
+            size_t n;
+            char *c = readfile(p, &n);
+            if (!c) continue;
+            for (size_t i = 0; i + 1 < n; i++) if (!c[i]) c[i] = ' ';
+            if (strstr(c, WORK "/wpa.conf") || (!strncmp(c, "/usr/sbin/pump -i " IFACE " -h", sizeof "/usr/sbin/pump -i " IFACE " -h" - 1) && !strstr(c, "netconf")))
+                kill(atoi(e->d_name), SIGTERM);
+            free(c);
+        }
+        if (d) closedir(d);
+        msleep(500);
+        killall(DROPBEAR);
+        st.on = st.mods = st.ifup = st.power = 1;
+        char *h = readfile(HOTPLUG, 0);
+        snprintf(st.hotplug, sizeof st.hotplug, "%s", h && strstr(h, FWLOADER) ? "\n" : h ? h : "\n");
+        free(h);
+        down();
+        return 0;
+    }
+    fputs(usage, argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) ? stdout : stderr);
+    return argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) ? 0 : 2;
+}

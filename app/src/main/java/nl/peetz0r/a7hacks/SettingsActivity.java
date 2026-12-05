@@ -65,6 +65,7 @@ public class SettingsActivity extends Activity {
     private final CheckBox[] boxes = new CheckBox[Switches.NAMES.length];
     private Picker areaList, placeList;
     private CheckBox tzBox;              // "Automatic timezone handling": off is timezone = off
+    private CheckBox sshBox;             // "SSH/SFTP server": [ssh] enabled (Ssh)
     private SeekBar hueBar;              // the accent colour's hue, -180 .. 180 (progress + HUE_MIN), while it is on
     private static final int HUE_MIN = -180;
     private int peak;                    // focus peaking's own colour (RGB): A7HACKS.INI's, or the picker's since
@@ -112,6 +113,13 @@ public class SettingsActivity extends Activity {
             if (LOOKS[i] == Switches.PEAKING) list.addView(peakingRow(sw));
         }
         list.addView(hueRow(sw));
+        list.addView(header("Network"));
+        sshBox = new CheckBox(this);
+        sshBox.setText("SSH/SFTP server");
+        sshBox.setTextSize(15);
+        Fonts.comic(sshBox, false);
+        sshBox.setChecked(Ssh.enabled(text != null ? Ssh.section(text) : StartService.sshSection));
+        list.addView(sshBox, p);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
 
@@ -554,10 +562,11 @@ public class SettingsActivity extends Activity {
             return;
         }
         final String tz = chosenZone();
+        final boolean ssh = sshBox.isChecked();
         apply.setEnabled(false);
         new Thread() {
             public void run() {
-                final String error = write(IniFile.withConfig(text, sw, tz), sw.get(Switches.FS));
+                final String error = write(Ssh.withEnabled(IniFile.withConfig(text, sw, tz), ssh), sw.get(Switches.FS));
                 if (error == null) {
                     applied = true;
                     StartService.restart(SettingsActivity.this);

@@ -1,0 +1,79 @@
+#!/bin/sh
+# Builds the SSH service for the camera: its loop (a7ssh.c), Dropbear (the server only) and OpenSSH's sftp-server,
+# the last two from the submodules native/dropbear and native/openssh-portable; static ARM binaries (musl, zig cc).
+set -e
+
+usage() {
+	cat <<'EOF'
+usage: build.sh [--help] OUTDIR WORKDIR
+
+Builds liba7ssh.so (the service loop, native/ssh/a7ssh.c), libdropbear.so (Dropbear's server) and
+libsftpserver.so (OpenSSH's sftp-server) for the camera into OUTDIR, configuring and compiling out of tree in
+WORKDIR (so the submodules stay untouched). All three are static ARM executables linked against musl by zig cc;
+the lib*.so names are only so that Android installs them from the APK next to the app. Dropbear gets its options from native/ssh/localoptions.h.
+
+zig: $ZIG if set, else zig from PATH (Fedora: the zig package). The camera's kernel is Linux 3.0, which musl
+and both programs support: no seccomp sandbox (needs 3.5), and getrandom() (3.17) falls back to /dev/urandom.
+
+This help text was written by an LLM
+EOF
+}
+
+case "$1" in -h|--help) usage; exit 0;; esac
+[ $# -eq 2 ] || { usage >&2; exit 2; }
+
+here=$(cd "$(dirname "$0")" && pwd)
+src=$(cd "$here/.." && pwd)
+mkdir -p "$1" "$2"
+out=$(cd "$1" && pwd)
+work=$(cd "$2" && pwd)
+zig=${ZIG:-zig}
+command -v "$zig" >/dev/null || { echo "build.sh: no zig ($zig); install the zig package or set ZIG" >&2; exit 1; }
+
+# zig keeps its caches under WORKDIR, not in the home directory
+export ZIG_GLOBAL_CACHE_DIR="$work/zig-cache" ZIG_LOCAL_CACHE_DIR="$work/zig-cache"
+cc="$zig cc -target arm-linux-musleabi -mcpu=cortex_a5-neon"   # Cortex-A5 with VFPv4-D16, no NEON
+jobs=$(nproc 2>/dev/null || echo 2)
+
+# OpenSSH: only sftp-server, so no OpenSSL, zlib, PAM or sandbox. Built from a copy: a git checkout can leave
+# configure.ac newer than configure, which configure then refuses ("run autoreconf"); the copy's configure is
+# touched instead of the submodule's.
+if [ ! -f "$work/openssh/Makefile" ]; then
+	rm -rf "$work/openssh-src" "$work/openssh"
+	cp -R "$src/openssh-portable" "$work/openssh-src"
+	rm -rf "$work/openssh-src/.git"
+	touch "$work/openssh-src/configure"
+fi
+mkdir -p "$work/openssh"
+cd "$work/openssh"
+if [ ! -f Makefile ]; then
+	CC="$cc" AR="$zig ar" RANLIB="$zig ranlib" CFLAGS=-Os LDFLAGS=-static \
+	"$work/openssh-src/configure" --host=arm-linux-musleabi --without-openssl --without-zlib \
+		--with-sandbox=no --without-pam --without-selinux --disable-lastlog --disable-utmp --disable-utmpx \
+		--disable-wtmp --disable-wtmpx > configure.log 2>&1 || { tail -20 configure.log >&2; exit 1; }
+fi
+make -j"$jobs" sftp-server > make.log 2>&1 || { tail -20 make.log >&2; exit 1; }
+
+# Dropbear: only the server (its Makefile doesn't track localoptions.h: a changed one means a fresh build)
+cmp -s "$here/localoptions.h" "$work/dropbear/localoptions.h" 2>/dev/null || rm -rf "$work/dropbear"
+mkdir -p "$work/dropbear"
+cd "$work/dropbear"
+cp "$here/localoptions.h" localoptions.h
+if [ ! -f Makefile ]; then
+	CC="$cc" AR="$zig ar" RANLIB="$zig ranlib" CFLAGS="-Os -I$work/dropbear" LDFLAGS=-static \
+	"$src/dropbear/configure" --host=arm-linux-musleabi --disable-zlib --enable-static --disable-syslog \
+		--disable-lastlog --disable-utmp --disable-utmpx --disable-wtmp --disable-wtmpx --disable-pututline \
+		--disable-pututxline > configure.log 2>&1 || { tail -20 configure.log >&2; exit 1; }
+fi
+make -j"$jobs" PROGRAMS=dropbear > make.log 2>&1 || { tail -20 make.log >&2; exit 1; }
+
+# the service loop
+cd "$work"
+$cc -Os -static -Wall -Werror -o a7ssh "$here/a7ssh.c"
+
+# llvm-strip (zig objcopy can't strip these yet)
+strip=$(command -v llvm-strip || command -v strip)
+"$strip" -o "$out/libsftpserver.so" "$work/openssh/sftp-server"
+"$strip" -o "$out/libdropbear.so" "$work/dropbear/dropbear"
+"$strip" -o "$out/liba7ssh.so" "$work/a7ssh"
+ls -l "$out/liba7ssh.so" "$out/libdropbear.so" "$out/libsftpserver.so"

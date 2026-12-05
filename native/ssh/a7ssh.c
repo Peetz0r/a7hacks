@@ -24,10 +24,20 @@
  * /proc/PID/mem. Android's own setting only follows when an Android app opens.
  * Sony's Wi-Fi in use: its /tmp_network mounted (outside our namespace), or one of its processes (WS_SubProcess,
  * its wpa_supplicant or pump) running. Then ours goes down at once and stays down until Sony's is gone.
- * After a suspend (the camera switched off and on, warm) the chip has lost its state: everything goes down and,
- * if still wanted, comes up again.
+ * Suspend (the camera switched off, warm; also its automatic power off, an empty battery ...): it must not happen
+ * with our Wi-Fi up (with ath6kl loaded the UI hangs after the resume, cold boot needed; with ath6kl_sdio unloaded
+ * and the chip off, mmcioWrapper, mmc_core and cfg80211 still loaded, it resumes fine). The warning: the camera
+ * UI logs why it switches off ("[M_ROOT] setCautionOffFactor() OffFactor : OFF_BY_KEY", OFF_BY_APO1, ...) into
+ * Sony's debug print buffer, a 32 KB ring in RAM (address and size in /proc/osal/ulogio), some 7 ms after the
+ * switch and about 2 s before everything is frozen. The loop reads that buffer through /dev/mem every 20 ms and
+ * then takes Wi-Fi down at once: first what a suspend can't stand (~150 ms: the programs killed, ath6kl_sdio
+ * unloaded, the chip's power off; the freezer can catch a process between two system calls, so that part goes
+ * first), then the rest (~0.4 s, mostly Sony's mmc_hwip_system_off in mmcioWrapper's unload). Up again only 10 s
+ * (awake: the clocks stop during a suspend) later. (Sony's own Wi-Fi suspend step, wlanResource_sus, also sets a
+ * flag, libWlanResource.so .bss 0xfcc3, checked as well; but only ~0.55 s before the freeze, and with our Wi-Fi up
+ * it wasn't seen at all.) SIGUSR1 does the same teardown as a test and logs how long it took.
  *
- * Status line in /android/dev/a7hacks.sh (RAM): up IPV4 [IPV6] [(power saving on)] | connecting | waiting airplane | waiting sony |
+ * Status line in /android/dev/a7hacks.sh (RAM): up IPV4 [IPV6] [(power saving on)] | connecting | waiting suspend | waiting airplane | waiting sony |
  * nokeys | off | error ...; Dropbear's log in /android/dev/a7hacks.sh.log (cut back to nothing past 64 KB).
  */
 #define _GNU_SOURCE
@@ -155,6 +165,7 @@ static char *readfile(const char *path, size_t *len) {
     if (len) *len = n;
     return b;
 }
+static double mono(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 static void msleep(int ms) { struct timespec t = {ms / 1000, (ms % 1000) * 1000000L}; while (nanosleep(&t, &t) && errno == EINTR); }
 
 /* ---- im.elf: airplane mode, the Wi-Fi board ---- */
@@ -231,6 +242,27 @@ static int airplane(void) {
     uint32_t v;
     if (!b || peek(pid, b + 0x99c4, &v, 4)) return -1;
     return v == 0 ? 0 : v == 1 ? 1 : -1;
+}
+/* Sony's Wi-Fi suspend step under way (its "suspending" flag, see above): 1, 0, or -1 unknown. The file and the
+ * address are kept between calls: it runs every 10 ms. */
+static int suspending(void) {
+    static int fd = -1, fpid = -1;
+    static unsigned long addr;
+    int pid = imelf();
+    if (pid < 0) return -1;
+    if (pid != fpid || fd < 0) {
+        if (fd >= 0) close(fd);
+        char path[64];
+        snprintf(path, sizeof path, "/proc/%d/mem", pid);
+        unsigned long b = libbase(pid, "libWlanResource.so", 33116);
+        fd = b ? open(path, O_RDONLY) : -1;
+        addr = b + 0xfcc3;
+        fpid = pid;
+        if (fd < 0) return -1;
+    }
+    uint8_t f;
+    if (pread(fd, &f, 1, addr) != 1) { close(fd); fd = -1; return -1; }
+    return f == 1;
 }
 /* the board type (5) and channel (1) libWlanResource.so has; anything else and we don't touch the pins */
 static int boardok(void) {
@@ -542,20 +574,86 @@ static int wpaconf(void) {
     return n;
 }
 
+/* ---- the UI's power-off reason in Sony's debug print buffer (see the top) ---- */
+static struct { int fd; unsigned long addr; size_t len; double last; char *buf; } plog = {-1};
+static double plogscan(int *off) {         /* the newest timestamp in the buffer; *off: a new power-off line */
+    if (pread(plog.fd, plog.buf, plog.len, plog.addr) != (ssize_t)plog.len) return -1;
+    plog.buf[plog.len] = 0;
+    double newest = plog.last;
+    static const char key[] = "setCautionOffFactor() ";
+    for (char *p = plog.buf; (p = memchr(p, '[', plog.buf + plog.len - p)); p++) {
+        if (p[1] < '0' || p[1] > '9') continue;
+        double t = strtod(p + 1, 0);
+        if (t <= plog.last) continue;
+        if (t > newest) newest = t;
+        char *e = memchr(p, '\n', plog.buf + plog.len - p);
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        char *k = memmem(p, n, key, sizeof key - 1);
+        if (off && k && !memmem(k, n - (k - p), "OFF_BY_NOTHING", 14)) *off = 1;
+    }
+    return newest;
+}
+static void ploginit(void) {
+    char *s = readfile("/proc/osal/ulogio", 0), *a = s ? strstr(s, "Print Buffer Address") : 0, *z = s ? strstr(s, "Print Buffer Size") : 0;
+    if (a && z && (a = strchr(a, ':')) && (z = strchr(z, ':'))) {
+        plog.addr = strtoul(a + 1, 0, 16);
+        plog.len = strtoul(z + 1, 0, 16);
+    }
+    free(s);
+    if (!plog.addr || !plog.len || plog.len > (1 << 20)) return;
+    plog.buf = malloc(plog.len + 1);
+    plog.fd = plog.buf ? open("/dev/mem", O_RDONLY | O_SYNC) : -1;
+    if (plog.fd >= 0) { double t = plogscan(0); if (t > 0) plog.last = t; }
+}
+/* the UI is switching the camera off (a new setCautionOffFactor line), or Sony's Wi-Fi suspend flag is up */
+static int offsoon(void) {
+    int off = 0;
+    if (plog.fd >= 0) { double t = plogscan(&off); if (t > plog.last) plog.last = t; }
+    return off || suspending() == 1;
+}
+
 /* ---- up and down ---- */
-static struct { int on, power, mods, ifup; pid_t wpa, sshd; char oldhost[65], hotplug[256]; time_t pumpat, sshdat, failat; int ps; } st;
+/* Sony's suspend step seen (by nap() during a bring-up, or by the loop): everything goes down at once */
+static int susp;
+static int nap(int ms) {
+    for (int t = 0; t < ms; t += 20) {
+        if (offsoon()) { susp = 1; return -1; }
+        msleep(20);
+    }
+    return susp ? -1 : 0;
+}
+static struct { int on, power, mods, ifup; pid_t wpa, sshd, pumpd, pumpc; char oldhost[65], hotplug[256]; time_t pumpat, sshdat, failat; int ps, half; } st;
 static int logfd = -1;
 
-static void down(void) {
+/* FAST: a suspend is coming (some 0.5 s left): no polite stops, no waits */
+static void down2(int fast) {
     if (!st.on) return;
-    stop(&st.sshd);
-    killall(DROPBEAR);
-    if (st.ifup) { char *a[] = {"/usr/sbin/pump", "-i", IFACE, "-k", 0}; run(a); }
-    stop(&st.wpa);
+    if (fast) {
+        if (st.sshd > 0) { kill(-st.sshd, SIGKILL); waitpid(st.sshd, 0, 0); st.sshd = 0; }
+        killall(DROPBEAR);
+        if (st.wpa > 0) { kill(-st.wpa, SIGKILL); waitpid(st.wpa, 0, 0); st.wpa = 0; }
+        if (st.pumpc > 0) { kill(st.pumpc, SIGKILL); waitpid(st.pumpc, 0, 0); }
+        if (st.pumpd > 0) kill(st.pumpd, SIGKILL);
+    } else {
+        if (st.pumpc > 0) { kill(st.pumpc, SIGTERM); waitpid(st.pumpc, 0, 0); }
+        stop(&st.sshd);
+        killall(DROPBEAR);
+        if (st.ifup) { char *a[] = {"/usr/sbin/pump", "-i", IFACE, "-k", 0}; run(a); }
+        stop(&st.wpa);
+    }
+    st.pumpd = st.pumpc = 0;
     if (st.ifup) ifflags(0, IFF_UP);
     st.ifup = 0;
-    msleep(200);
+    if (!fast) msleep(200);
     int bad = 0;
+    if (fast) {                    /* only what a suspend can't stand; the rest when half is seen (the loop) */
+        if (rmmod("ath6kl_sdio")) bad = 1;
+        if (st.power && poweroff()) bad = 1;
+        st.power = 0;
+        st.half = 1;
+        if (bad) status("error down: driver or power left");
+        return;
+    }
     for (int i = 3; i >= 0; i--) if (rmmod(mods[i])) bad = 1;
     if (st.mods) writefile(HOTPLUG, st.hotplug, 0644);
     st.mods = 0;
@@ -564,8 +662,29 @@ static void down(void) {
     if (st.oldhost[0]) sethostname(st.oldhost, strlen(st.oldhost));
     st.oldhost[0] = 0;
     rmdir(WORK "/ctrl"); unlink(WORK "/wpa.conf"); rmdir(WORK);
-    st.on = 0;
+    st.on = st.half = 0;
     if (bad) status("error down: drivers or power left");
+}
+static void down(void) { down2(0); }
+/* pump's daemon (it forks off on its own): its pid, for a fast stop */
+static pid_t pumpdaemon(void) {
+    DIR *d = opendir("/proc");
+    if (!d) return 0;
+    struct dirent *e;
+    pid_t r = 0;
+    while (!r && (e = readdir(d))) {
+        if (!isdigit((unsigned char)e->d_name[0])) continue;
+        char p[64], c[64];
+        snprintf(p, sizeof p, "/proc/%s/cmdline", e->d_name);
+        int fd = open(p, O_RDONLY);
+        if (fd < 0) continue;
+        ssize_t n = read(fd, c, sizeof c - 1);
+        close(fd);
+        if (n > 0) { c[n] = 0; for (ssize_t i = 0; i < n; i++) if (!c[i]) c[i] = ' '; }
+        if (n > 0 && !strncmp(c, "/usr/sbin/pump -i " IFACE " -h", sizeof "/usr/sbin/pump -i " IFACE " -h" - 1)) r = atoi(e->d_name);
+    }
+    closedir(d);
+    return r;
 }
 /* the chip and the drivers; on any failure everything goes down again (never drivers without power) */
 static int up(void) {
@@ -578,16 +697,19 @@ static int up(void) {
     if (wpaconf() <= 0) { down(); status("error no saved networks"); return -1; }
     if (poweron()) { down(); status("error power on"); return -1; }
     st.power = 1;
+    if (nap(0)) { down2(1); return -1; }
     char *h = readfile(HOTPLUG, 0);
     snprintf(st.hotplug, sizeof st.hotplug, "%s", h ? h : "\n");
     free(h);
     writefile(HOTPLUG, FWLOADER "\n", 0644);
     st.mods = 1;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 4; i++) {
         if (insmod(mods[i], i == 3 ? "ath6kl_p2p=1" : "")) { down(); status("error insmod %s: %s", mods[i], strerror(errno)); return -1; }
-    int i;
-    for (i = 0; i < 100 && ifflags(0, 0) < 0; i++) msleep(100);
+        if (nap(0)) { down2(1); return -1; }
+    }
+    for (int i = 0; i < 100 && ifflags(0, 0) < 0; i++) if (nap(100)) break;
     writefile(HOTPLUG, st.hotplug, 0644);
+    if (susp) { down2(1); return -1; }
     if (ifflags(IFF_UP, 0) < 0) { down(); status("error no " IFACE); return -1; }
     st.ifup = 1;
     st.ps = powersave_off(IFACE);
@@ -620,52 +742,101 @@ static void tend(void) {
         char *a[] = {DROPBEAR, "-F", "-R", "-r", HOSTKEY, "-p", port, 0};
         st.sshd = spawn(a, logfd);
     }
-    if (fl >= 0 && (fl & IFF_RUNNING) && !has4 && now - st.pumpat >= 30) {
+    /* pump in the background (it may wait a long time for DHCP; the loop must keep watching for a suspend) */
+    if (st.pumpc > 0 && waitpid(st.pumpc, 0, WNOHANG) == st.pumpc) {
+        st.pumpc = 0;
+        has4 = ipv4(v4, sizeof v4);
+        if (has4) st.pumpd = pumpdaemon();
+    }
+    if (st.pumpc <= 0 && fl >= 0 && (fl & IFF_RUNNING) && !has4 && now - st.pumpat >= 30) {
         st.pumpat = now;
         char *a[] = {"/usr/sbin/pump", "-i", IFACE, "-h", cfg.hostname, "-d", 0};
-        run(a);
-        has4 = ipv4(v4, sizeof v4);
+        st.pumpc = spawn(a, -1);
     }
     if (has4 || has6) status("up%s%s%s%s%s", has4 ? " " : "", v4, has6 ? " " : "", v6, st.ps ? " (power saving on)" : "");
     else status("connecting");
 }
 
-static volatile sig_atomic_t quit;
+static volatile sig_atomic_t quit, test;
 static void onsig(int s) { (void)s; quit = 1; }
+static void onusr1(int s) { (void)s; test = 1; }
 
-static long resumed(void) {   /* seconds spent suspended so far: BOOTTIME counts them, MONOTONIC doesn't */
-    struct timespec b, m;
-    clock_gettime(CLOCK_BOOTTIME, &b);
-    clock_gettime(CLOCK_MONOTONIC, &m);
-    return b.tv_sec - m.tv_sec;
+/* a suspend is coming (or SIGUSR1's test): everything down at once, the time it took in the log */
+static double holdoff;
+static void suspenddown(const char *why) {
+    double t0 = mono();
+    int was = st.on;
+    down2(1);                      /* what a suspend can't stand first */
+    double t1 = mono();
+    down();                        /* then the rest: there's time (~2 s from the UI's line) */
+    double t2 = mono();
+    holdoff = t2 + 10;
+    if (logfd >= 0) dprintf(logfd, "a7ssh: %s: %s in %.0f ms (all in %.0f ms)\n", why, was ? "down" : "nothing up", (t1 - t0) * 1000, (t2 - t0) * 1000);
+}
+
+/* another loop still running (an old one that is being stopped, say after an update): its pid, else 0 */
+static pid_t otherloop(void) {
+    DIR *d = opendir("/proc");
+    if (!d) return 0;
+    struct dirent *e;
+    pid_t r = 0;
+    while (!r && (e = readdir(d))) {
+        if (!isdigit((unsigned char)e->d_name[0]) || atoi(e->d_name) == getpid()) continue;
+        char p[64], c[128];
+        snprintf(p, sizeof p, "/proc/%s/cmdline", e->d_name);
+        int fd = open(p, O_RDONLY);
+        if (fd < 0) continue;
+        ssize_t n = read(fd, c, sizeof c - 1);
+        close(fd);
+        if (n <= 0) continue;
+        c[n] = 0;
+        size_t a0 = strlen(c);
+        if ((ssize_t)a0 + 1 < n && strstr(c, "liba7ssh.so") && !strcmp(c + a0 + 1, "--run")) r = atoi(e->d_name);
+    }
+    closedir(d);
+    return r;
 }
 
 static int loop(void) {
+    /* never two loops at once: wait (up to 20 s) for one that is still taking Wi-Fi down */
+    for (int i = 0; i < 40 && otherloop(); i++) msleep(500);
+    if (otherloop()) { status("error another loop runs"); return 1; }
     readcfg();
     if (!cfg.enabled) { status("off"); return 0; }
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = onsig;
     sigaction(SIGTERM, &sa, 0); sigaction(SIGINT, &sa, 0); sigaction(SIGHUP, &sa, 0);
+    sa.sa_handler = onusr1;
+    sigaction(SIGUSR1, &sa, 0);
     signal(SIGPIPE, SIG_IGN);
     if (namespace()) { status("error namespace: %s", strerror(errno)); return 1; }
     authkeys();
     mkdir("/android/data/ssh", 0755);
     logfd = open(LOG, O_WRONLY | O_CREAT | O_APPEND, 0644);
-    long slept = resumed();
+    ploginit();
+    if (logfd >= 0) dprintf(logfd, "a7ssh: print buffer %#lx (%zu bytes)%s\n", plog.addr, plog.len, plog.fd >= 0 ? "" : " not readable: only Sony's flag warns");
     while (!quit) {
-        if (resumed() != slept) { slept = resumed(); down(); }       /* after a suspend: the chip starts anew */
         struct stat ls;
         if (logfd >= 0 && !fstat(logfd, &ls) && ls.st_size > 65536) ftruncate(logfd, 0);
         static int cycle, sonyseen;
         int air = airplane(), sony = sonywifi(st.on, cycle++ % 5 == 0 || sonyseen);
         sonyseen = sony;
-        if (!cfg.nkeys) { down(); status("nokeys"); }
+        if (mono() < holdoff) status("waiting suspend");          /* first: nothing slow while a suspend comes */
+        else if (!cfg.nkeys) { down(); status("nokeys"); }
         else if (sony) { down(); status("waiting sony"); }
         else if (air != 0) { down(); status(air < 0 ? "waiting airplane (unknown)" : "waiting airplane"); }
         else if (!st.on) { if (!st.failat) status("starting"); if (!up()) tend(); }
         else tend();
-        for (int i = 0; i < 20 && !quit; i++) msleep(100);
+        for (int i = 0; i < 100 && !quit; i++) {       /* 2 s, the power-off warnings every 20 ms */
+            if (test) { test = 0; suspenddown("test"); }
+            if (susp || offsoon()) {
+                if (mono() >= holdoff) { suspenddown("suspend"); status("waiting suspend"); }
+                else holdoff = mono() + 10;       /* the same pulse, still: only the hold-off longer */
+                susp = 0;
+            }
+            msleep(20);
+        }
     }
     down();
     status("off");

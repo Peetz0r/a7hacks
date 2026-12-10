@@ -2,11 +2,13 @@
  * run as root by the app while A7HACKS.INI's [ssh] says enabled = on. Static, with musl (zig cc, native/ssh/build.sh).
  *
  * --run is a loop: every 2 s it decides whether the service should be up (SSH enabled, airplane mode off, Sony's
- * own Wi-Fi not in use) and brings it up or down. Up means, in this order:
+ * own Wi-Fi not in use when it starts; once up, Sony's Wi-Fi functions use ours, see below) and brings it up or
+ * down. Up means, in this order:
  *   1. the Wi-Fi chip's power and SDIO pins on, through /dev/gpio, the way Sony's libWlanResource.so does it for
  *      this board (setPortToStartWlan_Stamina, board type 5, channel 1; both checked in im.elf first);
  *   2. the drivers: cfg80211, mmc_core, mmcioWrapper, ath6kl_sdio (ath6kl_p2p=1), with the kernel's firmware
- *      hotplug pointed at Sony's /usr/bin/compat_firmware.sh while they load;
+ *      hotplug pointed at Sony's /usr/bin/compat_firmware.sh while they load; then, as Sony does, a second
+ *      interface ath1 and power saving off on both, and Sony's "Wi-Fi started" flag set (see below);
  *   3. Sony's wpa_supplicant with our own configuration: the networks saved in the camera's Wi-Fi menu
  *      (/android/data/system/wpa_supplicant.conf), nothing else;
  *   4. Sony's DHCP client pump (IPv6 needs nothing: the kernel does it from router advertisements);
@@ -22,16 +24,21 @@
  *
  * Airplane mode: the live state is a u32 in im.elf, in libInfraAirplaneMode.so's .bss (0x99c4), read through
  * /proc/PID/mem. Android's own setting only follows when an Android app opens.
- * Sony's Wi-Fi in use: its /tmp_network mounted (outside our namespace), or one of its processes (WS_SubProcess,
- * its wpa_supplicant or pump) running, or its "Wi-Fi resource busy" inhibit (below) set. Then ours goes down at
- * once and stays down until Sony's is gone.
- * Keeping Sony's Wi-Fi out while ours runs: opening its Wi-Fi menu then starts its own bring-up at once (on the
- * chip we hold), which ends in "System Error" and a battery pull. While ours is up the loop sets Sony's own "Wi-Fi
- * resource busy" inhibit factor 0x69f (what libWlanResource's noticeWifiInh sets while Sony's Wi-Fi runs; it blocks
- * the same 28 Wi-Fi functions as airplane mode, libSysDef's DefInh::sm_refTbl) in the UI's global inhibit table
- * (libMWF's MWF::InhInfo::mp_inhTbl, 110 words, in im.elf): Sony's Wi-Fi functions then refuse before touching the
- * chip ("An unexpected error has occurred."). Written through /proc/PID/mem, one word, only if libMWF is the file
- * we know, the table lies in an anonymous mapping of im.elf, and the word holds what was read just before.
+ * Sony's Wi-Fi functions while ours runs: each one calls libWlanResource's startWlan first, which powers the chip
+ * and loads the drivers; with ours loaded that insmod fails (EEXIST), Sony calls it a "System Error" and switches
+ * off, writing its settings to flash on the way (the boot loop of 2026-12-06 came from such a write cut short).
+ * Display MAC Address does it too, and nothing in Sony's UI stops it (no inhibit check). So: startWlan and stopWlan
+ * both look at a flag first, libWlanResource.so .bss 0xfcc2 ("Wi-Fi started", in im.elf): startWlan returns at once
+ * when it is set, stopWlan returns at once when it isn't, and otherwise deletes ath1 and ath0, unloads the drivers,
+ * switches the chip off, tells the rest of Sony's software and clears the flag. While ours is up the loop sets it
+ * (through /proc/PID/mem, one byte, only from 0 to 1, read back): Sony's functions then use our interfaces as they
+ * are, and at their end Sony's stopWlan takes our Wi-Fi down the proper way. The loop sees the drivers or ath0
+ * gone, cleans up its own programs, waits until Sony's Wi-Fi is no longer in use (its /tmp_network, its processes,
+ * any of the drivers still loaded) and comes up again. For that stopWlan, ours has ath1 like Sony's (created over
+ * nl80211). Our own way down clears the flag first. Tested on the ILCE-6000 emulator (its libWlanResource has the
+ * flag at 0x17440): Display MAC Address, Access Point Set., WPS Push, Send to Smartphone, View on TV, airplane mode.
+ * The earlier way, Sony's "Wi-Fi resource busy" inhibit factor 0x69f, is gone: Display MAC Address ignored it, and
+ * Send to Smartphone hung at "Accessing..." behind it.
  * Suspend (the camera switched off, warm; also its automatic power off, an empty battery ...): it must not happen
  * with our Wi-Fi up (with ath6kl loaded the UI hangs after the resume, cold boot needed; with ath6kl_sdio unloaded
  * and the chip off, mmcioWrapper, mmc_core and cfg80211 still loaded, it resumes fine). The warning: the camera
@@ -283,71 +290,45 @@ static int boardok(void) {
     return ch == 1 && type == 5;
 }
 
-/* ---- Sony's inhibit table (see the top) ---- */
-#define INH_WORD (0x69f / 32)
-#define INH_BIT (1u << (0x69f % 32))
-static struct { int pid, ours; unsigned long tbl; } inh;
-/* the table's address in im.elf, checked: 0 if anything isn't as expected */
-static unsigned long inhtable(int pid) {
-    if (inh.pid == pid && inh.tbl) return inh.tbl;
-    inh.pid = pid; inh.tbl = 0;
-    unsigned long b = libbase(pid, "libMWF.so", 238040);
-    uint32_t t;
-    if (!b || peek(pid, b + 0x41cc0, &t, 4) || !t || (t & 3)) return 0;
-    char path[64], line[256];
-    snprintf(path, sizeof path, "/proc/%d/maps", pid);
-    FILE *f = fopen(path, "r");
-    if (!f) return 0;
-    while (fgets(line, sizeof line, f)) {                  /* an anonymous rw mapping that holds all 110 words */
-        unsigned long lo, hi;
-        char perm[8], rest[128] = "";
-        if (sscanf(line, "%lx-%lx %7s %*s %*s %*s %127s", &lo, &hi, perm, rest) < 3) continue;
-        if (t >= lo && t + 110 * 4 <= hi && !strncmp(perm, "rw", 2) && !rest[0]) inh.tbl = t;
-    }
-    fclose(f);
-    return inh.tbl;
-}
-/* our bit on (1: set, 0: Sony's own is set already, -1: can't) or off (clears it only if we set it) */
-static int inhset(int on) {
+/* ---- Sony's "Wi-Fi started" flag (see the top) ---- */
+#define WLAN_STARTED 0xfcc2
+/* the flag's value (0 or 1), or -1 if it can't be read or isn't 0/1 */
+static int wlanflag(void) {
     int pid = imelf();
-    unsigned long t = pid > 0 ? inhtable(pid) : 0;
-    if (!t) return -1;
+    unsigned long b = pid > 0 ? libbase(pid, "libWlanResource.so", 33116) : 0;
+    uint8_t f;
+    if (!b || peek(pid, b + WLAN_STARTED, &f, 1)) return -1;
+    return f <= 1 ? f : -1;
+}
+/* sets the flag from FROM to TO; 0 done, -1 not (it held something else, or can't be written) */
+static int setwlanflag(int from, int to) {
+    int pid = imelf();
+    unsigned long b = pid > 0 ? libbase(pid, "libWlanResource.so", 33116) : 0;
+    if (!b) return -1;
     char path[64];
     snprintf(path, sizeof path, "/proc/%d/mem", pid);
     int fd = open(path, O_RDWR);
     if (fd < 0) return -1;
-    unsigned long a = t + INH_WORD * 4;
-    uint32_t v, w, r = -1;
-    if (pread(fd, &v, 4, a) == 4) {
-        if (on && (v & INH_BIT)) r = 0;                     /* Sony's Wi-Fi resource is busy */
-        else if (!on && (!inh.ours || !(v & INH_BIT))) r = 1;
-        else {
-            w = on ? v | INH_BIT : v & ~INH_BIT;
-            uint32_t again;
-            if (pread(fd, &again, 4, a) == 4 && again == v && pwrite(fd, &w, 4, a) == 4 && pread(fd, &again, 4, a) == 4 && again == w) r = 1;
-        }
-    }
+    uint8_t f, t = to;
+    int r = -1;
+    if (pread(fd, &f, 1, b + WLAN_STARTED) == 1 && f == from && pwrite(fd, &t, 1, b + WLAN_STARTED) == 1 &&
+        pread(fd, &f, 1, b + WLAN_STARTED) == 1 && f == to) r = 0;
     close(fd);
-    if (r == 1) inh.ours = on;
     return r;
-}
-/* Sony's own "Wi-Fi resource busy" (not ours) */
-static int inhsony(void) {
-    int pid = imelf();
-    unsigned long t = pid > 0 ? inhtable(pid) : 0;
-    uint32_t v;
-    return t && !inh.ours && !peek(pid, t + INH_WORD * 4, &v, 4) && (v & INH_BIT);
 }
 
 /* ---- Sony's own Wi-Fi ---- */
-/* its /tmp_network outside our namespace (init's view), the Wi-Fi drivers loaded while ours is down, or (only
- * with PROCS, every 10 s: a look through all of /proc costs) one of its processes */
+/* its /tmp_network outside our namespace (init's view), any of the Wi-Fi drivers loaded while ours is down (Sony's
+ * stopWlan unloads them one by one), or (only with PROCS, every 10 s: a look through all of /proc costs) one of its
+ * processes */
 static int loaded(const char *name);
 static int sonywifi(int ours, int procs) {
+    static const char *const drv[] = {"cfg80211", "mmc_core", "mmcioWrapper", "ath6kl_sdio"};
     char *m = readfile("/proc/1/mounts", 0);
     int busy = m && strstr(m, " /tmp_network ");
     free(m);
-    if (busy || (!ours && loaded("ath6kl_sdio")) || inhsony()) return 1;
+    for (int i = 0; !ours && !busy && i < 4; i++) busy = loaded(drv[i]);
+    if (busy) return 1;
     if (!procs) return 0;
     DIR *d = opendir("/proc");
     if (!d) return 0;
@@ -473,15 +454,21 @@ static int ipv6(char *out, size_t n) {
     return ok;
 }
 
-/* power saving off, as Sony does after loading the driver ("iw ath0 set power_save off", through its iw.so):
- * nl80211's SET_POWER_SAVE over generic netlink. With it on, the camera answers pings in ~180 ms instead of a few. */
+/* nl80211 over generic netlink, for what Sony does through its iw.so right after loading the driver (startWlan):
+ * "iw dev ath0 interface add ath1 type managed" and "iw ath0/ath1 set power_save off". With power saving on, the
+ * camera answers pings in ~180 ms instead of a few. ath1 matters for Sony's stopWlan (see the top): it deletes
+ * ath1 before ath0 and gives up with "Software Error" if ath1 isn't there. */
 #define GENL_ID_CTRL 16
 #define CTRL_CMD_GETFAMILY 3
 #define CTRL_ATTR_FAMILY_ID 1
 #define CTRL_ATTR_FAMILY_NAME 2
+#define NL80211_CMD_NEW_INTERFACE 7
 #define NL80211_CMD_SET_POWER_SAVE 61
 #define NL80211_ATTR_IFINDEX 3
+#define NL80211_ATTR_IFNAME 4
+#define NL80211_ATTR_IFTYPE 5
 #define NL80211_ATTR_PS_STATE 93
+#define NL80211_IFTYPE_STATION 2
 #define NL80211_PS_DISABLED 0
 struct genlmsghdr_ { uint8_t cmd, version; uint16_t reserved; };
 static int nlattr(char *buf, int off, int type, const void *data, int len) {
@@ -501,37 +488,61 @@ static int genl(int s, int family, int cmd, char *buf, int len) {
     int n = recv(s, buf, 4096, 0);
     return n < (int)sizeof *h ? -1 : n;
 }
-static int powersave_off(const char *ifname) {
-    unsigned idx = if_nametoindex(ifname);
-    if (!idx) return -1;
+#define GENL_HDR (NLMSG_HDRLEN + (int)sizeof(struct genlmsghdr_))
+/* a generic netlink socket (2 s receive timeout) and nl80211's family id in *FAMILY; -1 if either fails */
+static int nl80211(int *family) {
     int s = socket(AF_NETLINK, SOCK_RAW, 16 /* NETLINK_GENERIC */);
     if (s < 0) return -1;
     struct timeval tv = {2, 0};
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     char buf[4096];
-    int hdr = NLMSG_HDRLEN + sizeof(struct genlmsghdr_), r = -1, family = -1;
-    /* nl80211's family id */
     memset(buf, 0, sizeof buf);
-    int len = nlattr(buf, hdr, CTRL_ATTR_FAMILY_NAME, "nl80211", 8);
+    int len = nlattr(buf, GENL_HDR, CTRL_ATTR_FAMILY_NAME, "nl80211", 8);
     int n = genl(s, GENL_ID_CTRL, CTRL_CMD_GETFAMILY, buf, len);
     struct nlmsghdr *h = (struct nlmsghdr *)buf;
+    *family = -1;
     if (n > 0 && h->nlmsg_type == GENL_ID_CTRL)
-        for (int off = hdr; off + NLA_HDRLEN <= (int)h->nlmsg_len; ) {
+        for (int off = GENL_HDR; off + NLA_HDRLEN <= (int)h->nlmsg_len; ) {
             struct nlattr *a = (struct nlattr *)(buf + off);
             if (a->nla_len < NLA_HDRLEN) break;
-            if (a->nla_type == CTRL_ATTR_FAMILY_ID) { family = *(uint16_t *)(buf + off + NLA_HDRLEN); break; }
+            if (a->nla_type == CTRL_ATTR_FAMILY_ID) { *family = *(uint16_t *)(buf + off + NLA_HDRLEN); break; }
             off += NLA_ALIGN(a->nla_len);
         }
-    if (family > 0) {
-        uint32_t ps = NL80211_PS_DISABLED;
-        memset(buf, 0, sizeof buf);
-        len = nlattr(buf, hdr, NL80211_ATTR_IFINDEX, &idx, 4);
-        len = nlattr(buf, len, NL80211_ATTR_PS_STATE, &ps, 4);
-        n = genl(s, family, NL80211_CMD_SET_POWER_SAVE, buf, len);
-        if (n > 0 && h->nlmsg_type == NLMSG_ERROR) r = ((struct nlmsgerr *)NLMSG_DATA(h))->error;
-    }
+    if (*family > 0) return s;
+    close(s);
+    return -1;
+}
+/* IFNAME's power saving off: 0, or the kernel's -errno, or -1 */
+static int powersave_off(const char *ifname) {
+    unsigned idx = if_nametoindex(ifname);
+    int family, s = idx ? nl80211(&family) : -1, r = -1;
+    if (s < 0) return -1;
+    char buf[4096];
+    uint32_t ps = NL80211_PS_DISABLED;
+    memset(buf, 0, sizeof buf);
+    int len = nlattr(buf, GENL_HDR, NL80211_ATTR_IFINDEX, &idx, 4);
+    len = nlattr(buf, len, NL80211_ATTR_PS_STATE, &ps, 4);
+    int n = genl(s, family, NL80211_CMD_SET_POWER_SAVE, buf, len);
+    struct nlmsghdr *h = (struct nlmsghdr *)buf;
+    if (n > 0 && h->nlmsg_type == NLMSG_ERROR) r = ((struct nlmsgerr *)NLMSG_DATA(h))->error;
     close(s);
     return r;
+}
+/* a station interface NAME on PARENT's radio ("iw dev PARENT interface add NAME type managed"): 0 once NAME
+ * exists, -1 if it doesn't (the kernel answers with the new interface, or with an error) */
+static int addiface(const char *parent, const char *name) {
+    unsigned idx = if_nametoindex(parent);
+    int family, s = idx ? nl80211(&family) : -1;
+    if (s < 0) return -1;
+    char buf[4096];
+    uint32_t type = NL80211_IFTYPE_STATION;
+    memset(buf, 0, sizeof buf);
+    int len = nlattr(buf, GENL_HDR, NL80211_ATTR_IFINDEX, &idx, 4);
+    len = nlattr(buf, len, NL80211_ATTR_IFNAME, name, strlen(name) + 1);
+    len = nlattr(buf, len, NL80211_ATTR_IFTYPE, &type, 4);
+    genl(s, family, NL80211_CMD_NEW_INTERFACE, buf, len);
+    close(s);
+    return if_nametoindex(name) ? 0 : -1;
 }
 
 /* ---- children ---- */
@@ -705,12 +716,15 @@ static int nap(int ms) {
     }
     return susp ? -1 : 0;
 }
-static struct { int on, power, mods, ifup; pid_t wpa, sshd, pumpd, pumpc; char oldhost[65], hotplug[256]; time_t pumpat, sshdat, failat; int ps, half; } st;
+static struct { int on, power, mods, ifup, flag; pid_t wpa, sshd, pumpd, pumpc; char oldhost[65], hotplug[256]; time_t pumpat, sshdat, failat; int ps, half; } st;
 static int logfd = -1;
 
 /* FAST: a suspend is coming (some 0.5 s left): no polite stops, no waits */
 static void down2(int fast) {
     if (!st.on) return;
+    /* Sony's flag back first: from here on its startWlan loads the drivers again, and its suspend step doesn't
+     * take them down at the same time as we do */
+    if (st.flag) { setwlanflag(1, 0); st.flag = 0; }
     if (fast) {
         if (st.sshd > 0) { kill(-st.sshd, SIGKILL); waitpid(st.sshd, 0, 0); st.sshd = 0; }
         killall(DROPBEAR);
@@ -734,7 +748,6 @@ static void down2(int fast) {
         if (st.power && poweroff()) bad = 1;
         st.power = 0;
         st.half = 1;
-        inhset(0);
         if (bad) status("error down: driver or power left");
         return;
     }
@@ -743,7 +756,6 @@ static void down2(int fast) {
     st.mods = 0;
     if (st.power && poweroff()) bad = 1;
     st.power = 0;
-    if (inhset(0) < 0 && inh.ours) bad = 1;
     if (st.oldhost[0]) sethostname(st.oldhost, strlen(st.oldhost));
     st.oldhost[0] = 0;
     rmdir(WORK "/ctrl"); unlink(WORK "/wpa.conf"); rmdir(WORK);
@@ -751,6 +763,24 @@ static void down2(int fast) {
     if (bad) status("error down: drivers or power left");
 }
 static void down(void) { down2(0); }
+/* Sony's stopWlan took our Wi-Fi down at the end of one of its functions (interfaces, drivers, power, its flag):
+ * only our own programs and state are left to clean up */
+static int gone(void) { return st.on && st.mods && (!loaded("ath6kl_sdio") || !if_nametoindex(IFACE)); }
+static void forget(void) {
+    if (st.pumpc > 0) { kill(st.pumpc, SIGTERM); waitpid(st.pumpc, 0, 0); }
+    if (st.pumpd > 0) kill(st.pumpd, SIGTERM);
+    stop(&st.sshd);
+    killall(DROPBEAR);
+    stop(&st.wpa);
+    st.pumpd = st.pumpc = 0;
+    if (st.mods) writefile(HOTPLUG, st.hotplug, 0644);
+    if (st.oldhost[0]) sethostname(st.oldhost, strlen(st.oldhost));
+    st.oldhost[0] = 0;
+    rmdir(WORK "/ctrl"); unlink(WORK "/wpa.conf"); rmdir(WORK);
+    if (st.flag) setwlanflag(1, 0);    /* Sony's stopWlan clears it; if something else took ours down, we do */
+    st.on = st.half = st.mods = st.ifup = st.power = st.flag = 0;
+    if (logfd >= 0) dprintf(logfd, "a7ssh: Sony's Wi-Fi took ours down\n");
+}
 /* pump's daemon (it forks off on its own): its pid, for a fast stop */
 static pid_t pumpdaemon(void) {
     DIR *d = opendir("/proc");
@@ -780,9 +810,15 @@ static int up(void) {
     if (!boardok()) { down(); status("error unknown board"); return -1; }
     for (int i = 0; i < 4; i++) if (loaded(mods[i])) { down(); status("error drivers already loaded"); return -1; }
     if (wpaconf() <= 0) { down(); status("error no saved networks"); return -1; }
-    int ih = inhset(1);                        /* Sony's Wi-Fi functions refuse from now on */
-    if (ih == 0) { st.on = 0; st.failat = 0; status("waiting sony"); return -1; }
-    if (ih < 0) { down(); status("error inhibit table"); return -1; }
+    int fl = wlanflag();                       /* 1: Sony's Wi-Fi thinks it is on */
+    if (fl == 1) {
+        /* Sony sets it only once its drivers are loaded, and the loop only gets here with none loaded and no
+         * /tmp_network: a flag left set by a loop of ours that died (killed, say), which would make Sony's next
+         * Wi-Fi function skip its start and fail. Cleared; the next round starts. */
+        if (!setwlanflag(1, 0) && logfd >= 0) dprintf(logfd, "a7ssh: Sony's Wi-Fi flag was left set, cleared\n");
+        st.on = 0; st.failat = 0; status("waiting sony"); return -1;
+    }
+    if (fl < 0) { down(); status("error libWlanResource"); return -1; }
     if (poweron()) { down(); status("error power on"); return -1; }
     st.power = 1;
     if (nap(0)) { down2(1); return -1; }
@@ -800,8 +836,12 @@ static int up(void) {
     if (susp) { down2(1); return -1; }
     if (ifflags(IFF_UP, 0) < 0) { down(); status("error no " IFACE); return -1; }
     st.ifup = 1;
+    if (!if_nametoindex("ath1") && addiface(IFACE, "ath1")) { down(); status("error no ath1"); return -1; }
     st.ps = powersave_off(IFACE);
-    if (if_nametoindex("ath1")) powersave_off("ath1");
+    powersave_off("ath1");
+    /* from now on Sony's startWlan finds Wi-Fi started and uses ours (see the top) */
+    if (setwlanflag(0, 1)) { down(); status("error libWlanResource flag"); return -1; }
+    st.flag = 1;
     gethostname(st.oldhost, sizeof st.oldhost - 1);
     sethostname(cfg.hostname, strlen(cfg.hostname));
     char *a[] = {"/usr/bin/wpa_supplicant", "-Dnl80211", "-i" IFACE, "-c" WORK "/wpa.conf", 0};
@@ -908,11 +948,12 @@ static int loop(void) {
         struct stat ls;
         if (logfd >= 0 && !fstat(logfd, &ls) && ls.st_size > 65536) ftruncate(logfd, 0);
         static int cycle, sonyseen;
+        if (gone()) forget();                        /* before the look at Sony's Wi-Fi: that depends on st.on */
         int air = airplane(), sony = sonywifi(st.on, cycle++ % 5 == 0 || sonyseen);
         sonyseen = sony;
         if (mono() < holdoff) status("waiting suspend");          /* first: nothing slow while a suspend comes */
+        else if (sony) { if (st.on) tend(); else status("waiting sony"); }  /* Sony uses ours: leave it be */
         else if (!cfg.nkeys) { down(); status("nokeys"); }
-        else if (sony) { down(); status("waiting sony"); }
         else if (air != 0) { down(); status(air < 0 ? "waiting airplane (unknown)" : "waiting airplane"); }
         else if (!st.on) { if (!st.failat) status("starting"); if (!up()) tend(); }
         else tend();
@@ -975,6 +1016,9 @@ int main(int argc, char **argv) {
         msleep(500);
         killall(DROPBEAR);
         st.on = st.mods = st.ifup = st.power = 1;
+        char *m = readfile("/proc/1/mounts", 0);
+        st.flag = !(m && strstr(m, " /tmp_network "));  /* Sony's flag too, unless one of its sessions runs */
+        free(m);
         char *h = readfile(HOTPLUG, 0);
         snprintf(st.hotplug, sizeof st.hotplug, "%s", h && strstr(h, FWLOADER) ? "\n" : h ? h : "\n");
         free(h);

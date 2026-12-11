@@ -2,7 +2,7 @@
 
 This is an app for my camera that makes it better (and adds some silly customisations).
 
-#### Disclaimer: Although I do my best to make this app and its patches as safe as possible, I cannot guarantee that it will never brick a camera. Proceed on your own risk!
+**Disclaimer: Although I do my best to make this app and its patches as safe as possible, I cannot guarantee that it will never brick a camera. Proceed on your own risk!** It has already [bricked mine](https://github.com/Peetz0r/sony-cxd90014-swd-recovery/blob/main/docs/a7ii-bootloop.md) once.
 
 ## Introduction
 
@@ -74,10 +74,18 @@ displevel = on                    # DISP mode Level also shows Histogram
 peaking = accent                  # Custom Focus Peaking color in RRGGBB, or 'accent' to copy the accent color, or 'off'
 filesystem = on                   # File names are case insensitive and preserving, file times are timezone aware
 timezone = Europe/Amsterdam       # Automatically toggle DST for your timezone, in the form of 'Europe/Amsterdam'
+nfc = https://example.com/        # Any URL you'd like the NFC tag to show. Could be any scheme including mailto: and tel:
 
 [135]                             # Focal length of the lens, this has to be a value available in the menu
 model = Yashica ML 135mm f/2.8    # Name of the lens as it should appear in the EXIF field LensModel
 aperture = 2.8                    # Widest aperture of the lens, appears in the EXIF field MaxApertureValue
+
+[ssh]
+enabled = off                       # SSH/SFTP server over Wi-Fi, while airplane mode is off
+sftp = ro                           # off, ro (nothing written) or rw
+shell = off                         # root shell: off, ro (card and flash read-only) or rw
+#key = ssh-ed25519 AAAA... you@pc   # a public key allowed in as root, one line per key
+
 ```
 
 All settings are optional, the `[config]` settings default to the values in the example above. Values cannot contain `#` anywhere.

@@ -497,9 +497,13 @@ static struct h24f { const char *path; u32 size, page, hash; const u8 *map; } h2
     {"/usr/lib/libInfraFsys.so", 374316u, 0x26000u, 0x92fb909au, 0},
     {"/usr/lib/libInfraNfc.so", 22816u, 0x4000u, 0xab609b35u, 0},
     {"/usr/lib/libInfraNfc.so", 22816u, 0x3000u, 0x04906d38u, 0},
+    {PICDIR "master_camera.uxc", 100052u, 0x3000u, 0x2a423543u, 0},
+    {PICDIR "master_camera.uxc", 100052u, 0x6000u, 0xafa5a9ebu, 0},
+    {PICDIR "master_camera.uxc", 100052u, 0x2000u, 0xb47e51d8u, 0},
+    {PICDIR "master_camera.uxc", 100052u, 0x13000u, 0xe078888eu, 0},
 };
 /* kind: H24 the time in 24 hours (always); IRIS_T, IRIS_W the focal length where live view says F-- (only with a
- * lens that tells no aperture: see irisfl below), IRIS_W a code word written at once; IRIS_S always Sony's (it was
+ * lens that tells no aperture: see irisfl below), IRIS_W a word written at once; IRIS_S always Sony's (it was
  * ours: the number written into "--"; any number there is taken back) */
 #define H24 0
 #define IRIS_T 1
@@ -532,7 +536,30 @@ static const struct h24p { int f; u32 off; u8 n, kind, old[4], nw[4]; } h24ps[] 
     {5, 0x48cff8u, 4, IRIS_T, {0}, {0x27, 0xbb, 0x00, 0xbf}},  /* nop */
     {5, 0x48cffcu, 4, IRIS_T, {0}, {0xca, 0x13, 0x07, 0x01}},  /* 0x010713ca: the SteadyShot focal length (mm) */
     {4, 0x30b5c4u, 4, IRIS_W, {0xdf, 0xf5, 0x1a, 0xe8}, {0x81, 0xf1, 0x0c, 0xfd}},   /* "--": blx memcpy  ->  bl 0x48cfe0 */
-    {4, 0x30b844u, 4, IRIS_T, {0xf4, 0xe7, 0x04, 0x02}, {0xf6, 0xe7, 0x04, 0x02}},   /* F${v1:2}  ->  ${v1} (one byte) */
+    /* the label's box, a third wider so "135mm" keeps the font's size (its setup, 0x30b768: width per mode,
+     * movs r2, #w; the same size for the widget and its label) */
+    {4, 0x30b784u, 1, IRIS_T, {0x54}, {0x70}},              /* mode 0 (LCD): 84  ->  112 */
+    {4, 0x30b78au, 1, IRIS_T, {0x38}, {0x4b}},              /* mode 2 (viewfinder): 56  ->  75 */
+    {4, 0x30b790u, 1, IRIS_T, {0x79}, {0xa1}},              /* mode 1: 121  ->  161 */
+    /* and the places (master_camera.uxc, two layouts; x in 16.16): its text is left aligned, and would else
+     * reach the exposure compensation's icon (x 326). The shutter speed (also left aligned) goes left to just
+     * after the empty slot at x 2..46, and the iris widget (0xe24cd0e9) to the middle of what is left between
+     * 1/8000 (to x 150) and that icon */
+    {13, 0x31a5u, 1, IRIS_T, {0x4c}, {0x30}},               /* shutter speed: x 76  ->  48 */
+    {14, 0x6e8bu, 1, IRIS_T, {0x4c}, {0x30}},
+    {13, 0x31e9u, 1, IRIS_T, {0xe0}, {0xba}},               /* iris: x 224  ->  186 */
+    {14, 0x6ecfu, 1, IRIS_T, {0xe0}, {0xba}},
+    /* the viewfinder's (mode 2, two layouts): the AF confirmation's slot (x 48..74) to the left edge, the shutter
+     * speed just after it, and the iris widget (0x970d4194) to the middle between 1/8000 (then to x 98) and
+     * M mode's light meter bar (from x 236) */
+    {15, 0x2393u, 1, IRIS_T, {0x30}, {0x06}},               /* AF confirmation: x 48  ->  6 */
+    {16, 0x13783u, 1, IRIS_T, {0x30}, {0x06}},
+    {15, 0x2283u, 1, IRIS_T, {0x52}, {0x26}},               /* shutter speed: x 82  ->  38 */
+    {16, 0x137c7u, 1, IRIS_T, {0x52}, {0x26}},
+    {15, 0x22c7u, 1, IRIS_T, {0xaa}, {0x87}},               /* iris: x 170  ->  135 */
+    {16, 0x1380bu, 1, IRIS_T, {0xaa}, {0x87}},
+    /* written at once: byte by byte it would pass 0x0204e706, which no string has */
+    {4, 0x30b844u, 4, IRIS_W, {0xf4, 0xe7, 0x04, 0x02}, {0x06, 0xe8, 0x04, 0x02}},   /* F${v1:2}  ->  ${v1}mm */
     {4, 0x30b754u, 2, IRIS_T, {0x02, 0xd9}, {0x02, 0xe0}},  /* its event filter: bls (events 0, 1)  ->  b (every event) */
     /* DISP's "Level" gets the histogram too. Each display mode of the shooting screen is a layout in viewStlrec.uxc
      * (the UI reads it when it builds that screen, no copy kept): slots, each naming one of master_camera's
@@ -632,10 +659,10 @@ static int h24ours(const struct h24p *P, const u8 *q) {
 }
 /* The live view's aperture (ACT_IconIris in viewUnified2.so) with a lens that tells none (a manual one) reads
  * "F--": the label's template F${v1:2} with v1 copied (memcpy) from a 4 byte string "--". For such a lens, ours:
- * the template, a word in that widget's own literal pool that its setup reads, becomes ${v1} (0x1e04e7f6, the
+ * the template, a word in that widget's own literal pool that its setup reads, becomes ${v1}mm (0x1e04e806, the
  * same in every language), and instead of copying "--" the widget reads the focal length set for SteadyShot
- * itself (our code above), so it reads "135" (with "mm" the label, sized for "F5.6", shrank it); with any other
- * lens, Sony's. The widget is built anew on a change of screen and when a menu (C4) closes, and takes its values
+ * itself (our code above), so it reads "135mm"; the label, sized for "F5.6", shrinks text wider than itself, so
+ * its box is wider too; with any other lens, Sony's. The widget is built anew on a change of screen and when a menu (C4) closes, and takes its values
  * then and on its events (event id 0, 1 or 0x18000000, GetEventId at 0x30b74e; other events it ignores); for
  * such a lens its filter lets every event through. irisfl: that focal length (the helper's own reading; it only
  * decides ours or Sony's now), 0 for Sony's. */

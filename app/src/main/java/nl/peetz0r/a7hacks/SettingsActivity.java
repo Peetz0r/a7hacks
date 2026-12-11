@@ -66,6 +66,8 @@ public class SettingsActivity extends Activity {
     private Picker areaList, placeList;
     private CheckBox tzBox;              // "Automatic timezone handling": off is timezone = off
     private CheckBox sshBox;             // "SSH/SFTP server": [ssh] enabled (Ssh)
+    private Picker shellList, sftpList;  // below it: [ssh] shell and sftp, Ssh.MODES as MODE_LABELS say
+    private static final String[] MODE_LABELS = {"Disabled", "Read-Only", "Read/Write"};
     private SeekBar hueBar;              // the accent colour's hue, -180 .. 180 (progress + HUE_MIN), while it is on
     private static final int HUE_MIN = -180;
     private int peak;                    // focus peaking's own colour (RGB): A7HACKS.INI's, or the picker's since
@@ -118,8 +120,10 @@ public class SettingsActivity extends Activity {
         sshBox.setText("SSH/SFTP server");
         sshBox.setTextSize(15);
         Fonts.comic(sshBox, false);
-        sshBox.setChecked(Ssh.enabled(text != null ? Ssh.section(text) : StartService.sshSection));
+        String sshSec = text != null ? Ssh.section(text) : StartService.sshSection;
+        sshBox.setChecked(Ssh.enabled(sshSec));
         list.addView(sshBox, p);
+        list.addView(sshRow(sshSec));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
 
@@ -289,6 +293,44 @@ public class SettingsActivity extends Activity {
         peakSquare.setImageDrawable(PeakingColor.symbol(this, rgb | 0xFF000000, 48, 48));
     }
 
+    /** below "SSH/SFTP server": "Shell:" and "SFTP:", each Disabled, Read-Only or Read/Write; only while the
+     *  checkbox is on */
+    private View sshRow(String section) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(40, 0, 0, 8);
+        shellList = new Picker();
+        sftpList = new Picker();
+        shellList.owner = sftpList.owner = sshBox;
+        List<String> labels = java.util.Arrays.asList(MODE_LABELS);
+        List<String> modes = java.util.Arrays.asList(Ssh.MODES);
+        shellList.set(labels, modes.indexOf(Ssh.mode(section, "shell")));
+        sftpList.set(labels, modes.indexOf(Ssh.mode(section, "sftp")));
+        sshBox.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(android.widget.CompoundButton c, boolean on) {
+                shellList.button.setEnabled(on);
+                sftpList.button.setEnabled(on);
+            }
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lp.setMargins(8, 0, 0, 0);
+        row.addView(label("Shell:"));
+        row.addView(shellList.button, lp);
+        TextView sftp = label("SFTP:");
+        sftp.setPadding(16, 0, 0, 0);
+        row.addView(sftp);
+        row.addView(sftpList.button, lp);
+        return row;
+    }
+
+    private TextView label(String s) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(15);
+        Fonts.comic(t, false);
+        return t;
+    }
+
     /** below the NFC checkbox: the link phones get, in a text field (Sony's soft keyboard); only while the
      *  checkbox is on. Empty at first: "https://" to go on from. */
     private View nfcRow(Switches sw) {
@@ -397,6 +439,7 @@ public class SettingsActivity extends Activity {
         box.addView(row);
         areaList = new Picker();
         placeList = new Picker();
+        areaList.owner = placeList.owner = tzBox;
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         p.setMargins(12, 0, 0, 0);
         row.addView(areaList.button, p);
@@ -455,6 +498,7 @@ public class SettingsActivity extends Activity {
         List<String> items = new ArrayList<String>();
         int sel = -1;
         Runnable changed;
+        CheckBox owner;                      // the checkbox it can only be used with, if any
 
         Picker() {
             Fonts.comic(button, false);
@@ -471,7 +515,7 @@ public class SettingsActivity extends Activity {
             items = list;
             sel = i >= 0 && i < list.size() ? i : list.isEmpty() ? -1 : 0;
             button.setText(sel >= 0 ? list.get(sel) : "");
-            button.setEnabled(!list.isEmpty() && (tzBox == null || tzBox.isChecked()));
+            button.setEnabled(!list.isEmpty() && (owner == null || owner.isChecked()));
         }
 
         String selected() { return sel >= 0 && sel < items.size() ? items.get(sel) : null; }
@@ -563,10 +607,11 @@ public class SettingsActivity extends Activity {
         }
         final String tz = chosenZone();
         final boolean ssh = sshBox.isChecked();
+        final String shell = Ssh.MODES[Math.max(shellList.sel, 0)], sftp = Ssh.MODES[Math.max(sftpList.sel, 0)];
         apply.setEnabled(false);
         new Thread() {
             public void run() {
-                final String error = write(Ssh.withEnabled(IniFile.withConfig(text, sw, tz), ssh), sw.get(Switches.FS));
+                final String error = write(Ssh.with(IniFile.withConfig(text, sw, tz), ssh, sftp, shell), sw.get(Switches.FS));
                 if (error == null) {
                     applied = true;
                     StartService.restart(SettingsActivity.this);

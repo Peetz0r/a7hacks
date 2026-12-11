@@ -53,6 +53,14 @@
  * flag, libWlanResource.so .bss 0xfcc3, checked as well; but only ~0.55 s before the freeze, and with our Wi-Fi up
  * it wasn't seen at all.) SIGUSR1 does the same teardown as a test and logs how long it took.
  *
+ * Sessions: every key in authorized_keys has the forced command "liba7ssh.so --session SFTP SHELL" (the modes from
+ * the INI, off, ro or rw). Dropbear passes what the client asked for in SSH_ORIGINAL_COMMAND: sftp-server's path
+ * for the sftp subsystem, "" for a shell, the command otherwise. Off refuses. Ro first gives the session a mount
+ * namespace of its own in which every writable mount that keeps data (the card's FuFsys, the flash file systems,
+ * Sony's RAM disks ram8/ram9 that it saves to flash) is read-only; only proc, sysfs, devpts, tmpfs and cgroup stay
+ * writable. That is a bind remount, so it changes nothing outside the session, and a root shell can undo it: it
+ * guards against mistakes, it doesn't lock anyone out. A read-only sftp also gets sftp-server -R.
+ *
  * Status line in /android/dev/a7hacks.sh (RAM): up IPV4 [IPV6] [(power saving on)] | connecting | waiting suspend | waiting airplane | waiting sony |
  * nokeys | off | error ...; Dropbear's log in /android/dev/a7hacks.sh.log (cut back to nothing past 64 KB).
  */
@@ -83,6 +91,7 @@
 #define LIBDIR "/android/data/lib/nl.peetz0r.a7hacks/lib/"
 #define DROPBEAR LIBDIR "libdropbear.so"
 #define SFTPSERVER LIBDIR "libsftpserver.so"
+#define SELF LIBDIR "liba7ssh.so"
 #define INI "/android/storage/sdcard0/A7HACKS.INI"
 #define STATUS "/android/dev/a7hacks.sh"
 #define LOG "/android/dev/a7hacks.sh.log"
@@ -97,7 +106,7 @@
 /* ---- settings: A7HACKS.INI [ssh] ---- */
 #define MAXKEYS 16
 static struct {
-    int enabled, readonly, port;
+    int enabled, sftp, shell, port;     /* sftp, shell: OFF, RO or RW */
     char listen[64], hostname[64];
     char *keys[MAXKEYS];
     int nkeys;
@@ -109,6 +118,12 @@ static char *trim(char *s) {
     while (e > s && isspace((unsigned char)e[-1])) *--e = 0;
     return s;
 }
+enum { OFF, RO, RW };
+static const char *const modes[] = {"off", "ro", "rw"};
+static int mode(const char *v, int def) {
+    for (int i = OFF; i <= RW; i++) if (!strcasecmp(v, modes[i])) return i;
+    return def;
+}
 static int onoff(const char *v, int def) {
     if (!strcasecmp(v, "on") || !strcasecmp(v, "yes") || !strcasecmp(v, "true") || !strcmp(v, "1")) return 1;
     if (!strcasecmp(v, "off") || !strcasecmp(v, "no") || !strcasecmp(v, "false") || !strcmp(v, "0")) return 0;
@@ -119,7 +134,7 @@ static const char *ini = INI;
 static void readcfg(void) {
     for (int i = 0; i < cfg.nkeys; i++) free(cfg.keys[i]);
     memset(&cfg, 0, sizeof cfg);
-    cfg.readonly = 1; cfg.port = 22;
+    cfg.sftp = RO; cfg.shell = OFF; cfg.port = 22;
     strcpy(cfg.listen, "any"); strcpy(cfg.hostname, "a7");
     FILE *f = fopen(ini, "r");
     if (!f) return;
@@ -135,7 +150,8 @@ static void readcfg(void) {
         *eq = 0;
         char *k = trim(l), *v = trim(eq + 1);
         if (!strcasecmp(k, "enabled")) cfg.enabled = onoff(v, 0);
-        else if (!strcasecmp(k, "readonly")) cfg.readonly = onoff(v, 1);
+        else if (!strcasecmp(k, "sftp")) cfg.sftp = mode(v, RO);
+        else if (!strcasecmp(k, "shell")) cfg.shell = mode(v, OFF);
         else if (!strcasecmp(k, "port")) { int p = atoi(v); if (p > 0 && p < 65536) cfg.port = p; }
         else if (!strcasecmp(k, "listen") && *v && strlen(v) < sizeof cfg.listen) strcpy(cfg.listen, v);
         else if (!strcasecmp(k, "hostname") && *v && strlen(v) < sizeof cfg.hostname) strcpy(cfg.hostname, v);
@@ -621,14 +637,48 @@ static void authkeys(void) {
     FILE *f = fopen("/etc/root/.ssh/authorized_keys.t", "w");
     if (!f) return;
     fchmod(fileno(f), 0600);
-    for (int i = 0; i < cfg.nkeys; i++) {
-        if (cfg.readonly)
-            fprintf(f, "command=\"" SFTPSERVER " -R\",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ");
-        fprintf(f, "%s\n", cfg.keys[i]);
-    }
+    for (int i = 0; i < cfg.nkeys; i++)
+        fprintf(f, "command=\"" SELF " --session %s %s\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding %s\n",
+                modes[cfg.sftp], modes[cfg.shell], cfg.keys[i]);
     fclose(f);
     rename("/etc/root/.ssh/authorized_keys.t", "/etc/root/.ssh/authorized_keys");
 }
+/* ---- one SSH session (the forced command): see the top ---- */
+/* this process's own mount namespace, with every writable mount that keeps data read-only (bind remount: per
+ * mount, the file system itself stays as it is); -1 if one of them couldn't be */
+static int readonly(void) {
+    static const char *const keep[] = {"proc", "sysfs", "devpts", "tmpfs", "cgroup", "rootfs", 0};
+    if (unshare(CLONE_NEWNS) || mount(0, "/", 0, MS_REC | MS_PRIVATE, 0)) return -1;
+    char *m = readfile("/proc/self/mounts", 0);
+    if (!m) return -1;
+    int bad = 0;
+    for (char *l = m, *n; *l; l = n) {
+        n = strchr(l, '\n');
+        if (n) *n++ = 0; else n = l + strlen(l);
+        char dev[128], dir[256], type[64], opt[512];
+        if (sscanf(l, "%127s %255s %63s %511s", dev, dir, type, opt) != 4) continue;
+        if (strcmp(opt, "rw") && strncmp(opt, "rw,", 3)) continue;
+        int k = 0;
+        while (keep[k] && strcmp(type, keep[k])) k++;
+        if (keep[k]) continue;
+        if (strchr(dir, '\\') || mount(0, dir, 0, MS_REMOUNT | MS_BIND | MS_RDONLY, 0)) bad = 1;  /* \040 ...: none here */
+    }
+    free(m);
+    return bad ? -1 : 0;
+}
+static int session(const char *sftp, const char *shell) {
+    const char *orig = getenv("SSH_ORIGINAL_COMMAND");
+    int sub = orig && !strcmp(orig, SFTPSERVER);
+    int m = mode(sub ? sftp : shell, OFF);
+    if (m == OFF) { fprintf(stderr, "a7ssh: %s is off in A7HACKS.INI [ssh]\n", sub ? "sftp" : "shell"); return 1; }
+    if (m == RO && readonly()) { fprintf(stderr, "a7ssh: couldn't make the file systems read-only, so no session\n"); return 1; }
+    if (sub) execl(SFTPSERVER, SFTPSERVER, m == RO ? "-R" : (char *)0, (char *)0);
+    else if (orig && *orig) execl("/bin/sh", "sh", "-c", orig, (char *)0);
+    else execl("/bin/sh", "-sh", (char *)0);
+    fprintf(stderr, "a7ssh: %s\n", strerror(errno));
+    return 1;
+}
+
 /* our wpa_supplicant.conf: the camera's saved networks (the network={...} blocks), our control socket */
 static int wpaconf(void) {
     char *s = readfile(NETWORKS, 0);
@@ -973,7 +1023,7 @@ static int loop(void) {
 }
 
 static const char usage[] =
-    "usage: liba7ssh.so --run [INI] | --down | --airplane | --help\n"
+    "usage: liba7ssh.so --run [INI] | --down | --airplane | --session SFTP SHELL | --help\n"
     "\n"
     "The SSH/SFTP service of a7hacks, run as root by the app while A7HACKS.INI's [ssh] says enabled = on:\n"
     "  --run       the loop: Wi-Fi and Dropbear up while airplane mode is off and Sony's own Wi-Fi isn't in use,\n"
@@ -981,10 +1031,14 @@ static const char usage[] =
     "              SIGTERM: everything down, then it ends. INI: another file than " INI " (tests)\n"
     "  --down      takes down what a loop that died left behind (drivers, chip power); only with no loop running\n"
     "  --airplane  prints airplane mode as im.elf has it (on, off or unknown)\n"
+    "  --session   one SSH session, Dropbear's forced command: sftp or a shell (SSH_ORIGINAL_COMMAND), each off,\n"
+    "              ro or rw\n"
     "\n"
     "[ssh] in A7HACKS.INI (a # starts a comment):\n"
     "  enabled = on|off      the service (default off)\n"
-    "  readonly = on|off     on: SFTP only, nothing written (sftp-server -R, no shell); default on\n"
+    "  sftp = off|ro|rw      SFTP; ro: nothing written (default ro)\n"
+    "  shell = off|ro|rw     a root shell (and ssh a7 COMMAND); ro: the card and the flash read-only for it\n"
+    "                        (default off). Ro guards against mistakes, it is no lock: root can remount rw\n"
     "  key = ssh-ed25519 ... a public key allowed in as root; one line per key\n"
     "  listen = any|ADDRESS  the address Dropbear listens on (default any)\n"
     "  port = 22             its port\n"
@@ -995,6 +1049,7 @@ static const char usage[] =
 
 int main(int argc, char **argv) {
     if ((argc == 2 || argc == 3) && !strcmp(argv[1], "--run")) { if (argc == 3) ini = argv[2]; return loop(); }
+    if (argc == 4 && !strcmp(argv[1], "--session")) return session(argv[2], argv[3]);
     if (argc == 2 && !strcmp(argv[1], "--airplane")) { int a = airplane(); puts(a < 0 ? "unknown" : a ? "on" : "off"); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--down")) {
         /* a dead loop's wpa_supplicant and pump (pump's own socket was in that loop's namespace) */

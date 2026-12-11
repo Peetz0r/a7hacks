@@ -37,6 +37,21 @@
  * any of the drivers still loaded) and comes up again. For that stopWlan, ours has ath1 like Sony's (created over
  * nl80211). Our own way down clears the flag first. Tested on the ILCE-6000 emulator (its libWlanResource has the
  * flag at 0x17440): Display MAC Address, Access Point Set., WPS Push, Send to Smartphone, View on TV, airplane mode.
+ * The lock: the flag alone left a gap. Sony's start is check-then-load, and so was ours: leaving a Wi-Fi screen
+ * and opening one again within about a second (Sony idle for ~0.8 s in between) could start both at once. One
+ * insmod then fails: Sony's gave a System Error (reproduced on the emulator), ours, unloading what Sony was
+ * loading, a kernel oops and a watchdog reset (on the camera, 2026-12-11). Sony has no lock of its own: its normal
+ * start and stop run on whichever UI thread asks (a sync callback on queue 0xa583f7), its staged start (power,
+ * drivers, init in separate messages) on its own thread. So, at loop start, a wrapper (native/ssh/wlanlock.S, 244
+ * bytes) goes into the unused tail of libWlanResource.so's code mapping in im.elf, and the GOT entries of
+ * startWlan, stopWlan, wifiPowerOn, loadHostDrivers, initializeWlan and finalizeWlan (all of them called through
+ * the GOT, only from inside the library) point at it: each then runs under flock(LOCK_EX) on the library's file,
+ * re-entrant per thread (the owner's tid in the word after .bss). The loop takes the same flock around its own
+ * bring-up (looking at Sony's Wi-Fi again under it, the chip's power pin too) until the flag is set, and around its
+ * way down from clearing the flag to the power off; and only ever unloads drivers it loaded. Everything is checked
+ * before writing (the file's hash, the code in memory, the tail and the word as the file has them, the GOT entries
+ * unresolved or resolved), and again every round; without the lock in place there is no Wi-Fi. Tested on the
+ * emulator (its library at other offsets): the race that gave the System Error at once, 16 times without a fault.
  * The earlier way, Sony's "Wi-Fi resource busy" inhibit factor 0x69f, is gone: Display MAC Address ignored it, and
  * Send to Smartphone hung at "Accessing..." behind it.
  * Suspend (the camera switched off, warm; also its automatic power off, an empty battery ...): it must not happen
@@ -86,7 +101,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -339,6 +356,117 @@ static int setwlanflag(int from, int to) {
         pread(fd, &f, 1, b + WLAN_STARTED) == 1 && f == to) r = 0;
     close(fd);
     return r;
+}
+
+/* ---- a lock between Sony's Wi-Fi start/stop and ours (see the top) ---- */
+#define WLANLIB "/usr/lib/libWlanResource.so"
+/* native/ssh/wlanlock.S (clang -target armv7a-linux-gnueabi -c, then llvm-objcopy -O binary --only-section=.text) */
+static const unsigned char wrapper[] = {
+    0xb4, 0xc0, 0x9f, 0xe5, 0x09, 0x00, 0x00, 0xea, 0xb0, 0xc0, 0x9f, 0xe5, 0x07, 0x00, 0x00, 0xea, 0xac, 0xc0,
+    0x9f, 0xe5, 0x05, 0x00, 0x00, 0xea, 0xa8, 0xc0, 0x9f, 0xe5, 0x03, 0x00, 0x00, 0xea, 0xa4, 0xc0, 0x9f, 0xe5,
+    0x01, 0x00, 0x00, 0xea, 0xa0, 0xc0, 0x9f, 0xe5, 0xff, 0xff, 0xff, 0xea, 0xff, 0x41, 0x2d, 0xe9, 0x0c, 0x80,
+    0xa0, 0xe1, 0xe0, 0x70, 0xa0, 0xe3, 0x00, 0x00, 0x00, 0xef, 0x00, 0x60, 0xa0, 0xe1, 0x88, 0x50, 0x9f, 0xe5,
+    0x00, 0x40, 0xe0, 0xe3, 0x00, 0x10, 0x95, 0xe5, 0x06, 0x00, 0x51, 0xe1, 0x0d, 0x00, 0x00, 0x0a, 0x78, 0x00,
+    0x8f, 0xe2, 0x02, 0x17, 0xa0, 0xe3, 0x05, 0x70, 0xa0, 0xe3, 0x00, 0x00, 0x00, 0xef, 0x00, 0x00, 0x50, 0xe3,
+    0x07, 0x00, 0x00, 0xba, 0x00, 0x40, 0xa0, 0xe1, 0x04, 0x00, 0xa0, 0xe1, 0x02, 0x10, 0xa0, 0xe3, 0x8f, 0x70,
+    0xa0, 0xe3, 0x00, 0x00, 0x00, 0xef, 0x04, 0x00, 0x70, 0xe3, 0xf9, 0xff, 0xff, 0x0a, 0x00, 0x60, 0x85, 0xe5,
+    0x0f, 0x00, 0x9d, 0xe8, 0x38, 0xff, 0x2f, 0xe1, 0x00, 0x00, 0x8d, 0xe5, 0x00, 0x00, 0x54, 0xe3, 0x04, 0x00,
+    0x00, 0xba, 0x00, 0x10, 0xa0, 0xe3, 0x00, 0x10, 0x85, 0xe5, 0x04, 0x00, 0xa0, 0xe1, 0x06, 0x70, 0xa0, 0xe3,
+    0x00, 0x00, 0x00, 0xef, 0xff, 0x81, 0xbd, 0xe8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x2f, 0x75, 0x73, 0x72, 0x2f, 0x6c, 0x69, 0x62, 0x2f, 0x6c, 0x69, 0x62, 0x57, 0x6c, 0x61, 0x6e, 0x52, 0x65,
+    0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x2e, 0x73, 0x6f, 0x00
+};
+#define WRAP_LIT0 0xbc                      /* six originals (Thumb bit set), then the owner word's address */
+#define WRAP_LITOWNER 0xd4
+/* libWlanResource.so 4.01: startWlan, stopWlan, wifiPowerOn, loadHostDrivers, initializeWlan, finalizeWlan; their
+ * GOT entries; the first PLT entry (where an unresolved GOT entry points); the wrapper's place, in the unused tail of
+ * the code mapping (a copy of the start of the data segment, never run or read); the owner word, the zero word right
+ * after .bss (the rest of that page holds the section headers, unused once loaded) */
+static const uint32_t wl_func[6] = {0x5eb4, 0x59d8, 0x5de4, 0x5410, 0x3d74, 0x41cc};
+static const uint32_t wl_got[6] = {0xfa68, 0xfaf8, 0xfb30, 0xfa6c, 0xfad4, 0xfb04};
+#define WL_PLT0 0x1ff0
+#define WL_CAVE 0x7900
+#define WL_OWNER 0xff48
+#define WL_FNV 0x3d8bc42f6f4b0e91ULL        /* FNV-1a 64 of the whole file */
+/* checks everything and, with APPLY, puts the wrapper in and the six GOT entries on it. 0: in place (now), 1: not
+ * (yet: status only), -1: something isn't as expected, nothing written. Written through /proc/PID/mem. */
+static int wlanlock(int apply) {
+    size_t n;
+    unsigned char *file = (unsigned char *)readfile(WLANLIB, &n);
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (size_t i = 0; file && i < n; i++) h = (h ^ file[i]) * 0x100000001b3ULL;
+    int pid = imelf();
+    unsigned long b = pid > 0 ? libbase(pid, "libWlanResource.so", 33116) : 0;
+    if (!file || n != 33116 || h != WL_FNV || !b || b > 0xffffffffUL - 0x10000) { free(file); return -1; }
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/mem", pid);
+    int fd = open(path, O_RDWR | O_CLOEXEC), r = -1;
+    unsigned char want[sizeof wrapper], have[sizeof wrapper];
+    memcpy(want, wrapper, sizeof want);
+    for (int i = 0; i < 6; i++) { uint32_t v = b + wl_func[i] + 1; memcpy(want + WRAP_LIT0 + 4 * i, &v, 4); }
+    uint32_t ow = b + WL_OWNER, owner, g[6];
+    memcpy(want + WRAP_LITOWNER, &ow, 4);
+    int ok = fd >= 0, in = 0, ours = 0;
+    for (int i = 0; ok && i < 6; i++) {      /* the code in memory is this file's */
+        unsigned char c[16];
+        ok = pread(fd, c, 16, b + wl_func[i]) == 16 && !memcmp(c, file + wl_func[i], 16);
+    }
+    if (ok) ok = pread(fd, have, sizeof have, b + WL_CAVE) == (ssize_t)sizeof have;
+    if (ok) { in = !memcmp(have, want, sizeof want); ok = in || !memcmp(have, file + WL_CAVE, sizeof have); }
+    if (ok) ok = pread(fd, &owner, 4, b + WL_OWNER) == 4 && (in || !owner);    /* in: a thread's id, or 0 */
+    for (int i = 0; ok && i < 6; i++) {
+        ok = pread(fd, &g[i], 4, b + wl_got[i]) == 4;
+        if (ok && g[i] == b + WL_CAVE + 8 * i) ours++;
+        else if (ok) ok = g[i] == b + WL_PLT0 || g[i] == b + wl_func[i] + 1;     /* unresolved or resolved */
+    }
+    if (ok && in && ours == 6) r = 0;
+    else if (ok && !apply) r = 1;
+    else if (ok) {
+        if (!in && (pwrite(fd, want, sizeof want, b + WL_CAVE) != (ssize_t)sizeof want ||
+                    pread(fd, have, sizeof have, b + WL_CAVE) != (ssize_t)sizeof have || memcmp(have, want, sizeof want))) ok = 0;
+        for (int i = 0; ok && i < 6; i++) {
+            uint32_t v = b + WL_CAVE + 8 * i, back;
+            if (g[i] == v) continue;
+            ok = pwrite(fd, &v, 4, b + wl_got[i]) == 4 && pread(fd, &back, 4, b + wl_got[i]) == 4 && back == v;
+        }
+        r = ok ? 0 : -1;
+    }
+    if (fd >= 0) close(fd);
+    free(file);
+    return r;
+}
+/* our side of the lock: flock on the same file. WAITMS: how long to keep trying (in 50 ms steps, the suspend
+ * warnings still watched by nap); 0 is one try. 0 got it (or had it), -1 not. */
+static int lockfd = -1;
+static int nap(int ms);
+static int wlock(int waitms) {
+    if (lockfd >= 0) return 0;
+    int fd = open(WLANLIB, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    for (int t = 0;; t += 50) {
+        if (!flock(fd, LOCK_EX | LOCK_NB)) { lockfd = fd; return 0; }
+        if (errno != EWOULDBLOCK && errno != EINTR) break;
+        if (t >= waitms || (waitms > 200 && nap(50))) break;
+        if (waitms <= 200) msleep(50);
+    }
+    close(fd);
+    return -1;
+}
+static void wunlock(void) { if (lockfd >= 0) { close(lockfd); lockfd = -1; } }
+/* the chip's power pin (port 1, pin 4: GPIO block 0xf2910000, port 1's input register at +0x140, bit 4): 1 on,
+ * 0 off, -1 unknown. Sony's staged start (wifiPowerOn first, the drivers in a later message) leaves it on with no
+ * driver loaded yet. */
+static int chippower(void) {
+    static volatile uint32_t *gp;
+    if (!gp) {
+        int fd = open("/dev/mem", O_RDONLY | O_SYNC | O_CLOEXEC);
+        void *m = fd >= 0 ? mmap(0, 4096, PROT_READ, MAP_SHARED, fd, 0xf2910000) : MAP_FAILED;
+        if (fd >= 0) close(fd);
+        if (m == MAP_FAILED) return -1;
+        gp = m;
+    }
+    return !!(gp[0x140 / 4] & 0x10);
 }
 
 /* ---- Sony's own Wi-Fi ---- */
@@ -1005,9 +1133,15 @@ static int nap(int ms) {
 static struct { int on, power, mods, ifup, flag; pid_t wpa, sshd, mdns, pumpd, pumpc; char oldhost[65], host[64], hotplug[256]; time_t pumpat, sshdat, mdnsat, failat; int ps, half; } st;
 static int logfd = -1;
 
-/* FAST: a suspend is coming (some 0.5 s left): no polite stops, no waits */
+static int gone(void);
+static void forget(void);
+/* FAST: a suspend is coming (some 0.5 s left): no polite stops, no waits (150 ms for the lock at most) */
 static void down2(int fast) {
     if (!st.on) return;
+    /* the lock: not while Sony's start or stop runs. FAST (a suspend coming) waits 150 ms at most, then goes on
+     * anyway; otherwise 5 s. Sony's stop may have taken ours down meanwhile: then only our programs are left. */
+    if (wlock(fast ? 150 : 5000) && logfd >= 0) dprintf(logfd, "a7ssh: down without the lock\n");
+    if (!fast && gone()) { forget(); wunlock(); return; }
     /* Sony's flag back first: from here on its startWlan loads the drivers again, and its suspend step doesn't
      * take them down at the same time as we do */
     if (st.flag) { setwlanflag(1, 0); st.flag = 0; }
@@ -1032,14 +1166,15 @@ static void down2(int fast) {
     if (!fast) msleep(200);
     int bad = 0;
     if (fast) {                    /* only what a suspend can't stand; the rest when half is seen (the loop) */
-        if (rmmod("ath6kl_sdio")) bad = 1;
+        if (st.mods && loaded("ath6kl_sdio") && rmmod("ath6kl_sdio")) bad = 1;
         if (st.power && poweroff()) bad = 1;
         st.power = 0;
         st.half = 1;
+        wunlock();
         if (bad) status("error down: driver or power left");
         return;
     }
-    for (int i = 3; i >= 0; i--) if (rmmod(mods[i])) bad = 1;
+    for (int i = 3; st.mods && i >= 0; i--) if (rmmod(mods[i])) bad = 1;   /* only ours: never Sony's */
     if (st.mods) writefile(HOTPLUG, st.hotplug, 0644);
     st.mods = 0;
     if (st.power && poweroff()) bad = 1;
@@ -1048,6 +1183,7 @@ static void down2(int fast) {
     st.oldhost[0] = 0;
     rmdir(WORK "/ctrl"); unlink(WORK "/wpa.conf"); rmdir(WORK);
     st.on = st.half = 0;
+    wunlock();
     if (bad) status("error down: drivers or power left");
 }
 static void down(void) { down2(0); }
@@ -1122,15 +1258,18 @@ static int up(void) {
     st.failat = time(0);
     st.on = 1;
     if (!boardok()) { down(); status("error unknown board"); return -1; }
-    for (int i = 0; i < 4; i++) if (loaded(mods[i])) { down(); status("error drivers already loaded"); return -1; }
     if (wpaconf() <= 0) { down(); status("error no saved networks"); return -1; }
+    /* the lock first (Sony's start and stop wait for it), then a fresh look: Sony may have started since the loop
+     * looked, or be half-way through its staged start (the chip on, no driver yet) */
+    int busy = wlock(3000) || sonywifi(0, 1) || chippower() != 0;
+    if (busy) { wunlock(); st.on = 0; st.failat = 0; status("waiting sony"); return -1; }
     int fl = wlanflag();                       /* 1: Sony's Wi-Fi thinks it is on */
     if (fl == 1) {
-        /* Sony sets it only once its drivers are loaded, and the loop only gets here with none loaded and no
-         * /tmp_network: a flag left set by a loop of ours that died (killed, say), which would make Sony's next
-         * Wi-Fi function skip its start and fail. Cleared; the next round starts. */
+        /* Sony sets it only once its drivers are loaded, under the lock, and none are: a flag left set by a loop
+         * of ours that died (killed, say), which would make Sony's next Wi-Fi function skip its start and fail.
+         * Cleared; the next round starts. */
         if (!setwlanflag(1, 0) && logfd >= 0) dprintf(logfd, "a7ssh: Sony's Wi-Fi flag was left set, cleared\n");
-        st.on = 0; st.failat = 0; status("waiting sony"); return -1;
+        wunlock(); st.on = 0; st.failat = 0; status("waiting sony"); return -1;
     }
     if (fl < 0) { down(); status("error libWlanResource"); return -1; }
     if (poweron()) { down(); status("error power on"); return -1; }
@@ -1156,6 +1295,7 @@ static int up(void) {
     /* from now on Sony's startWlan finds Wi-Fi started and uses ours (see the top) */
     if (setwlanflag(0, 1)) { down(); status("error libWlanResource flag"); return -1; }
     st.flag = 1;
+    wunlock();                                 /* Sony's start, waiting for the lock, now finds ours up */
     hostname(st.host, sizeof st.host);
     gethostname(st.oldhost, sizeof st.oldhost - 1);
     sethostname(st.host, strlen(st.host));
@@ -1266,6 +1406,8 @@ static int loop(void) {
     logfd = open(LOG, O_WRONLY | O_CREAT | O_APPEND, 0644);
     ploginit();
     if (logfd >= 0) dprintf(logfd, "a7ssh: print buffer %#lx (%zu bytes)%s\n", plog.addr, plog.len, plog.fd >= 0 ? "" : " not readable: only Sony's flag warns");
+    int lockok = !wlanlock(1);
+    if (logfd >= 0) dprintf(logfd, "a7ssh: lock around Sony's Wi-Fi start/stop %s\n", lockok ? "in place" : "NOT in place: no Wi-Fi");
     while (!quit) {
         struct stat ls;
         if (logfd >= 0 && !fstat(logfd, &ls) && ls.st_size > 65536) ftruncate(logfd, 0);
@@ -1273,7 +1415,12 @@ static int loop(void) {
         if (gone()) forget();                        /* before the look at Sony's Wi-Fi: that depends on st.on */
         int air = airplane(), sony = sonywifi(st.on, cycle++ % 5 == 0 || sonyseen);
         sonyseen = sony;
+        if (lockok && wlanlock(1)) {             /* every round: still in place (a GOT entry bound anew, im.elf ...) */
+            lockok = 0;
+            if (logfd >= 0) dprintf(logfd, "a7ssh: lock around Sony's Wi-Fi start/stop gone: no Wi-Fi\n");
+        }
         if (mono() < holdoff) status("waiting suspend");          /* first: nothing slow while a suspend comes */
+        else if (!lockok) { down(); status("error wlanlock"); }
         else if (sony) { if (st.on) tend(); else status("waiting sony"); }  /* Sony uses ours: leave it be */
         else if (!cfg.nkeys) { down(); status("nokeys"); }
         else if (air != 0) { down(); status(air < 0 ? "waiting airplane (unknown)" : "waiting airplane"); }
@@ -1295,7 +1442,7 @@ static int loop(void) {
 }
 
 static const char usage[] =
-    "usage: liba7ssh.so --run [INI] | --down | --airplane | --session SFTP SHELL | --help\n"
+    "usage: liba7ssh.so --run [INI] | --down | --airplane | --lockstatus | --session SFTP SHELL | --help\n"
     "\n"
     "The SSH/SFTP service of a7hacks, run as root by the app while A7HACKS.INI's [ssh] says enabled = on:\n"
     "  --run       the loop: Wi-Fi and Dropbear up while airplane mode is off and Sony's own Wi-Fi isn't in use,\n"
@@ -1303,6 +1450,8 @@ static const char usage[] =
     "              SIGTERM: everything down, then it ends. INI: another file than " INI " (tests)\n"
     "  --down      takes down what a loop that died left behind (drivers, chip power); only with no loop running\n"
     "  --airplane  prints airplane mode as im.elf has it (on, off or unknown)\n"
+    "  --lockstatus  whether the lock around Sony's Wi-Fi start/stop is in place, or could be (writes nothing);\n"
+    "              the Wi-Fi chip's power pin\n"
     "  --mdns      HOST PORT: the mDNS responder on " IFACE " (HOST.local, _ssh._tcp, _sftp-ssh._tcp); the loop's child\n"
     "  --session   one SSH session, Dropbear's forced command: sftp or a shell (SSH_ORIGINAL_COMMAND), each off,\n"
     "              ro or rw\n"
@@ -1323,6 +1472,12 @@ static const char usage[] =
 int main(int argc, char **argv) {
     if ((argc == 2 || argc == 3) && !strcmp(argv[1], "--run")) { if (argc == 3) ini = argv[2]; return loop(); }
     if (argc == 4 && !strcmp(argv[1], "--mdns")) return mdns(argv[2], argv[3]);
+    if (argc == 2 && !strcmp(argv[1], "--lockstatus")) {
+        int w = wlanlock(0), p = chippower();
+        printf("lock wrapper: %s\nchip power pin: %s\n", w == 0 ? "in place" : w == 1 ? "not in place (can be put in)" : "can't be put in (something unexpected)",
+               p < 0 ? "unknown" : p ? "on" : "off");
+        return w < 0;
+    }
     if (argc == 4 && !strcmp(argv[1], "--session")) return session(argv[2], argv[3]);
     if (argc == 2 && !strcmp(argv[1], "--airplane")) { int a = airplane(); puts(a < 0 ? "unknown" : a ? "on" : "off"); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--down")) {

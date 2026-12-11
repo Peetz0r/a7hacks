@@ -5,16 +5,20 @@ from ocr import split, components
 import os
 # the font the lettering is drawn in (use_font); by default the app's own copy of Comic Relief Bold
 COMIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../app/src/main/assets/fonts/ComicRelief-Bold.ttf')
-def use_font(path):
-    global COMIC
+# the regular weight, for the edit box's character sheets (grid lines: lettering.py)
+REGULAR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../app/src/main/assets/fonts/ComicRelief-Regular.ttf')
+def use_font(path, regular=None):
+    global COMIC, REGULAR
     COMIC = path; _f.clear(); _ref.clear()
+    if regular: REGULAR = regular
 SS = 4
 SHADOW = True; LEVELS = 16       # style knobs: soft outer shadow; grey/alpha steps used in redrawn areas
 XH = set('acemnorsuvwxz'); DESC = set('gjpqy'); SMALL = set('+-/%.\u00b1')
 _f = {}
-def font(px):
-    if px not in _f: _f[px] = ImageFont.truetype(COMIC, px)
-    return _f[px]
+def font(px, path=None):
+    path = path or COMIC
+    if (path, px) not in _f: _f[path, px] = ImageFont.truetype(path, px)
+    return _f[path, px]
 _ref = {}
 def refh(kind):
     """ink height of a reference char at size 1000: 'cap' (H), 'x' (x)"""
@@ -22,8 +26,8 @@ def refh(kind):
         c = 'H' if kind == 'cap' else 'x'
         a, _ = ink(c, 1000); _ref[kind] = a.shape[0]
     return _ref[kind]
-def ink(text, size):
-    f = font(size); asc, desc = f.getmetrics()
+def ink(text, size, path=None):
+    f = font(size, path); asc, desc = f.getmetrics()
     W = int(f.getlength(text)) + 2 * size; H = asc + desc + 2 * size
     im = Image.new('L', (W, H), 0); ImageDraw.Draw(im).text((size, size), text, font=f, fill=255)
     a = np.array(im, float) / 255; ys, xs = np.nonzero(a > 0.01)
@@ -54,6 +58,26 @@ BOX_CUT = 2                         # the cut-out is the '!' this many pixels wi
 BOX_BAR = 3                         # pixels of box left between the stem's and the dot's cut-outs
 BOX_FOR = 42                        # ... both for a box this high, and in proportion for others (but at least
                                     # 3 pixels between the cut-outs: the edge goes into both)
+def cells(shape, grid):
+    """Comic coverage (1x, 0..1) for a character sheet (a grid line): each character in the regular weight at the
+    size that gives Sony's cap height, on its row's baseline, centred in its cell, narrowed only where it is wider
+    than the cell less a pixel each side"""
+    H, W = shape
+    cov = np.zeros((H * SS, W * SS))
+    capref, _ = ink('H', 1000, REGULAR)
+    size = max(6, int(round(1000 * grid['cap'] * SS / capref.shape[0])))
+    for ch, x0, x1, base in grid['cells']:
+        a, bl = ink(ch, size, REGULAR)
+        room = (x1 - x0 - 2) * SS
+        w = a.shape[1]
+        if w > room:
+            w = max(1, room)
+            a = np.array(Image.fromarray((a * 255).astype(np.uint8)).resize((w, a.shape[0]), Image.LANCZOS), float) / 255
+        Xi = int(round((x0 + x1) / 2 * SS - w / 2)); Y = int(round(base * SS - bl))
+        ys, xs = slice(max(0, Y), min(H * SS, Y + a.shape[0])), slice(max(0, Xi), min(W * SS, Xi + w))
+        if ys.stop > ys.start and xs.stop > xs.start:
+            cov[ys, xs] = np.maximum(cov[ys, xs], a[ys.start - Y:ys.stop - Y, xs.start - Xi:xs.stop - Xi])
+    return cov.reshape(H, SS, W, SS).mean(axis=(1, 3))
 def isbox(c):
     """Sony's warning sign, a light box with a '!' cut out of it: read as '!', but as wide as it is high"""
     return c[4] == '!' and c[2] - c[0] >= 0.6 * (c[3] - c[1])
@@ -210,7 +234,7 @@ def redraw(p, line):
             clear0 = E & (a0 < 8); K[:, clear0] = 0; a[clear0] = 0
         occ = (a >= 4) & ~D3
         bx = line['boxes']; fr = tuple(line['span']) if line.get('span') else freespan(occ, min(b[1] for b in bx), max(b[3] for b in bx), min(b[0] for b in bx), max(b[2] for b in bx), p.shape[1])
-        C = coverage(p.shape, [b[:5] for b in bx], fr)
+        C = cells(p.shape, line['grid']) if line.get('grid') else coverage(p.shape, [b[:5] for b in bx], fr)
         O = ndimage.grey_dilation(C, size=(3, 3)); S2 = ndimage.grey_dilation(C, size=(5, 5))
         O[others] = 0; S2[others] = 0                          # no edge or shadow over a neighbouring light shape
         # paint shadow, edge, fill (alpha 0..1, colour 0..15) over what is there
@@ -236,7 +260,7 @@ def redraw(p, line):
         inside = ndimage.binary_fill_holes(ndimage.binary_dilation(M, iterations=2) | ((a >= 8) & (g >= 9)))
         occ = ~inside
         fr = tuple(line['span']) if line.get('span') else freespan(occ, min(b[1] for b in bx), max(b[3] for b in bx), min(b[0] for b in bx), max(b[2] for b in bx), p.shape[1], margin=False)
-        C = coverage(p.shape, [b[:5] for b in bx], fr)
+        C = cells(p.shape, line['grid']) if line.get('grid') else coverage(p.shape, [b[:5] for b in bx], fr)
         K = np.stack([K[c] * (1 - C) + fg[c] * C for c in range(3)]); a = np.maximum(a, 15 * C)
     touched = (np.abs(K - K0) > 1e-3).any(axis=0) | (np.abs(a - a0) > 1e-3)     # pixels we changed (the others stay exactly)
     if LEVELS < 16:

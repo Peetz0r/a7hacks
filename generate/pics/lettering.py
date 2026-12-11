@@ -17,6 +17,9 @@ FORMAT = {
             "two letters that touch)",
     'span': "(optional) [x0, x1]: the columns the new lettering may take, where it isn't the free room "
             "around the line",
+    'grid': "(instead of boxes) a character sheet, every cell drawn again in the regular weight: {x0, y0, cw, ch "
+            "(cell size), cols, chars (in cell order; a space is left blank), base (the baseline in a cell), cap "
+            "(the cap height)}. All its shapes are erased at once.",
 }
 
 def key(r): return '%s %x' % (r['fn'], r['res'])
@@ -25,12 +28,33 @@ def load(path=PATH):
     """{key: lines} as in the file"""
     with open(path) as f: return json.load(f)['pictures']
 
+def grid(p, l):
+    """a grid line (a character sheet, see FORMAT) as render.py takes it: every shape of the sheet to erase, and the
+    cells to draw"""
+    from ocr import components
+    g = l['grid']
+    shapes = {}
+    for c in components(p, l['light']):
+        k = (int(((c['y0'] + c['y1']) / 2 - g['y0']) // g['ch']), int(((c['x0'] + c['x1']) / 2 - g['x0']) // g['cw']))
+        shapes.setdefault(k, []).append(c)
+    boxes, mbox, cl = [], [], []
+    for i, ch in enumerate(g['chars']):
+        row, col = divmod(i, g['cols'])
+        x0, y0 = g['x0'] + col * g['cw'], g['y0'] + row * g['ch']
+        cs = shapes.get((row, col), [])
+        if cs:
+            boxes.append((min(c['x0'] for c in cs), min(c['y0'] for c in cs), max(c['x1'] for c in cs), max(c['y1'] for c in cs), ch))
+            mbox += [(c['x0'], c['y0'], c['x1'], c['y1']) for c in cs]
+        if ch != ' ': cl.append((ch, x0, x0 + g['cw'], y0 + g['base']))
+    return dict(text=l.get('text'), light=l['light'], boxes=boxes, mbox=mbox, span=None, grid=dict(cap=g['cap'], cells=cl))
+
 def by_hash(pictures, cat):
     """{picture hash: its lines, as render.py takes them}, for every picture in cat with lines in pictures"""
     want = {}
     for r in cat:
         L = pictures.get(key(r))
-        if L: want.setdefault(r['h_'], [dict(l, boxes=[tuple(b) for b in l['boxes']],
+        if L and any('grid' in l for l in L): want.setdefault(r['h_'], [grid(r['pic'], l) for l in L])
+        elif L: want.setdefault(r['h_'], [dict(l, boxes=[tuple(b) for b in l['boxes']],
                                              mbox=[tuple(m) for m in l['mbox']] if 'mbox' in l else None,
                                              span=tuple(l['span']) if 'span' in l else None) for l in L])
     return want

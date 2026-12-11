@@ -17,7 +17,7 @@ Everything below follows from one fact: the camera draws its lettering in three 
 | What it is | a font: the characters as outlines | a font too: each icon is one "character", drawn as outlines | bitmaps: fixed pixels, packed |
 | How many | 1406 characters; 376 outlines replaced (the accented letters are built from those, and follow) | 1366 icons; 789 with new lettering | 8971 pictures in the four files; lettering redrawn in 3636, and 5301 changed in all (with the colour) |
 | How the letters are found | not needed: every character *is* a letter | the outlines are split into shapes, and the shapes that look like letters (and stand in a row) count | from the pixels: shapes compared with fonts, read again by Tesseract, checked by hand; the result is a list |
-| How they are changed | each character's outline replaced by Comic Relief Regular's | the letter shapes inside an icon replaced by Comic Relief Bold's, the rest of the icon kept | the old letters erased and new ones drawn in Comic Relief Bold, in pixels, and the accent colour turned |
+| How they are changed | each character's outline replaced by Comic Relief Regular's | the letter shapes inside an icon replaced by Comic Relief Bold's, the rest of the icon kept | the old letters erased and new ones drawn in Comic Relief Bold (the text box's character sheets in Regular), in pixels, and the accent colour turned |
 | Goes into | `native/fontpatch.h` | `native/fontpatch.h` | `native/picpatch.h` |
 
 Icons and pictures can look alike on screen (both are small symbols with letters in them), but on the inside
@@ -176,6 +176,14 @@ erases the letters (filling in from the background around them) and draws the ne
 * with the same fill, edge and shadow.
 
 Sony's warning sign becomes a rounded box of the same size with the new font's "!" cut out.
+
+Two pictures are not labels but **character sheets**: `image_cmn_43.uxc` `205d49a` (light letters) and `205d4d2`
+(dark letters) hold every ASCII character from `!` to `~`, plus `¥`, each in its own 22×42-pixel cell of a 16×6
+grid. The camera's text box (Edit Device Name, and other places where text is typed) builds what it shows by
+cutting characters out of these sheets, one cell each. In `lettering.json` they are a `grid` instead of lines:
+all their shapes are erased at once, and every cell is drawn again in Comic Relief **Regular** (text, like the
+UI font, not a label), at Sony's cap height and baseline, centred in its cell and only narrowed where a
+character is wider than the cell. Every character is drawn, the plain bars (`1`, `I`, `l`, `|`) too.
 
 ### The accent colour
 

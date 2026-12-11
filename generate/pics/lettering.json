@@ -6,7 +6,8 @@
   "light": "true: light lettering on dark, false: dark on light",
   "boxes": "[x0, y0, x1, y1, character] per character, in the picture's pixels (x1, y1 not included)",
   "mbox": "(optional) the shapes to erase as [x0, y0, x1, y1], where they aren't the boxes (an i's dot, two letters that touch)",
-  "span": "(optional) [x0, x1]: the columns the new lettering may take, where it isn't the free room around the line"
+  "span": "(optional) [x0, x1]: the columns the new lettering may take, where it isn't the free room around the line",
+  "grid": "(instead of boxes) a character sheet, every cell drawn again in the regular weight: {x0, y0, cw, ch (cell size), cols, chars (in cell order; a space is left blank), base (the baseline in a cell), cap (the cap height)}. All its shapes are erased at once."
 },
 "pictures": {
 "image_cmn_43.uxc 205c010": [{"text": "16:9", "light": false, "boxes": [[6, 7, 12, 25, "1"], [14, 7, 24, 25, "6"], [26, 9, 29, 23, ":"], [31, 7, 41, 25, "9"]]}],
@@ -1647,7 +1648,7 @@
 "image_cmn_43.uxc 205d484": [{"text": "PEAK", "light": true, "boxes": [[8, 10, 17, 27, "P"], [21, 10, 30, 27, "E"], [34, 10, 47, 27, "A"], [50, 10, 61, 27, "K"]]}],
 "image_cmn_43.uxc 205d489": [{"text": "3.7M", "light": true, "boxes": [[9, 19, 21, 40, "3"], [24, 35, 28, 40, "."], [32, 19, 43, 40, "7"], [47, 22, 63, 40, "M"]]}],
 "image_cmn_43.uxc 205d495": [{"text": "VGA", "light": true, "boxes": [[3, 9, 16, 31, "V"], [17, 9, 29, 31, "G"], [31, 9, 44, 31, "A"]]}],
-"image_cmn_43.uxc 205d49a": [{"text": "XYZ", "light": true, "boxes": [[179, 131, 195, 160, "X"], [201, 131, 217, 160, "Y"], [224, 131, 238, 160, "Z"]]}, {"text": "0123456789", "light": true, "boxes": [[4, 47, 18, 76, "0"], [27, 47, 35, 76, "1"], [48, 47, 62, 76, "2"], [69, 47, 84, 76, "3"], [92, 47, 107, 76, "4"], [114, 47, 128, 76, "5"], [136, 46, 150, 76, "6"], [159, 47, 172, 76, "7"], [180, 47, 194, 76, "8"], [202, 47, 216, 76, "9"]]}],
+"image_cmn_43.uxc 205d49a": [{"text": "the edit box's character sheet (Edit Device Name and other text entry)", "light": true, "grid": {"x0": 0, "y0": 0, "cw": 22, "ch": 42, "cols": 16, "chars": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~¥", "base": 34, "cap": 29}}],
 "image_cmn_43.uxc 205d4a6": [{"text": "4.2M", "light": true, "boxes": [[2, 9, 13, 31, "4"], [16, 26, 19, 31, "."], [22, 9, 32, 31, "2"], [36, 15, 48, 31, "M"]]}],
 "image_cmn_43.uxc 205d4ab": [{"text": "WPS", "light": true, "boxes": [[13, 8, 30, 26, "W"], [32, 8, 43, 26, "P"], [44, 7, 56, 27, "S"]]}],
 "image_cmn_43.uxc 205d4af": [{"text": "11", "light": false, "boxes": [[23, 10, 31, 31, "1"], [42, 10, 50, 31, "1"]]}],
@@ -1658,7 +1659,7 @@
 "image_cmn_43.uxc 205d4c3": [{"text": "5.0M", "light": true, "boxes": [[3, 9, 12, 31, "5"], [16, 26, 19, 31, "."], [22, 9, 33, 31, "0"], [36, 15, 48, 31, "M"]]}],
 "image_cmn_43.uxc 205d4c5": [{"text": "6.5M", "light": true, "boxes": [[2, 9, 13, 31, "6"], [16, 26, 19, 31, "."], [23, 9, 32, 31, "5"], [36, 15, 48, 31, "M"]]}],
 "image_cmn_43.uxc 205d4cb": [{"text": "3.2M", "light": true, "boxes": [[3, 9, 12, 31, "3"], [16, 26, 19, 31, "."], [22, 9, 32, 31, "2"], [36, 15, 48, 31, "M"]]}],
-"image_cmn_43.uxc 205d4d2": [{"text": "XYZ", "light": false, "boxes": [[179, 131, 195, 160, "X"], [201, 131, 217, 160, "Y"], [224, 131, 239, 160, "Z"]]}, {"text": "0123456789", "light": false, "boxes": [[4, 46, 18, 76, "0"], [27, 47, 35, 76, "1"], [48, 46, 62, 76, "2"], [69, 46, 84, 77, "3"], [92, 47, 107, 76, "4"], [114, 47, 128, 77, "5"], [136, 46, 150, 77, "6"], [158, 47, 172, 76, "7"], [180, 46, 194, 77, "8"], [202, 46, 216, 76, "9"]]}],
+"image_cmn_43.uxc 205d4d2": [{"text": "the edit box's character sheet (Edit Device Name and other text entry)", "light": false, "grid": {"x0": 0, "y0": 0, "cw": 22, "ch": 42, "cols": 16, "chars": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~¥", "base": 34, "cap": 29}}],
 "image_cmn_43.uxc 205d4e0": [{"text": "2.3M", "light": true, "boxes": [[2, 9, 12, 31, "2"], [16, 26, 19, 31, "."], [23, 9, 32, 31, "3"], [36, 15, 48, 31, "M"]]}],
 "image_cmn_43.uxc 205d564": [{"text": "85", "light": true, "boxes": [[20, 31, 29, 45, "8"], [31, 31, 38, 45, "5"]]}],
 "image_cmn_43.uxc 205d567": [{"text": "OFF", "light": true, "boxes": [[18, 33, 31, 52, "O"], [33, 34, 42, 51, "F"], [44, 34, 53, 51, "F"]]}, {"text": "CINEMA", "light": true, "boxes": [[4, 9, 12, 27, "C"], [14, 10, 17, 27, "I"], [19, 10, 29, 27, "N"], [31, 10, 39, 27, "E"], [40, 10, 53, 27, "M"], [55, 10, 66, 27, "A"]]}],

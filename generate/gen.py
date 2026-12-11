@@ -12,7 +12,8 @@ HELP = """usage: python3 gen.py COMMAND [options]
   fonts      fontpatch.h: the camera's UI font (Univers) and the lettering in its icon font, in another font;
              the same for Android's fonts (its Univers is the same; Roboto Bold; its older icon font)
   pictures   picpatch.h: the lettering in the camera's pictures (pics/lettering.json) drawn again in the bold
-             font, and which pictures take the accent colour (its hue is chosen on the camera)
+             font (the edit box's character sheets in the regular one), and which pictures take the accent colour
+             (its hue is chosen on the camera)
   sheets     before/after sheets for checking by eye: the icons changed, and some pictures as the camera makes
              them with --hue (--all: every picture, and the icon font's groups of shapes, for corrections in
              icons/fixshapes.json)
@@ -121,7 +122,7 @@ def pictures_setup(a, need=()):
     cam = Camera(a.camera, need=PICTURES + list(need))
     uxc.APP = cam.folder
     hue.setup(a.hue)
-    render.use_font(a.bold)
+    render.use_font(a.bold, a.font)
     print('reading the pictures ...')
     cat = uxc.catalogue(PICTURES)
     return cam, cat, lettering.load(a.lettering or lettering.PATH)

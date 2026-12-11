@@ -1,16 +1,19 @@
 #!/bin/sh
 # Builds the SSH service for the camera: its loop (a7ssh.c), Dropbear (the server only) and OpenSSH's sftp-server,
 # the last two from the submodules native/dropbear and native/openssh-portable; static ARM binaries (musl, zig cc).
+# Plus devname.c, which reads the device name through Sony's own libraries: dynamic, for the camera's glibc 2.11.
 set -e
 
 usage() {
 	cat <<'EOF'
 usage: build.sh [--help] OUTDIR WORKDIR
 
-Builds liba7ssh.so (the service loop, native/ssh/a7ssh.c), libdropbear.so (Dropbear's server) and
-libsftpserver.so (OpenSSH's sftp-server) for the camera into OUTDIR, configuring and compiling out of tree in
-WORKDIR (so the submodules stay untouched). All three are static ARM executables linked against musl by zig cc;
-the lib*.so names are only so that Android installs them from the APK next to the app. Dropbear gets its options from native/ssh/localoptions.h.
+Builds liba7ssh.so (the service loop, native/ssh/a7ssh.c), libdropbear.so (Dropbear's server),
+libsftpserver.so (OpenSSH's sftp-server) and liba7devname.so (native/ssh/devname.c) for the camera into OUTDIR,
+configuring and compiling out of tree in WORKDIR (so the submodules stay untouched). The first three are static
+ARM executables linked against musl by zig cc; liba7devname.so is linked against the camera's own glibc 2.11 (zig
+makes the stubs), as it opens Sony's libbackup.so at run time. The lib*.so names are only so that Android installs
+them from the APK next to the app. Dropbear gets its options from native/ssh/localoptions.h.
 
 zig: $ZIG if set, else zig from PATH (Fedora: the zig package). The camera's kernel is Linux 3.0, which musl
 and both programs support: no seccomp sandbox (needs 3.5), and getrandom() (3.17) falls back to /dev/urandom.
@@ -76,10 +79,12 @@ make -j"$jobs" PROGRAMS=dropbear > make.log 2>&1 || { tail -20 make.log >&2; exi
 # the service loop
 cd "$work"
 $cc -Os -static -Wall -Werror -o a7ssh "$here/a7ssh.c"
+$zig cc -target arm-linux-gnueabi.2.11 -mcpu=cortex_a5-neon -Os -Wall -Werror -o devname "$here/devname.c" -ldl
 
 # llvm-strip (zig objcopy can't strip these yet)
 strip=$(command -v llvm-strip || command -v strip)
 "$strip" -o "$out/libsftpserver.so" "$work/openssh/sftp-server"
 "$strip" -o "$out/libdropbear.so" "$work/dropbear/dropbear"
 "$strip" -o "$out/liba7ssh.so" "$work/a7ssh"
-ls -l "$out/liba7ssh.so" "$out/libdropbear.so" "$out/libsftpserver.so"
+"$strip" -o "$out/liba7devname.so" "$work/devname"
+ls -l "$out/liba7ssh.so" "$out/libdropbear.so" "$out/libsftpserver.so" "$out/liba7devname.so"

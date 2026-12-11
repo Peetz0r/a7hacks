@@ -92,6 +92,7 @@
 #define DROPBEAR LIBDIR "libdropbear.so"
 #define SFTPSERVER LIBDIR "libsftpserver.so"
 #define SELF LIBDIR "liba7ssh.so"
+#define DEVNAME LIBDIR "liba7devname.so"           /* prints the camera's device name (native/ssh/devname.c) */
 #define INI "/android/storage/sdcard0/A7HACKS.INI"
 #define STATUS "/android/dev/a7hacks.sh"
 #define LOG "/android/dev/a7hacks.sh.log"
@@ -107,7 +108,7 @@
 #define MAXKEYS 16
 static struct {
     int enabled, sftp, shell, port;     /* sftp, shell: OFF, RO or RW */
-    char listen[64], hostname[64];
+    char listen[64];
     char *keys[MAXKEYS];
     int nkeys;
 } cfg;
@@ -135,7 +136,7 @@ static void readcfg(void) {
     for (int i = 0; i < cfg.nkeys; i++) free(cfg.keys[i]);
     memset(&cfg, 0, sizeof cfg);
     cfg.sftp = RO; cfg.shell = OFF; cfg.port = 22;
-    strcpy(cfg.listen, "any"); strcpy(cfg.hostname, "a7");
+    strcpy(cfg.listen, "any");
     FILE *f = fopen(ini, "r");
     if (!f) return;
     char line[2048];
@@ -154,7 +155,6 @@ static void readcfg(void) {
         else if (!strcasecmp(k, "shell")) cfg.shell = mode(v, OFF);
         else if (!strcasecmp(k, "port")) { int p = atoi(v); if (p > 0 && p < 65536) cfg.port = p; }
         else if (!strcasecmp(k, "listen") && *v && strlen(v) < sizeof cfg.listen) strcpy(cfg.listen, v);
-        else if (!strcasecmp(k, "hostname") && *v && strlen(v) < sizeof cfg.hostname) strcpy(cfg.hostname, v);
         else if (!strcasecmp(k, "key") && *v && cfg.nkeys < MAXKEYS && !strchr(v, '"')) cfg.keys[cfg.nkeys++] = strdup(v);
     }
     fclose(f);
@@ -766,7 +766,7 @@ static int nap(int ms) {
     }
     return susp ? -1 : 0;
 }
-static struct { int on, power, mods, ifup, flag; pid_t wpa, sshd, pumpd, pumpc; char oldhost[65], hotplug[256]; time_t pumpat, sshdat, failat; int ps, half; } st;
+static struct { int on, power, mods, ifup, flag; pid_t wpa, sshd, pumpd, pumpc; char oldhost[65], host[64], hotplug[256]; time_t pumpat, sshdat, failat; int ps, half; } st;
 static int logfd = -1;
 
 /* FAST: a suspend is coming (some 0.5 s left): no polite stops, no waits */
@@ -832,6 +832,31 @@ static void forget(void) {
     if (logfd >= 0) dprintf(logfd, "a7ssh: Sony's Wi-Fi took ours down\n");
 }
 /* pump's daemon (it forks off on its own): its pid, for a fast stop */
+/* the host name: the camera's device name (Edit Device Name; liba7devname) as one DNS label:
+ * letters and digits as they are, every run of anything else one '-', none at either end, at most 63 */
+static void hostname(char *out, size_t n) {
+    char raw[128] = "";
+    int fd[2];
+    if (!pipe(fd)) {
+        char *a[] = {DEVNAME, 0};
+        pid_t p = spawn(a, fd[1]);
+        close(fd[1]);
+        ssize_t k, got = 0;
+        while (got < (ssize_t)sizeof raw - 1 && (k = read(fd[0], raw + got, sizeof raw - 1 - got)) > 0) got += k;
+        close(fd[0]);
+        int ws;
+        if (p < 0 || waitpid(p, &ws, 0) != p || !WIFEXITED(ws) || WEXITSTATUS(ws)) got = 0;
+        raw[got] = 0;
+    }
+    size_t j = 0;
+    for (const char *c = raw; *c && *c != '\n' && j + 1 < n && j < 63; c++) {
+        if ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9')) out[j++] = *c;
+        else if (j && out[j - 1] != '-') out[j++] = '-';
+    }
+    while (j && out[j - 1] == '-') j--;
+    out[j] = 0;
+    if (!j) snprintf(out, n, "ILCE-7M2");
+}
 static pid_t pumpdaemon(void) {
     DIR *d = opendir("/proc");
     if (!d) return 0;
@@ -892,8 +917,9 @@ static int up(void) {
     /* from now on Sony's startWlan finds Wi-Fi started and uses ours (see the top) */
     if (setwlanflag(0, 1)) { down(); status("error libWlanResource flag"); return -1; }
     st.flag = 1;
+    hostname(st.host, sizeof st.host);
     gethostname(st.oldhost, sizeof st.oldhost - 1);
-    sethostname(cfg.hostname, strlen(cfg.hostname));
+    sethostname(st.host, strlen(st.host));
     char *a[] = {"/usr/bin/wpa_supplicant", "-Dnl80211", "-i" IFACE, "-c" WORK "/wpa.conf", 0};
     st.wpa = spawn(a, -1);
     st.pumpat = st.sshdat = st.failat = 0;
@@ -928,7 +954,7 @@ static void tend(void) {
     }
     if (st.pumpc <= 0 && fl >= 0 && (fl & IFF_RUNNING) && !has4 && now - st.pumpat >= 30) {
         st.pumpat = now;
-        char *a[] = {"/usr/sbin/pump", "-i", IFACE, "-h", cfg.hostname, "-d", 0};
+        char *a[] = {"/usr/sbin/pump", "-i", IFACE, "-h", st.host, "-d", 0};
         st.pumpc = spawn(a, -1);
     }
     if (has4 || has6) status("up%s%s%s%s%s", has4 ? " " : "", v4, has6 ? " " : "", v6, st.ps ? " (power saving on)" : "");
@@ -1037,13 +1063,13 @@ static const char usage[] =
     "[ssh] in A7HACKS.INI (a # starts a comment):\n"
     "  enabled = on|off      the service (default off)\n"
     "  sftp = off|ro|rw      SFTP; ro: nothing written (default ro)\n"
-    "  shell = off|ro|rw     a root shell (and ssh a7 COMMAND); ro: the card and the flash read-only for it\n"
+    "  shell = off|ro|rw     a root shell (and ssh HOST COMMAND); ro: the card and the flash read-only for it\n"
     "                        (default off). Ro guards against mistakes, it is no lock: root can remount rw\n"
     "  key = ssh-ed25519 ... a public key allowed in as root; one line per key\n"
     "  listen = any|ADDRESS  the address Dropbear listens on (default any)\n"
     "  port = 22             its port\n"
-    "  hostname = a7         the camera's host name (DHCP)\n"
     "Wi-Fi: the networks saved in the camera's own Wi-Fi menu. Host key: " HOSTKEY " (made once).\n"
+    "Host name (DHCP, mDNS): the camera's device name (Edit Device Name), letters and digits, the rest '-'.\n"
     "\n"
     "This help text was written by an LLM\n";
 

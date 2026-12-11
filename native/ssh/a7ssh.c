@@ -52,6 +52,10 @@
  * before writing (the file's hash, the code in memory, the tail and the word as the file has them, the GOT entries
  * unresolved or resolved), and again every round; without the lock in place there is no Wi-Fi. Tested on the
  * emulator (its library at other offsets): the race that gave the System Error at once, 16 times without a fault.
+ * Leftovers: "Sony took ours down" (gone) is the flag back at 0 while we had set it, never just a driver missing
+ * (our own suspend teardown unloads ath6kl_sdio first; taking that for Sony's doing once left the other drivers
+ * loaded, and Sony's next start ended in a System Error). And drivers, chip power or a set flag that a dead loop
+ * left behind, with no Sony session, are cleaned up after 10 s (leftovers).
  * The earlier way, Sony's "Wi-Fi resource busy" inhibit factor 0x69f, is gone: Display MAC Address ignored it, and
  * Send to Smartphone hung at "Accessing..." behind it.
  * Suspend (the camera switched off, warm; also its automatic power off, an empty battery ...): it must not happen
@@ -474,6 +478,7 @@ static int chippower(void) {
  * stopWlan unloads them one by one), or (only with PROCS, every 10 s: a look through all of /proc costs) one of its
  * processes */
 static int loaded(const char *name);
+static int sonywifiprocs(void);
 static int sonywifi(int ours, int procs) {
     static const char *const drv[] = {"cfg80211", "mmc_core", "mmcioWrapper", "ath6kl_sdio"};
     char *m = readfile("/proc/1/mounts", 0);
@@ -481,7 +486,11 @@ static int sonywifi(int ours, int procs) {
     free(m);
     for (int i = 0; !ours && !busy && i < 4; i++) busy = loaded(drv[i]);
     if (busy) return 1;
-    if (!procs) return 0;
+    return procs && sonywifiprocs();
+}
+/* one of Sony's Wi-Fi processes runs (a look through all of /proc) */
+static int sonywifiprocs(void) {
+    int busy = 0;
     DIR *d = opendir("/proc");
     if (!d) return 0;
     struct dirent *e;
@@ -1189,7 +1198,65 @@ static void down2(int fast) {
 static void down(void) { down2(0); }
 /* Sony's stopWlan took our Wi-Fi down at the end of one of its functions (interfaces, drivers, power, its flag):
  * only our own programs and state are left to clean up */
-static int gone(void) { return st.on && st.mods && (!loaded("ath6kl_sdio") || !if_nametoindex(IFACE)); }
+/* Sony's stopWlan clears its flag as its last step, and only our own way down clears it otherwise (st.flag first):
+ * so the flag at 0 while we had set it, and our driver or interface gone, is Sony's doing. (Not ath6kl_sdio gone
+ * alone: our suspend teardown unloads that one first, and the rest must still go.) */
+static int gone(void) { return st.on && st.mods && st.flag && wlanflag() == 0 && (!loaded("ath6kl_sdio") || !if_nametoindex(IFACE)); }
+/* a dead loop's programs: wpa_supplicant, pump (its socket was in that loop's namespace), the mDNS responder,
+ * Dropbear */
+static void orphans(void) {
+    DIR *d = opendir("/proc");
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        if (!isdigit((unsigned char)e->d_name[0]) || atoi(e->d_name) == getpid()) continue;
+        char p[64];
+        snprintf(p, sizeof p, "/proc/%s/cmdline", e->d_name);
+        size_t n;
+        char *c = readfile(p, &n);
+        if (!c) continue;
+        for (size_t i = 0; i + 1 < n; i++) if (!c[i]) c[i] = ' ';
+        if (strstr(c, WORK "/wpa.conf") || !strncmp(c, SELF " --mdns ", sizeof SELF " --mdns " - 1) ||
+            (!strncmp(c, "/usr/sbin/pump -i " IFACE " -h", sizeof "/usr/sbin/pump -i " IFACE " -h" - 1) && !strstr(c, "netconf")))
+            kill(atoi(e->d_name), SIGTERM);
+        free(c);
+    }
+    if (d) closedir(d);
+    msleep(500);
+    killall(DROPBEAR);
+}
+/* drivers or the chip's power left behind by a loop of ours that died (killed half-way down, or while up) while
+ * Sony's Wi-Fi isn't in use (no /tmp_network, which Sony mounts before its start and keeps for the whole session,
+ * no process of its): after 10 s of that (Sony's staged start goes through such a state for a moment) the dead
+ * loop's programs stopped, its drivers unloaded, the chip switched off and Sony's flag cleared (a loop killed
+ * while up left it set), under the lock. 1 if it did. */
+static int leftovers(void) {
+    static double since;
+    int any = chippower() == 1;
+    for (int i = 0; i < 4 && !any; i++) any = loaded(mods[i]);
+    char *m = readfile("/proc/1/mounts", 0);
+    int tmpnet = m && strstr(m, " /tmp_network ");
+    free(m);
+    if (st.on || !any || tmpnet || wlanflag() < 0 || sonywifiprocs()) { since = 0; return 0; }
+    if (!since) { since = mono(); return 0; }
+    if (mono() - since < 10) return 0;
+    since = 0;
+    if (wlock(3000)) return 0;
+    m = readfile("/proc/1/mounts", 0);
+    tmpnet = m && strstr(m, " /tmp_network ");
+    free(m);
+    int did = 0;
+    if (!tmpnet && wlanflag() >= 0 && !sonywifiprocs()) {
+        int bad = 0;
+        orphans();
+        for (int i = 3; i >= 0; i--) if (loaded(mods[i]) && rmmod(mods[i])) bad = 1;
+        if (poweroff()) bad = 1;
+        if (wlanflag() == 1 && setwlanflag(1, 0)) bad = 1;
+        if (logfd >= 0) dprintf(logfd, "a7ssh: Wi-Fi drivers left behind by an earlier loop: unloaded%s\n", bad ? " (not all)" : "");
+        did = 1;
+    }
+    wunlock();
+    return did;
+}
 static void forget(void) {
     if (st.pumpc > 0) { kill(st.pumpc, SIGTERM); waitpid(st.pumpc, 0, 0); }
     if (st.pumpd > 0) kill(st.pumpd, SIGTERM);
@@ -1421,7 +1488,7 @@ static int loop(void) {
         }
         if (mono() < holdoff) status("waiting suspend");          /* first: nothing slow while a suspend comes */
         else if (!lockok) { down(); status("error wlanlock"); }
-        else if (sony) { if (st.on) tend(); else status("waiting sony"); }  /* Sony uses ours: leave it be */
+        else if (sony) { if (st.on) tend(); else if (!leftovers()) status("waiting sony"); }  /* Sony uses ours: leave it be */
         else if (!cfg.nkeys) { down(); status("nokeys"); }
         else if (air != 0) { down(); status(air < 0 ? "waiting airplane (unknown)" : "waiting airplane"); }
         else if (!st.on) { if (!st.failat) status("starting"); if (!up()) tend(); }
@@ -1481,27 +1548,10 @@ int main(int argc, char **argv) {
     if (argc == 4 && !strcmp(argv[1], "--session")) return session(argv[2], argv[3]);
     if (argc == 2 && !strcmp(argv[1], "--airplane")) { int a = airplane(); puts(a < 0 ? "unknown" : a ? "on" : "off"); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--down")) {
-        /* a dead loop's wpa_supplicant and pump (pump's own socket was in that loop's namespace) */
-        DIR *d = opendir("/proc");
-        struct dirent *e;
-        while (d && (e = readdir(d))) {
-            if (!isdigit((unsigned char)e->d_name[0])) continue;
-            char p[64];
-            snprintf(p, sizeof p, "/proc/%s/cmdline", e->d_name);
-            size_t n;
-            char *c = readfile(p, &n);
-            if (!c) continue;
-            for (size_t i = 0; i + 1 < n; i++) if (!c[i]) c[i] = ' ';
-            if (strstr(c, WORK "/wpa.conf") || (!strncmp(c, "/usr/sbin/pump -i " IFACE " -h", sizeof "/usr/sbin/pump -i " IFACE " -h" - 1) && !strstr(c, "netconf")))
-                kill(atoi(e->d_name), SIGTERM);
-            free(c);
-        }
-        if (d) closedir(d);
-        msleep(500);
-        killall(DROPBEAR);
+        orphans();
         st.on = st.mods = st.ifup = st.power = 1;
         char *m = readfile("/proc/1/mounts", 0);
-        st.flag = !(m && strstr(m, " /tmp_network "));  /* Sony's flag too, unless one of its sessions runs */
+        st.flag = !(m && strstr(m, " /tmp_network ")) && wlanflag() == 1;  /* Sony's flag too, if set, unless one of its sessions runs */
         free(m);
         char *h = readfile(HOTPLUG, 0);
         snprintf(st.hotplug, sizeof st.hotplug, "%s", h && strstr(h, FWLOADER) ? "\n" : h ? h : "\n");

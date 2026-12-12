@@ -21,6 +21,7 @@ public class StartService extends Service {
     static volatile long lastSamplerTry = 0;
     static volatile long lastExposureTry = 0;
     static volatile long lastLabelTry = 0;
+    static volatile long lastOsdTry = 0;
     static volatile long lastFontTry = 0;
     static volatile long lastClockTry = 0;
     static volatile long lastFsTry = 0;
@@ -114,6 +115,11 @@ public class StartService extends Service {
             jlog(ctx, "stopping the font loop failed: " + t);
         }
         try {
+            Starter.stopOsd();
+        } catch (Throwable t) {
+            jlog(ctx, "stopping the OSD loop failed: " + t);
+        }
+        try {
             Starter.stopFs();
         } catch (Throwable t) {
             jlog(ctx, "stopping the file system loop failed: " + t);
@@ -121,6 +127,7 @@ public class StartService extends Service {
         lastSamplerTry = 0;                 // start new ones right away
         lastExposureTry = 0;
         lastLabelTry = 0;
+        lastOsdTry = 0;
         lastFontTry = 0;
         lastClockTry = 0;
         lastFsTry = 0;
@@ -199,6 +206,7 @@ public class StartService extends Service {
             // the font loop runs whatever its switches (it holds the pictures: see a7hacks.c, font)
             if (!sw.same(was, Switches.FONT_LOOP)) { Starter.stopFont(); lastFontTry = 0; }   // again at once
             if (!sw.same(was, Switches.LABEL_LOOP)) { Starter.stopLabel(); lastLabelTry = 0; }   // puts back what is off
+            if (!sw.same(was, Switches.OSD_LOOP)) { Starter.stopOsd(); lastOsdTry = 0; }   // it takes its pixels away
             int[] lensOnly = {Switches.LENS};
             if (!sw.same(was, lensOnly)) {
                 if (sw.get(Switches.LENS)) { Starter.stopExposure(); lastExposureTry = 0; lastSamplerTry = 0; }
@@ -339,6 +347,8 @@ public class StartService extends Service {
         String sshLogged = null;               // the SSH loop's status as last logged
         String ntpSeen = Starter.readLine(NetTime.STATUS);   // the time server's answer as last seen (an old one: not news)
         boolean dispLogged = false;
+        String osdLogged = null;               // the OSD loop's status kind as last logged (on, off, error ...)
+        boolean osdGlyphs = false;             // OsdGlyphs written (or tried) since the app started
         while (true) {
             try {
                 if (restartRequested) {
@@ -551,6 +561,30 @@ public class StartService extends Service {
                         labelKind = kind;
                     }
                 }
+                // 1c'. our own things on Sony's OSD (osd): the clock; its loop only while the switch is on. With font
+                //     off its text is in Univers, which only the app can render (OsdGlyphs): done first, once
+                if (sw.get(Switches.OSD) && SystemClock.elapsedRealtime() - lastOsdTry > 30000) {
+                    lastOsdTry = SystemClock.elapsedRealtime();
+                    if (!sw.get(Switches.FONT) && !osdGlyphs) {
+                        String e = OsdGlyphs.write();
+                        if (e != null) AppLog.add("On Screen Display: no Univers for its text (" + e + "): Comic Relief");
+                        osdGlyphs = true;
+                    }
+                    try {
+                        Starter.startOsd(tool.path());
+                    } catch (Throwable t) {
+                        jlog(ctx, "OSD loop start failed: " + t);
+                    }
+                }
+                String od = sw.get(Switches.OSD) ? Starter.osdStatus() : null;
+                String[] odw = od == null ? new String[0] : od.split(" ");
+                String odKind = od == null ? null : od.startsWith("on") && odw.length >= 3 ? "on " + odw[2] : od;
+                if (odKind != null && !odKind.equals(osdLogged)) {
+                    osdLogged = odKind;
+                    AppLog.add(odKind.startsWith("on ") ? "On Screen Display: the clock is on ("
+                        + (odw[2].equals("univers") ? "Univers" : odw[2].equals("comic") ? "Comic Relief"
+                        : "Comic Relief: the Univers glyphs couldn't be read") + ")" : "On Screen Display: " + od);
+                } else if (!sw.get(Switches.OSD)) osdLogged = null;
                 // 1d. the font loop: UI font, pictures, accent colour, 24 hour time, F--, DISP Level, peaking colour
                 //     (each by its switch; it runs with all of them off too: it puts Sony's pictures back, and holds
                 //     any of ours it couldn't)

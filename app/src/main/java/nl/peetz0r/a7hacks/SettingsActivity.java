@@ -54,9 +54,10 @@ public class SettingsActivity extends Activity {
     private static final int HIGHLIGHT = 0xFF316E85;     // the drop-down lists' chosen line (see Picker.open)
 
     /** the switches that take effect at once, in this order, and their labels */
-    private static final int[] NOW = {Switches.TIME24, Switches.LENS, Switches.DISP, Switches.FS, Switches.NFC};
+    private static final int[] NOW = {Switches.TIME24, Switches.LENS, Switches.DISP, Switches.OSD, Switches.FS, Switches.NFC};
     private static final String[] NOW_LABELS = {"24-hour clock", "Vintage lens improvements",
-        "Histogram on Level display", "Filesystem driver fixes", "Custom NFC tag, http(s):// or tel: or mailto:"};
+        "Histogram on Level display", "On Screen Display enhancements", "Filesystem driver fixes",
+        "Custom NFC tag, http(s):// or tel: or mailto:"};
     /** the looks: the font, focus peaking's colour with its picker below it, and the accent colour with its hue
      *  below it (next to each other: peaking can take the accent colour) */
     private static final int[] LOOKS = {Switches.FONT, Switches.PEAKING, Switches.ACCENT};

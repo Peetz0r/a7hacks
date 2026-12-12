@@ -103,6 +103,7 @@ static long sc6(long n, long a, long b, long c, long d, long e, long f) {
 #define STATUS "/android/dev/a7hacks.st"
 #define EXSTATUS "/android/dev/a7hacks.ex"
 #define UISTATUS "/android/dev/a7hacks.ui"
+#define ODSTATUS "/android/dev/a7hacks.od"
 #define FTSTATUS "/android/dev/a7hacks.ft"
 #define FSSTATUS "/android/dev/a7hacks.fs"
 #define FONTFILE "/usr/share/app/UniversOTS-SJ_wIcon.ltt"
@@ -128,6 +129,7 @@ long sc6(long n, long a, long b, long c, long d, long e, long f);
 #define STATUS "a7hacks.st"
 #define EXSTATUS "a7hacks.ex"
 #define UISTATUS "a7hacks.ui"
+#define ODSTATUS "a7hacks.od"
 #define FTSTATUS "a7hacks.ft"
 #define FSSTATUS "a7hacks.fs"
 #define SWFILE "a7hacks.on"
@@ -173,6 +175,7 @@ long sc6(long n, long a, long b, long c, long d, long e, long f);
 #define SYS_MMAP2 192
 #define SYS_NICE 34
 #define SYS_RT_SIGPROCMASK 175
+#define SYS_RT_SIGPENDING 176
 #define SYS_IOCTL 54
 #define SYS_GETTIMEOFDAY 78
 #define SYS_CLOCK_GETTIME 263
@@ -295,8 +298,8 @@ static void exstatus(const char *s) { statusto(EXSTATUS, EXSTATUS ".t", s); }
 /* ---- the switches ----
  * Which groups of changes are wanted: A7HACKS.INI's [config] (font, accentcolor, time24, manuallens, displevel, peaking,
  * filesystem, nfc; the app reads it), as the names of the groups that are on in /android/dev/a7hacks.on (RAM), written
- * by the app, e.g. "font accentcolor=75 time24 manuallens displevel peaking filesystem nfc=https://example.org/"
- * (accentcolor with its hue, nfc with its link). No file: the defaults, all on but font, accentcolor and nfc
+ * by the app, e.g. "font accentcolor=75 time24 manuallens displevel peaking filesystem nfc=https://example.org/ osd"
+ * (accentcolor with its hue, nfc with its link). No file: the defaults, all on but font, accentcolor, nfc and osd
  * (SW_DEFAULT, as the app's
  * Switches.DEFAULT_OFF; so before the app has read A7HACKS.INI, and when a loop is started by hand). Each loop
  * reads it when it starts and puts the camera's own back for a group that is off; the app starts a loop again when
@@ -312,7 +315,8 @@ static void exstatus(const char *s) { statusto(EXSTATUS, EXSTATUS ".t", s); }
  *   peaking     focus peaking's Custom colour (PKC, PKL, the label "Custom")
  *   filesystem  SD card file names in any case, the files' offset from UTC (--fs-patcher)
  *   nfc         the NFC tag: a link (nfc=URL, nfcbuild) instead of the Wi-Fi details for Sony's PlayMemories
- *               app (pics.c clock24, NFC, NFCD; NFC only works while airplane mode is off) */
+ *               app (pics.c clock24, NFC, NFCD; NFC only works while airplane mode is off)
+ *   osd         our own things on Sony's OSD, the clock (--osd-loop; the app starts it only while osd is on) */
 #define SW_FONT 1u
 #define SW_ACCENT 2u
 #define SW_TIME24 4u
@@ -321,9 +325,10 @@ static void exstatus(const char *s) { statusto(EXSTATUS, EXSTATUS ".t", s); }
 #define SW_PEAKING 32u
 #define SW_FS 64u
 #define SW_NFC 128u
-#define SW_ALL 255u
-#define SW_DEFAULT (SW_ALL & ~(SW_FONT | SW_ACCENT | SW_NFC))
-static const char *const swnames[] = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem", "nfc"};
+#define SW_OSD 256u
+#define SW_ALL 511u
+#define SW_DEFAULT (SW_ALL & ~(SW_FONT | SW_ACCENT | SW_NFC | SW_OSD))
+static const char *const swnames[] = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem", "nfc", "osd"};
 static u32 sw = SW_DEFAULT;
 static int swhue;                         /* accentcolor's hue */
 /* The NFC tag's link as the bytes our code in libInfraNfc.so's page starts with (pics.c, NFCD; at 0x4eb0, one
@@ -2950,6 +2955,629 @@ static int osdmark(const char *which, const char *s) {
     return 0;
 }
 
+/* --toast-test seconds: a test for on-screen messages of our own (toasts) over Sony's UI. Paints a box into BOTH
+ * OSD buffers at the same place: a rounded rectangle in grey at alpha 4/15 (~27 %) with a smaller one in white at
+ * alpha 11/15 (~73 %) inside, standing in for the text. Each pixel is blended over what Sony has there (straight
+ * alpha, "over"), so its icons still show through the grey. Then, every 20 ms for `seconds`, counts how many of
+ * our pixels each buffer still holds (Sony's redraws paint over some) and which one is shown; prints a line
+ * whenever that changes (ms since start, shown buffer A|B, kept in A, kept in B, of how many). At the end, puts
+ * Sony's pixels back where ours still are. Writes only those pixels, through /dev/stream.
+ * Found 2026-12-12: Sony repaints a whole buffer at every redraw (~0.6 s apart on a still live view), so the box
+ * is gone at once. With "repaint": every ~1 ms, 16 of the box's pixels are looked at in both buffers; where
+ * any isn't ours, the box goes in again (blended over Sony's new pixels); the hidden buffer too, so that it
+ * is usually there before Sony flips to it. Prints each repaint (ms, which buffer, shown or hidden). */
+#define TTW 240
+#define TTH 60
+#define TTN (TTW * TTH)
+static u16 ttsave[2][TTN], ttours[2][TTN];
+static u32 ttt[1000], ttk[1000][2]; static u8 tts[1000];
+/* 1 if (x, y) is inside a W x H rectangle with corners rounded by R */
+static int inround(int x, int y, int w, int h, int r) {
+    int cx = x < r ? r : x >= w - r ? w - r - 1 : x, cy = y < r ? r : y >= h - r ? h - r - 1 : y;
+    int dx = x - cx, dy = y - cy;
+    return dx * dx + dy * dy <= r * r;
+}
+/* N / D by shifting and subtracting (no divide instruction on this core, no libgcc here) */
+static u32 udiv(u32 n, u32 d) {
+    u32 q = 0, r = 0;
+    for (int b = 31; b >= 0; b--) { r = r << 1 | (n >> b & 1); if (r >= d) { r -= d; q |= 1u << b; } }
+    return q;
+}
+/* RGBA4444 (R<<12 | G<<8 | B<<4 | A): S over D, straight alpha */
+static u16 over4(u16 s, u16 d) {
+    u32 as = s & 15, ad = d & 15, ao = as * 15 + ad * (15 - as);           /* alpha out, times 15 */
+    if (!ao) return 0;
+    u16 o = (u16)((ao + 7) / 15);
+    for (int sh = 4; sh <= 12; sh += 4) {
+        u32 cs = s >> sh & 15, cd = d >> sh & 15;
+        o |= (u16)(udiv(cs * as * 15 + cd * ad * (15 - as) + ao / 2, ao) << sh);
+    }
+    return o;
+}
+static u32 ttrt[2000], ttrd[2000]; static u8 ttrb[2000];
+/* "cached": Sony's pixels read for a repaint through a cached /dev/mem mapping (writes stay uncached); first this
+ * is read through, to push out cache lines left from an earlier read (else the cache would answer with Sony's
+ * pixels of 0.6 s ago). Its size: well over the caches (Cortex-A5 L1 32 KB, and any L2). */
+static u32 ttev[131072];
+/* the fast way (after a slow-motion video, 2026-12-12: blending pixel by pixel took ~470 ms for 240 x 240, and
+ * the box was seen filling in from the top after each of Sony's redraws, which flip 20-45 ms after drawing):
+ * the box's own pixel per place worked out once (ttsrc: 0 outside the rounded corners, else 1 grey or 2 the inner
+ * shape), and "src over Sony's pixel" as a table for each of the two (all 65536 RGBA4444 values). */
+static u8 ttsrc[TTN];
+static u16 tttab[2][65536];
+/* the box into buffer row by row, two pixels per 32-bit access, only where it isn't ours: the pixels written */
+static u32 ttpaint(volatile u16 *ob, const volatile u16 *rb, int j, int x0, int y0) {
+    u32 w = 0;
+    for (int y = 0; y < TTH; y++) {
+        volatile u32 *row = (volatile u32 *)(ob + (u32)(y0 + y) * OSDW + (u32)x0);   /* x0 even: aligned */
+        const volatile u32 *rrow = (const volatile u32 *)(rb + (u32)(y0 + y) * OSDW + (u32)x0);
+        u32 q = (u32)y * TTW;
+        for (int x = 0; x < TTW; x += 2, q += 2) {
+            if (!ttsrc[q] && !ttsrc[q + 1]) continue;
+            u32 v = rrow[x / 2], nv = v;
+            u16 d0 = (u16)v, d1 = (u16)(v >> 16);
+            if (ttsrc[q] && d0 != ttours[j][q]) { ttsave[j][q] = d0; ttours[j][q] = tttab[ttsrc[q] - 1][d0]; nv = (nv & 0xffff0000u) | ttours[j][q]; w++; }
+            if (ttsrc[q + 1] && d1 != ttours[j][q + 1]) { ttsave[j][q + 1] = d1; ttours[j][q + 1] = tttab[ttsrc[q + 1] - 1][d1]; nv = (nv & 0xffffu) | (u32)ttours[j][q + 1] << 16; w++; }
+            if (nv != v) row[x / 2] = nv;
+        }
+    }
+    return w;
+}
+static int toasttest(const char *s, const char *mode) {
+    u32 secs_ = 0;
+    int cached = mode && eq(mode, "cached"), again = cached || (mode && eq(mode, "repaint"));
+    if (!dec(s, &secs_) || !secs_ || secs_ > 60 || (mode && !again)) { out("error usage"); return 1; }
+    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
+    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    findprocs(0);
+    if (!np_) { out("noui"); return 1; }
+    nst = 0; wantstream = 1; int r = readmaps(plist[0]); wantstream = 0;
+    if (r < 0) { out("error maps"); return 2; }
+    u32 buf[2]; int nb = 0;
+    for (int k = 0; k < nst; k++) if (stlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = stpa[k]; nb++; }
+    if (nb != 2) { out("error "); outn((u32)nb); out(" OSD buffers"); return 2; }
+    for (int j = 0; j < 2; j++)
+        if ((buf[j] & 4095) || (u32)(buf[j] - RAM_LO) >= RAM_SIZE || RAM_SIZE - (buf[j] - RAM_LO) < OSDLEN) { out("error OSD buffer not in RAM"); return 2; }
+    int rf = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
+    if (rf < 0) { out("error open /dev/mem"); return 2; }
+    long rm = sc6(SYS_MMAP2, 0, 0x1000, 1, 1, rf, (long)(0xf3441000u >> 12));
+    sc(SYS_CLOSE, rf, 0, 0, 0, 0);
+    if ((unsigned long)rm >= 0xfffff000ul) { out("error mmap register"); return 2; }
+    const volatile u32 *reg = (const volatile u32 *)(rm + 0x320);
+    u32 on = *reg;
+    if (on != buf[0] && on != buf[1]) { out("error register "); outx(on); out(" is neither OSD buffer"); return 2; }
+    int sf = sc(SYS_OPEN, (long)"/dev/stream", 2 | 0x101000 /* O_RDWR | O_SYNC */, 0, 0, 0);
+    if (sf < 0) { out("error open /dev/stream"); return 2; }
+    volatile u16 *o[2];
+    for (int j = 0; j < 2; j++) {
+        long m = sc6(SYS_MMAP2, 0, OSDLEN, 3, 1, sf, (long)(buf[j] >> 12));
+        if ((unsigned long)m >= (unsigned long)-4095L) { out("error mmap"); return 2; }
+        o[j] = (volatile u16 *)m;
+    }
+    const volatile u16 *rd[2] = {o[0], o[1]};
+    if (cached) {
+        int cf = sc(SYS_OPEN, (long)"/dev/mem", 0 /* O_RDONLY, cached */, 0, 0, 0);
+        if (cf < 0) { out("error open /dev/mem"); return 2; }
+        for (int j = 0; j < 2; j++) {
+            long m = sc6(SYS_MMAP2, 0, OSDLEN, 1, 1, cf, (long)(buf[j] >> 12));
+            if ((unsigned long)m >= (unsigned long)-4095L) { out("error mmap cached"); return 2; }
+            rd[j] = (const volatile u16 *)m;
+        }
+        sc(SYS_CLOSE, cf, 0, 0, 0, 0);
+    }
+    u32 stale = 0;
+    /* the box: centred, its top 64 rows down (below Sony's top row of icons); the inner shape 160 x 24 */
+    const int x0 = (OSDW - TTW) / 2, y0 = 64, iw = 160, ih = 40, ix = (TTW - iw) / 2, iy = (TTH - ih) / 2;
+    const u16 grey = 0x8884, white = 0xfffb;            /* R, G, B 8 (136) at alpha 4; 15 (255) at alpha 11 */
+    u32 n = 0, tt0 = usnow();
+    u16 inner = over4(white, grey);
+    for (u32 d = 0; d < 65536; d++) { tttab[0][d] = over4(grey, (u16)d); tttab[1][d] = over4(inner, (u16)d); }
+    for (int y = 0; y < TTH; y++) for (int x = 0; x < TTW; x++) {
+        u32 q = (u32)(y * TTW + x);
+        ttsrc[q] = !inround(x, y, TTW, TTH, 12) ? 0 : inround(x - ix, y - iy, iw, ih, 6) && x >= ix && x < ix + iw && y >= iy && y < iy + ih ? 2 : 1;
+        if (ttsrc[q]) { n++; ttours[0][q] = ttours[1][q] = (u16)~o[0][(u32)(y0 + y) * OSDW + (u32)(x0 + x)]; }
+    }
+    for (u32 q = 0; q < TTN; q++) if (ttsrc[q]) ttours[1][q] = (u16)~o[1][(u32)(y0 + q / TTW) * OSDW + (u32)(x0 + q % TTW)];
+    u32 prep = (usnow() - tt0) / 1000;
+    for (int j = 0; j < 2; j++) ttpaint(o[j], o[j], j, x0, y0);
+    /* repaint: every ~1 ms, until secs; damage looked for at every 12th row and column (400 places) */
+    u32 t0 = usnow(), ne = 0, last[3] = {9, ~0u, ~0u}, nr = 0, rp[2] = {0, 0};
+    while (again) {
+        u32 t = (usnow() - t0) / 1000;
+        if (t >= secs_ * 1000) break;
+        u32 shown = *reg == buf[1];
+        for (int j = 0; j < 2; j++) {
+            int bad = 0;
+            for (int y = 6; y < TTH && !bad; y += 12) for (int x = 6; x < TTW && !bad; x += 12) {
+                u32 q = (u32)(y * TTW + x);
+                bad = ttsrc[q] && o[j][(u32)(y0 + y) * OSDW + (u32)(x0 + x)] != ttours[j][q];
+            }
+            if (!bad) continue;
+            u32 p0 = usnow();
+            if (cached) { volatile u32 sum = 0; for (u32 e = 0; e < 131072; e += 8) sum += ttev[e]; }
+            ttpaint(o[j], rd[j], j, x0, y0);
+            rp[j]++;
+            int bad2 = 0;                                       /* right after: all ours (uncached)? */
+            for (int y = 6; y < TTH && !bad2; y += 12) for (int x = 6; x < TTW && !bad2; x += 12) {
+                u32 q = (u32)(y * TTW + x);
+                bad2 = ttsrc[q] && o[j][(u32)(y0 + y) * OSDW + (u32)(x0 + x)] != ttours[j][q];
+            }
+            stale += (u32)bad2;
+            if (nr < 2000) { ttrt[nr] = t; ttrd[nr] = usnow() - p0; ttrb[nr] = (u8)(j | ((u32)j == shown) << 1); nr++; }
+        }
+        long ts[2] = {0, 1000000};
+        sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0);
+    }
+    /* watch */
+    for (;;) {
+        u32 t = (usnow() - t0) / 1000;
+        u32 k[2] = {0, 0};
+        for (int y = 0; y < TTH; y++) for (int x = 0; x < TTW; x++) {
+            if (!inround(x, y, TTW, TTH, 12)) continue;
+            u32 i = (u32)(y0 + y) * OSDW + (u32)(x0 + x), q = (u32)(y * TTW + x);
+            for (int j = 0; j < 2; j++) if (o[j][i] == ttours[j][q]) k[j]++;
+        }
+        u32 sh = *reg == buf[0] ? 0 : *reg == buf[1] ? 1 : 2;
+        if ((sh != last[0] || k[0] != last[1] || k[1] != last[2]) && ne < 1000) {
+            ttt[ne] = t; tts[ne] = (u8)sh; ttk[ne][0] = k[0]; ttk[ne][1] = k[1]; ne++;
+            last[0] = sh; last[1] = k[0]; last[2] = k[1];
+        }
+        if (again || t >= secs_ * 1000) break;
+        long ts[2] = {0, 20000000};
+        sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0);
+    }
+    /* Sony's pixels back where ours still are */
+    u32 back[2] = {0, 0};
+    for (int y = 0; y < TTH; y++) for (int x = 0; x < TTW; x++) {
+        if (!inround(x, y, TTW, TTH, 12)) continue;
+        u32 i = (u32)(y0 + y) * OSDW + (u32)(x0 + x), q = (u32)(y * TTW + x);
+        for (int j = 0; j < 2; j++) if (o[j][i] == ttours[j][q]) { o[j][i] = ttsave[j][q]; back[j]++; }
+    }
+    for (int j = 0; j < 2; j++) sc(SYS_MUNMAP, (long)o[j], OSDLEN, 0, 0, 0);
+    sc(SYS_MUNMAP, rm, 0x1000, 0, 0, 0); sc(SYS_CLOSE, sf, 0, 0, 0, 0);
+    say("# A "); sayx(buf[0]); say(", B "); sayx(buf[1]); say("; "); sayn(n); say(" box pixels; ms shown keptA keptB\n");
+    for (u32 e = 0; e < ne; e++) {
+        sayn(ttt[e]); say(" "); say(tts[e] == 0 ? "A" : tts[e] == 1 ? "B" : "?"); say(" "); sayn(ttk[e][0]); say(" "); sayn(ttk[e][1]); say("\n");
+    }
+    for (u32 e = 0; e < nr; e++) {
+        say("repaint "); sayn(ttrt[e]); say(" "); say(ttrb[e] & 1 ? "B" : "A"); say(ttrb[e] & 2 ? " shown " : " hidden ");
+        sayn(ttrd[e]); say(" us\n");
+    }
+    say("# tables "); sayn(prep); say(" ms\n");
+    if (again) { out("repaints: A "); outn(rp[0]); out(", B "); outn(rp[1]); out(" (not all ours right after: "); outn(stale); out("); "); }
+    if (cached) for (int j = 0; j < 2; j++) sc(SYS_MUNMAP, (long)rd[j], OSDLEN, 0, 0, 0);
+    out("toast test: "); outn(n); out(" pixels per buffer; at the end Sony's put back in "); outn(back[0]); out(" (A) and ");
+    outn(back[1]); out(" (B); "); outn(ne); out(" changes logged");
+    return 0;
+}
+
+/* ---- our own text on Sony's OSD (the clock test; toasts later) ----
+ * Text from toastfont.h (gen.py toast: Comic Relief Bold, 4-bit coverage), drawn into a box of our own design:
+ * grey at alpha 6/15 (40 %) behind white at alpha 11/15 (times the glyph's coverage), each pixel blended over Sony's
+ * ("over", straight alpha). Sony repaints a whole OSD buffer at each redraw and flips to it 20-45 ms later; we
+ * look for damage every ~1 ms and paint the box again into that buffer (--toast-test: a 240x60 box takes
+ * 2-7 ms, which mostly beats the flip). */
+#include "toastfont.h"
+static u16 fr[226];                       /* fr[a] = 65536 / a: the blend's division as a multiplication */
+/* S over D (RGBA4444), straight alpha, with fr */
+static u16 overf(u16 s, u16 d) {
+    u32 as = s & 15, ad = d & 15, ao = as * 15 + ad * (15 - as);
+    if (!ao) return 0;
+    if (!fr[1]) for (u32 a = 1; a < 226; a++) fr[a] = (u16)(a == 1 ? 65535 : udiv(65536 + a / 2, a));
+    u16 o = (u16)((ao + 7) / 15);
+    for (int sh = 4; sh <= 12; sh += 4) {
+        u32 c = ((s >> sh & 15) * as * 15 + (d >> sh & 15) * ad * (15 - as)) * fr[ao] + 32768;
+        o |= (u16)((c >> 16 > 15 ? 15 : c >> 16) << sh);
+    }
+    return o;
+}
+/* a size of toastfont.h: TF (22 px, the LCD and menus), TS (18 px, the EVF's top bar) */
+struct tffont { const struct tfglyph *g; int n; const u8 *px; int digadv, digtop, digbottom; };
+static const struct tffont tfbig = {tf_glyph, TF_COUNT, tf_px, TF_DIGIT_ADV, TF_DIGIT_TOP, TF_DIGIT_BOTTOM},
+                           tfsmall = {ts_glyph, TS_COUNT, ts_px, TS_DIGIT_ADV, TS_DIGIT_TOP, TS_DIGIT_BOTTOM};
+/* Univers, for when A7HACKS.INI's font is off (Sony's text is in Univers then): the app renders it on the camera
+ * from Android's copy (OsdGlyphs.java; Sony's font can't ship with us) into a file in RAM, read here at the loop's
+ * start: "A7GL", then per size (the LCD's, the EVF's) the widest digit's advance, the digits' top and bottom
+ * (signed), the glyph count (16 bits LE); per glyph code point (16 bits LE), advance, left, top (signed), width,
+ * height, width x height coverage bytes (0..15). Everything checked; anything off: Comic Relief. */
+#define UNIVFILE "/android/mnt/wv_cache/a7hacks-univers.bin"
+static u8 univbuf[65536];
+static struct tfglyph univg[2][128];
+static struct tffont univ[2];
+static int univload(void) {
+    int f = sc(SYS_OPEN, (long)UNIVFILE, 0, 0, 0, 0);
+    if (f < 0) return 0;
+    int n = 0, r;
+    while (n < (int)sizeof univbuf && (r = sc(SYS_READ, f, (long)(univbuf + n), (long)sizeof univbuf - n, 0, 0)) > 0) n += r;
+    sc(SYS_CLOSE, f, 0, 0, 0, 0);
+    if (n < 4 || n >= (int)sizeof univbuf || univbuf[0] != 'A' || univbuf[1] != '7' || univbuf[2] != 'G' || univbuf[3] != 'L') return 0;
+    int p = 4;
+    for (int k = 0; k < 2; k++) {
+        if (p + 5 > n) return 0;
+        int adv = univbuf[p], top = (signed char)univbuf[p + 1], bottom = (signed char)univbuf[p + 2], cnt = univbuf[p + 3] | univbuf[p + 4] << 8;
+        p += 5;
+        if (!cnt || cnt > 128 || !adv || top >= bottom) return 0;
+        for (int i = 0; i < cnt; i++) {
+            if (p + 7 > n) return 0;
+            struct tfglyph *g = &univg[k][i];
+            g->cp = (unsigned short)(univbuf[p] | univbuf[p + 1] << 8); g->adv = univbuf[p + 2];
+            g->x = (signed char)univbuf[p + 3]; g->y = (signed char)univbuf[p + 4]; g->w = univbuf[p + 5]; g->h = univbuf[p + 6];
+            p += 7;
+            g->off = (unsigned)p;
+            u32 len = (u32)g->w * g->h;
+            if (len > (u32)(n - p)) return 0;
+            for (u32 j = 0; j < len; j++) if (univbuf[p + j] > 15) return 0;
+            p += (int)len;
+        }
+        univ[k].g = univg[k]; univ[k].n = cnt; univ[k].px = univbuf; univ[k].digadv = adv; univ[k].digtop = top; univ[k].digbottom = bottom;
+    }
+    return p == n;
+}
+static int tfindex(const struct tffont *f, u32 cp) { for (int i = 0; i < f->n; i++) if (f->g[i].cp == cp) return i; return -1; }
+/* TEXT (ASCII) in font F into SRC (w x h, RGBA4444 per pixel, 0 = nothing) at pen X, baseline Y, white at alpha
+ * A/15 times the coverage, over what is there; digits in cells of the widest digit. The pen after it. */
+static int tftext(const struct tffont *f, u16 *src, int w, int h, int x, int y, u32 a, const char *text) {
+    for (const char *c = text; *c; c++) {
+        int g = tfindex(f, (u8)*c);
+        if (g < 0) continue;
+        const struct tfglyph *G = &f->g[g];
+        int dig = *c >= '0' && *c <= '9', gx = x + G->x + (dig ? (f->digadv - G->adv) / 2 : 0);
+        for (int r = 0; r < G->h; r++) for (int k = 0; k < G->w; k++) {
+            int px = gx + k, py = y + G->y + r;
+            u32 cov = f->px[G->off + (u32)(r * G->w + k)];
+            if (px < 0 || py < 0 || px >= w || py >= h || !cov) continue;
+            u16 white = (u16)(0xfff0 | udiv(a * cov + 7, 15));
+            src[py * w + px] = overf(white, src[py * w + px]);
+        }
+        x += dig ? f->digadv : G->adv;
+    }
+    return x;
+}
+static int tfwidth(const struct tffont *f, const char *text) {
+    int x = 0;
+    for (const char *c = text; *c; c++) { int g = tfindex(f, (u8)*c); if (g >= 0) x += *c >= '0' && *c <= '9' ? f->digadv : f->g[g].adv; }
+    return x;
+}
+
+/* --osd-loop: our own things on Sony's OSD, while A7HACKS.INI's osd is on (the app starts and stops it; the switch
+ * file isn't read here): for now the clock, the camera's time (its udate driver, local) as HH:MM:SS in our box,
+ * new at each of the clock's seconds, painted again where Sony painted over it. A stop (SIGTERM, SIGINT) is held off
+ * for the whole run and looked for every round (~1 ms): Sony's pixels go back, the status says off, and it ends, so
+ * a stop never leaves our pixels behind. The font: Comic Relief (toastfont.h) while A7HACKS.INI's font is on, else
+ * Univers as the app rendered it (univload), Comic Relief if that can't be read. Status in /android/dev/a7hacks.od:
+ * "on LCD|EVF|menu|none comic|univers|comic-nounivers" (where the clock is, in which font), "off", or "error ..."
+ * (then it ends; the app starts it again). --clock-test secs: the same for `secs` (at
+ * most 600), printing what it did. Where (Peter's places, 2026-12-12):
+ *   LCD: right-aligned just under the battery icon;  EVF: in the top bar, right of the battery icon, text only;
+ *   menus: bottom left, in the black bar;  anything else (playback ...): not shown.
+ * Told apart (measured 2026-12-12 with --osd-probe in all four states): a menu first, by Sony's OSD opaque and
+ * dark just above and below the bottom-left place (live view keeps running behind menus); else, while the live
+ * view's buffer register (0xf3441220) flips (once in 0.5 s at least; its rate follows the exposure, not the
+ * panel), the display's output size in 0xf3440434: 640 wide the LCD, 1024 the EVF.
+ * Prints each change of place, how often and how long painting took; puts Sony's pixels back at the end. */
+#define CKW 112
+#define CKH 28
+static u16 cksrc[CKW * CKH], cksave[2][CKW * CKH], ckours[2][CKW * CKH];
+/* the box into buffer J: where the pixel is still ours, from Sony's saved one, else from Sony's new one; NEW:
+ * the box itself changed. The pixels written. */
+static u32 ckpaint(volatile u16 *ob, int j, int x0, int y0) {
+    u32 w = 0;
+    for (int y = 0; y < CKH; y++) for (int x = 0; x < CKW; x++) {
+        u32 q = (u32)(y * CKW + x), i = (u32)(y0 + y) * OSDW + (u32)(x0 + x);
+        u16 d = ob[i], base;
+        if (d == ckours[j][q]) base = cksave[j][q]; else { base = d; cksave[j][q] = d; }
+        u16 n = cksrc[q] ? overf(cksrc[q], base) : base;
+        ckours[j][q] = n;
+        if (n != d) { ob[i] = n; w++; }
+    }
+    return w;
+}
+/* Sony's pixels back where the box at X0, Y0 is still ours, in both buffers: how many */
+static u32 ckrestore(volatile u16 *o[2], int x0, int y0) {
+    u32 back = 0;
+    for (int j = 0; j < 2; j++) for (u32 q = 0; q < CKW * CKH; q++) {
+        u32 i = (u32)(y0 + (int)(q / CKW)) * OSDW + (u32)(x0 + (int)(q % CKW));
+        if (o[j][i] == ckours[j][q] && ckours[j][q] != cksave[j][q]) { o[j][i] = cksave[j][q]; back++; }
+    }
+    return back;
+}
+/* a new place: nothing of ours there yet */
+static void ckplace(volatile u16 *o[2], int x0, int y0) {
+    for (int j = 0; j < 2; j++) for (u32 q = 0; q < CKW * CKH; q++) {
+        u16 d = o[j][(u32)(y0 + (int)(q / CKW)) * OSDW + (u32)(x0 + (int)(q % CKW))];
+        cksave[j][q] = d; ckours[j][q] = (u16)~d;
+    }
+}
+/* Sony's menu: opaque and dark just above and below the bottom-left place, in buffer O */
+static int ckmenu(const volatile u16 *o) {
+    for (int x = 16; x < 16 + CKW; x += 8) for (int k = 0; k < 2; k++) {
+        u16 v = o[(u32)(k ? 476 : 436) * OSDW + (u32)x];
+        if ((v & 15) != 15 || (v >> 12) > 4 || (v >> 8 & 15) > 4 || (v >> 4 & 15) > 4) return 0;
+    }
+    return 1;
+}
+static u32 ckt[4000], ckd[4000]; static u8 ckb[4000];
+static u32 cklt[200]; static u8 ckll[200];
+static void odstatus(const char *s) { statusto(ODSTATUS, ODSTATUS ".t", s); }
+static int osdrun(u32 secs_, int loop);
+static int clocktest(const char *s) {
+    u32 secs_ = 0;
+    if (!dec(s, &secs_) || !secs_ || secs_ > 600) { out("error usage"); return 1; }
+    return osdrun(secs_, 0);
+}
+/* a stop waiting (SIGTERM or SIGINT, held off by hold) */
+static int stopping(void) {
+    u32 set[2] = {0, 0};
+    return sc(SYS_RT_SIGPENDING, (long)set, 8, 0, 0, 0) == 0 && (set[0] & (1u << (15 - 1) | 1u << (2 - 1)));
+}
+/* the loop's or the test's way of saying what went wrong: its status file, or printed */
+static int odfail(int loop, const char *what, u32 n, int code) {
+    char b[80]; int k = scat(b, 0, what);
+    if (n != ~0u) { k = scat(b, k, " "); scatn(b, k, n); }
+    if (loop) odstatus(b); else out(b);
+    return code;
+}
+static int osdrun(u32 secs_, int loop) {
+    if (loop) hold(1);                                    /* for good: a stop is looked for every round */
+    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
+    if (fd < 0) return odfail(loop, "error open /dev/mem", ~0u, 2);
+    findprocs(0);
+    if (!np_) return odfail(loop, "error noui", ~0u, 1);
+    nst = 0; wantstream = 1; int r = readmaps(plist[0]); wantstream = 0;
+    if (r < 0) return odfail(loop, "error maps", ~0u, 2);
+    u32 buf[2]; int nb = 0;
+    for (int k = 0; k < nst; k++) if (stlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = stpa[k]; nb++; }
+    if (nb != 2) return odfail(loop, "error OSD buffers:", (u32)nb, 2);
+    for (int j = 0; j < 2; j++)
+        if ((buf[j] & 4095) || (u32)(buf[j] - RAM_LO) >= RAM_SIZE || RAM_SIZE - (buf[j] - RAM_LO) < OSDLEN) return odfail(loop, "error OSD buffer not in RAM", ~0u, 2);
+    int rf = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
+    if (rf < 0) return odfail(loop, "error open /dev/mem", ~0u, 2);
+    long rm = sc6(SYS_MMAP2, 0, 0x1000, 1, 1, rf, (long)(0xf3441000u >> 12));
+    sc(SYS_CLOSE, rf, 0, 0, 0, 0);
+    if ((unsigned long)rm >= 0xfffff000ul) return odfail(loop, "error mmap register", ~0u, 2);
+    const volatile u32 *reg = (const volatile u32 *)(rm + 0x320);
+    if (*reg != buf[0] && *reg != buf[1]) return odfail(loop, "error OSD register is neither buffer", ~0u, 2);
+    int sf = sc(SYS_OPEN, (long)"/dev/stream", 2 | 0x101000 /* O_RDWR | O_SYNC */, 0, 0, 0);
+    if (sf < 0) return odfail(loop, "error open /dev/stream", ~0u, 2);
+    volatile u16 *o[2];
+    for (int j = 0; j < 2; j++) {
+        long m = sc6(SYS_MMAP2, 0, OSDLEN, 3, 1, sf, (long)(buf[j] >> 12));
+        if ((unsigned long)m >= (unsigned long)-4095L) return odfail(loop, "error mmap", ~0u, 2);
+        o[j] = (volatile u16 *)m;
+    }
+    /* the places: LCD (right edge at x 630, where Sony's battery icon ends; just under it), EVF (top bar, right of
+     * the battery icon), menu (bottom left); 0 is none */
+    static const short px[4] = {0, 630 - CKW, 638 - CKW, 16}, py[4] = {0, 34, 0, 442};
+    /* the EVF's top bar: only the text, like Sony's own there, in the small size (digits 15 px, as its battery
+     * percentage), opaque like Sony's there, their bottom on Sony's (row 19), the left edge where the big text's
+     * was (x 535: Peter's gap) */
+    static const u8 pbg[4] = {0, 1, 0, 1};
+    static const char *const pname[4] = {"none", "LCD", "EVF", "menu"};
+    const volatile u32 *lvreg = (const volatile u32 *)(rm + 0x220);
+    int of = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
+    long om = of < 0 ? -1 : sc6(SYS_MMAP2, 0, 0x1000, 1, 1, of, (long)(0xf3440000u >> 12));
+    if (of >= 0) sc(SYS_CLOSE, of, 0, 0, 0, 0);
+    if ((unsigned long)om >= 0xfffff000ul) return odfail(loop, "error mmap 0xf3440000", ~0u, 2);
+    const volatile u32 *outsize = (const volatile u32 *)(om + 0x434);      /* height << 16 | width */
+    int place = 0, x0 = 0, y0 = 0;
+    u32 lv = *lvreg, lvflip = 0, nl = 0, back = 0;
+    /* the font, as Sony's text has it (the switches as the app wrote them) */
+    swread();
+    const struct tffont *fbig = &tfbig, *fsmall = &tfsmall;
+    const char *fname = "comic";
+    if (!(sw & SW_FONT)) {
+        if (univload()) { fbig = &univ[0]; fsmall = &univ[1]; fname = "univers"; }
+        else fname = "comic-nounivers";
+    }
+    long t, last = -1; int off;
+    u32 t0 = usnow(), nr = 0, rp = 0, maxd = 0, sums = 0, ticks = 0, lastread = 0, missed = 0;
+    if (loop) { char b[40]; scat(b, scat(b, 0, "on none "), fname); odstatus(b); }
+    for (;;) {
+        u32 now = usnow() - t0;                           /* wraps after 71 min: only differences count */
+        if (loop ? stopping() : now >= secs_ * 1000000u) break;
+        /* where: the live view's flips, else a menu */
+        u32 v = *lvreg;
+        if (v != lv) { lv = v; lvflip = now; }
+        u32 outw = *outsize & 0xffff;
+        int want = ckmenu(o[*reg == buf[1]]) ? 3 : now - lvflip < 500000 ? (outw == 0x400 ? 2 : outw == 0x280 ? 1 : 0) : 0;
+        if (want != place) {
+            if (place) back += ckrestore(o, x0, y0);
+            place = want;
+            if (nl < 200) { cklt[nl] = now / 1000; ckll[nl] = (u8)place; nl++; }
+            if (loop) { char b[40]; int k = scat(b, scat(b, 0, "on "), pname[place]); scat(b, scat(b, k, " "), fname); odstatus(b); }
+            if (place) { x0 = px[place]; y0 = py[place]; ckplace(o, x0, y0); last = -1; lastread = now - 50000; }
+        }
+        if (!place) { long ts[2] = {0, 1000000}; sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0); continue; }
+        int fresh = 0;
+        if (now - lastread >= 50000 || !ticks) {            /* the camera's clock, every 50 ms */
+            lastread = now;
+            if (udread(&t, &off) == 1 && t != last) {
+                last = t; ticks++; fresh = 1;
+                long d = t % 86400;
+                char txt[9] = {(char)('0' + d / 36000), (char)('0' + d / 3600 % 10), ':', (char)('0' + d / 600 % 6),
+                               (char)('0' + d / 60 % 10), ':', (char)('0' + d % 60 / 10), (char)('0' + d % 10), 0};
+                /* the box: grey, rounded (radius 6), the text centred in it */
+                for (int y = 0; y < CKH; y++) for (int x = 0; x < CKW; x++) cksrc[y * CKW + x] = pbg[place] && inround(x, y, CKW, CKH, 6) ? 0x8886 : 0;
+                if (place == 2) tftext(fsmall, cksrc, CKW, CKH, (CKW - tfwidth(fbig, txt)) / 2, 20 - fsmall->digbottom, 15, txt);
+                else {
+                    int tw = tfwidth(fbig, txt), base = (CKH - (fbig->digbottom - fbig->digtop)) / 2 - fbig->digtop;
+                    tftext(fbig, cksrc, CKW, CKH, (CKW - tw) / 2, base, 11, txt);
+                }
+            }
+        }
+        u32 shown = *reg == buf[1];
+        for (int j = 0; j < 2; j++) {
+            int bad = fresh;
+            for (int y = 2; y < CKH && !bad; y += 4) for (int x = 2; x < CKW && !bad; x += 4) {
+                u32 q = (u32)(y * CKW + x);
+                bad = o[j][(u32)(y0 + y) * OSDW + (u32)(x0 + x)] != ckours[j][q];
+            }
+            if (!bad) continue;
+            u32 p0 = usnow();
+            ckpaint(o[j], j, x0, y0);
+            u32 dt = usnow() - p0;
+            rp++; sums += dt; if (dt > maxd) maxd = dt;
+            if (!fresh && (u32)j == shown) missed++;
+            if (!loop && nr < 4000) { ckt[nr] = now / 1000; ckd[nr] = dt; ckb[nr] = (u8)(j | ((u32)j == shown) << 1 | fresh << 2); nr++; }
+        }
+        long ts[2] = {0, 1000000};
+        sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0);
+    }
+    if (place) back += ckrestore(o, x0, y0);
+    for (int j = 0; j < 2; j++) sc(SYS_MUNMAP, (long)o[j], OSDLEN, 0, 0, 0);
+    sc(SYS_MUNMAP, rm, 0x1000, 0, 0, 0); sc(SYS_MUNMAP, om, 0x1000, 0, 0, 0); sc(SYS_CLOSE, sf, 0, 0, 0, 0);
+    if (loop) { odstatus("off"); return 0; }
+    for (u32 e = 0; e < nl; e++) { say("place "); sayn(cklt[e]); say(" "); say(pname[ckll[e]]); say("\n"); }
+    for (u32 e = 0; e < nr; e++) {
+        if (ckb[e] & 4) continue;                            /* the per-second ones: only counted */
+        say("repaint "); sayn(ckt[e]); say(ckb[e] & 1 ? " B" : " A"); say(ckb[e] & 2 ? " shown " : " hidden "); sayn(ckd[e]); say(" us\n");
+    }
+    out("clock test: "); outn(ticks); out(" seconds shown, "); outn(rp); out(" paints (max "); outn(maxd); out(" us, average ");
+    outn(rp ? udiv(sums, rp) : 0); out(" us), "); outn(missed); out(" after Sony had already flipped; Sony's pixels back in "); outn(back);
+    return 0;
+}
+
+/* --osd-probe: for telling the clock's places apart (LCD, EVF, menu). For 1 s, read only: how often the live
+ * view's buffer register (0xf3441220) and the OSD's (0xf3441320) change, with the shortest, longest and average
+ * time between changes; then Sony's pixels in the shown OSD buffer at the menu check's places (y 436 and 476,
+ * x 16..120 in steps of 8: the black bar above and below the clock's menu place). */
+static int osdprobe(void) {
+    int f = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
+    if (f < 0) { out("error open /dev/mem"); return 2; }
+    long rm = sc6(SYS_MMAP2, 0, 0x1000, 1, 1, f, (long)(0xf3441000u >> 12));
+    if ((unsigned long)rm >= 0xfffff000ul) { out("error mmap"); return 2; }
+    const volatile u32 *r[2] = {(const volatile u32 *)(rm + 0x220), (const volatile u32 *)(rm + 0x320)};
+    u32 last[2] = {r[0][0], r[1][0]}, at[2] = {0, 0}, n[2] = {0, 0}, mn[2] = {~0u, ~0u}, mx[2] = {0, 0}, first[2] = {0, 0};
+    u32 t0 = usnow(), t;
+    while ((t = usnow() - t0) < 1000000) {
+        for (int k = 0; k < 2; k++) {
+            u32 v = r[k][0];
+            if (v == last[k]) continue;
+            last[k] = v;
+            if (n[k]) { u32 d = t - at[k]; if (d < mn[k]) mn[k] = d; if (d > mx[k]) mx[k] = d; } else first[k] = t;
+            at[k] = t; n[k]++;
+        }
+    }
+    static const char *const nm[2] = {"live view 0x220", "OSD 0x320"};
+    for (int k = 0; k < 2; k++) {
+        say(nm[k]); say(": "); sayn(n[k]); say(" changes in 1 s");
+        if (n[k] > 1) { say(", us between: min "); sayn(mn[k]); say(" max "); sayn(mx[k]); say(" avg "); sayn(udiv(at[k] - first[k], n[k] - 1)); }
+        say(", now "); sayx(last[k]); say("\n");
+    }
+    u32 osd = last[1];
+    if ((osd & 4095) || (u32)(osd - RAM_LO) >= RAM_SIZE || RAM_SIZE - (osd - RAM_LO) < OSDLEN) { out("OSD register not in RAM"); return 2; }
+    long m = sc6(SYS_MMAP2, 0, OSDLEN, 1, 1, f, (long)(osd >> 12));
+    sc(SYS_CLOSE, f, 0, 0, 0, 0);
+    if ((unsigned long)m >= (unsigned long)-4095L) { out("error mmap OSD"); return 2; }
+    const volatile u16 *o = (const volatile u16 *)m;
+    for (int k = 0; k < 2; k++) {
+        say(k ? "y 476:" : "y 436:");
+        for (int x = 16; x < 16 + CKW; x += 8) { char b[6]; u16 v = o[(u32)(k ? 476 : 436) * OSDW + (u32)x];
+            for (int i = 0; i < 4; i++) b[1 + i] = "0123456789abcdef"[v >> (12 - 4 * i) & 15]; b[0] = ' '; b[5] = 0; say(b); }
+        say("\n");
+    }
+    sc(SYS_MUNMAP, m, OSDLEN, 0, 0, 0); sc(SYS_MUNMAP, rm, 0x1000, 0, 0, 0);
+    out("osd probe done");
+    return 0;
+}
+
+/* --osd-trace secs: how Sony redraws its OSD pair, for the toasts (see --toast-test). Paints --toast-test's box
+ * into both OSD buffers, then for `secs` (at most 5) looks as fast as it can (~0.1 ms): at the display register
+ * 0xf3441320 and its copy 0xf34413a0, and per buffer at how many of the box's 64 rows are no longer ours (two
+ * pixels per row). Prints a line at every change: us since start, the two registers as A|B|?, rows lost in A, in
+ * B. A buffer whose box is all gone and then left alone for 100 ms gets the box again (a line "rearm A|B"), so
+ * every redraw is seen. At the end, Sony's pixels back where ours still are. */
+#define OTMAX 6000
+static u32 otu[OTMAX]; static u8 otr[OTMAX], otl[OTMAX][2];
+static int osdtrace(const char *s) {
+    u32 secs_ = 0;
+    if (!dec(s, &secs_) || !secs_ || secs_ > 5) { out("error usage"); return 1; }
+    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
+    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    findprocs(0);
+    if (!np_) { out("noui"); return 1; }
+    nst = 0; wantstream = 1; int r = readmaps(plist[0]); wantstream = 0;
+    if (r < 0) { out("error maps"); return 2; }
+    u32 buf[2]; int nb = 0;
+    for (int k = 0; k < nst; k++) if (stlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = stpa[k]; nb++; }
+    if (nb != 2) { out("error "); outn((u32)nb); out(" OSD buffers"); return 2; }
+    for (int j = 0; j < 2; j++)
+        if ((buf[j] & 4095) || (u32)(buf[j] - RAM_LO) >= RAM_SIZE || RAM_SIZE - (buf[j] - RAM_LO) < OSDLEN) { out("error OSD buffer not in RAM"); return 2; }
+    int rf = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
+    if (rf < 0) { out("error open /dev/mem"); return 2; }
+    long rm = sc6(SYS_MMAP2, 0, 0x1000, 1, 1, rf, (long)(0xf3441000u >> 12));
+    sc(SYS_CLOSE, rf, 0, 0, 0, 0);
+    if ((unsigned long)rm >= 0xfffff000ul) { out("error mmap register"); return 2; }
+    const volatile u32 *reg = (const volatile u32 *)(rm + 0x320), *reg2 = (const volatile u32 *)(rm + 0x3a0);
+    if ((*reg != buf[0] && *reg != buf[1])) { out("error register "); outx(*reg); out(" is neither OSD buffer"); return 2; }
+    int sf = sc(SYS_OPEN, (long)"/dev/stream", 2 | 0x101000 /* O_RDWR | O_SYNC */, 0, 0, 0);
+    if (sf < 0) { out("error open /dev/stream"); return 2; }
+    volatile u16 *o[2];
+    for (int j = 0; j < 2; j++) {
+        long m = sc6(SYS_MMAP2, 0, OSDLEN, 3, 1, sf, (long)(buf[j] >> 12));
+        if ((unsigned long)m >= (unsigned long)-4095L) { out("error mmap"); return 2; }
+        o[j] = (volatile u16 *)m;
+    }
+    const int x0 = (OSDW - TTW) / 2, y0 = 64, iw = 160, ih = 40, ix = (TTW - iw) / 2, iy = (TTH - ih) / 2;
+    const u16 grey = 0x8884, white = 0xfffb;
+    #define OTPAINT(j) for (int y = 0; y < TTH; y++) for (int x = 0; x < TTW; x++) { \
+        if (!inround(x, y, TTW, TTH, 12)) continue; \
+        u32 i_ = (u32)(y0 + y) * OSDW + (u32)(x0 + x), q_ = (u32)(y * TTW + x); u16 d_ = o[j][i_]; \
+        if (d_ == ttours[j][q_]) continue; \
+        u16 src_ = inround(x - ix, y - iy, iw, ih, 6) && x >= ix && x < ix + iw && y >= iy && y < iy + ih ? over4(white, grey) : grey; \
+        ttsave[j][q_] = d_; ttours[j][q_] = over4(src_, d_); o[j][i_] = ttours[j][q_]; }
+    for (int j = 0; j < 2; j++) { OTPAINT(j) }
+    u32 t0 = usnow(), ne = 0, polls = 0, lastr = 99, lastl[2] = {99, 99}, quiet[2] = {0, 0};
+    u8 rearm[OTMAX / 8];
+    for (u32 e = 0; e < sizeof rearm; e++) rearm[e] = 0;
+    for (;;) {
+        u32 t = usnow() - t0;
+        if (t >= secs_ * 1000000u) break;
+        polls++;
+        u32 a = *reg, b = *reg2;
+        u32 rc = (a == buf[0] ? 0 : a == buf[1] ? 1 : 2) * 3 + (b == buf[0] ? 0 : b == buf[1] ? 1 : 2);
+        u32 l[2];
+        for (int j = 0; j < 2; j++) {
+            l[j] = 0;
+            for (int y = 2; y < TTH - 2; y++) {          /* rows 2..61: inside the rounded corners at x 20 and 120 */
+                u32 i = (u32)(y0 + y) * OSDW + (u32)x0, q = (u32)(y * TTW);
+                if (o[j][i + 20] != ttours[j][q + 20] || o[j][i + 120] != ttours[j][q + 120]) l[j]++;
+            }
+        }
+        if ((rc != lastr || l[0] != lastl[0] || l[1] != lastl[1]) && ne < OTMAX) {
+            otu[ne] = t; otr[ne] = (u8)rc; otl[ne][0] = (u8)l[0]; otl[ne][1] = (u8)l[1]; ne++;
+        }
+        for (int j = 0; j < 2; j++) {
+            if (l[j] != lastl[j]) quiet[j] = t;
+            else if (l[j] == TTH - 4 && t - quiet[j] > 100000 && ne < OTMAX) {   /* all gone, quiet 100 ms: again */
+                OTPAINT(j)
+                rearm[ne / 8] |= (u8)(1 << (ne % 8));
+                otu[ne] = usnow() - t0; otr[ne] = (u8)(10 + j); otl[ne][0] = otl[ne][1] = 0; ne++;
+                quiet[j] = t; l[j] = 0;
+            }
+        }
+        lastr = rc; lastl[0] = l[0]; lastl[1] = l[1];
+    }
+    u32 back = 0;
+    for (int y = 0; y < TTH; y++) for (int x = 0; x < TTW; x++) {
+        if (!inround(x, y, TTW, TTH, 12)) continue;
+        u32 i = (u32)(y0 + y) * OSDW + (u32)(x0 + x), q = (u32)(y * TTW + x);
+        for (int j = 0; j < 2; j++) if (o[j][i] == ttours[j][q]) { o[j][i] = ttsave[j][q]; back++; }
+    }
+    for (int j = 0; j < 2; j++) sc(SYS_MUNMAP, (long)o[j], OSDLEN, 0, 0, 0);
+    sc(SYS_MUNMAP, rm, 0x1000, 0, 0, 0); sc(SYS_CLOSE, sf, 0, 0, 0, 0);
+    say("# A "); sayx(buf[0]); say(", B "); sayx(buf[1]); say("; us reg320 reg3a0 lostA lostB (of 60 rows)\n");
+    static const char *const ab = "AB?";
+    for (u32 e = 0; e < ne; e++) {
+        sayn(otu[e]);
+        if (otr[e] >= 10) { say(otr[e] == 10 ? " rearm A\n" : " rearm B\n"); continue; }
+        char c[6] = {' ', ab[otr[e] / 3], ' ', ab[otr[e] % 3], ' ', 0};
+        say(c); sayn(otl[e][0]); say(" "); sayn(otl[e][1]); say("\n");
+    }
+    out("osd trace: "); outn(polls); out(" looks in "); outn(secs_); out(" s, "); outn(ne); out(" lines; Sony's pixels back in "); outn(back);
+    return 0;
+}
+
 /* --lv-timing ms: when the live view's buffers change, for `ms` milliseconds (at most 5000), read only. Watched in a
  * tight loop, all uncached: the display register 0xf3441220 (the compressed live view buffer the panel shows), one
  * word in each of those three buffers (when the camera writes them), and the middle word of each UYVY buffer (LVA,
@@ -3137,6 +3765,17 @@ static const char usage[] =
     "                                                which words of physical RAM change, and when (read only)\n"
     "  liba7hacks.so --arm7-sram path                the ARM7 core's 16 KB SRAM to path (read only)\n"
     "  liba7hacks.so --osd-mark shown|hidden secs    test: a magenta square in the shown/hidden OSD buffer\n"
+    "  liba7hacks.so --toast-test secs [repaint|cached] test: a translucent box in both OSD buffers; how Sony's redraws\n"
+    "                                                treat it (printed), then Sony's pixels back where ours still are;\n"
+    "                                                repaint: put it back every ~1 ms where Sony painted over it;\n"
+    "                                                cached: the same, reading Sony's pixels through the cache\n"
+    "  liba7hacks.so --osd-loop                      the loop for our own things on Sony's OSD (A7HACKS.INI osd): the\n"
+    "                                                clock; status in " ODSTATUS "; SIGTERM: Sony's pixels back, end\n"
+    "  liba7hacks.so --clock-test secs               test: the same for secs (at most 600), printing what it did\n"
+    "  liba7hacks.so --osd-probe                     the live view's and OSD's flips for 1 s, and Sony's pixels where\n"
+    "                                                the clock looks for a menu (read only)\n"
+    "  liba7hacks.so --osd-trace secs                test: how Sony redraws its OSD pair (registers, box rows lost),\n"
+    "                                                at ~0.1 ms, at most 5 s; Sony's pixels back at the end\n"
     "  liba7hacks.so --ui-find hex                   where a byte string is in the UI's own data (read only)\n"
     "  liba7hacks.so --screenshot [osd.png lv.png] both.png\n"
     "                                                Sony's own screen as a PNG: its OSD over the live view (LCD or\n"
@@ -3225,6 +3864,11 @@ static int run(int argc, char **argv) {
     if (argc >= 5 && eq(o, "--ram-watch")) return ramwatch(argc, argv);
     if (argc == 3 && eq(o, "--arm7-sram")) return arm7sram(argv[2]);
     if (argc == 4 && eq(o, "--osd-mark")) return osdmark(argv[2], argv[3]);
+    if (argc == 3 && eq(o, "--osd-trace")) return osdtrace(argv[2]);
+    if (argc == 3 && eq(o, "--clock-test")) return clocktest(argv[2]);
+    if (argc == 2 && eq(o, "--osd-loop")) return osdrun(0, 1);
+    if (argc == 2 && eq(o, "--osd-probe")) return osdprobe();
+    if ((argc == 3 || argc == 4) && eq(o, "--toast-test")) return toasttest(argv[2], argc == 4 ? argv[3] : 0);
     if (argc == 3 && eq(o, "--ui-find")) return uifind(argv[2]);
     if (argc == 5 && eq(o, "--mem-find")) return memfind(argv[2], argv[3], argv[4]);
     if (eq(o, "--glyph-cache")) {

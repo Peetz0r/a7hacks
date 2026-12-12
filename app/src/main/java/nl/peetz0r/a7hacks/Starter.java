@@ -129,6 +129,26 @@ public class Starter {
     }
 
     /**
+     * Our own things on Sony's OSD (A7HACKS.INI osd): "liba7hacks.so --osd-loop", a root loop while osd is on; for
+     * now a clock. A stop (SIGTERM) makes it put Sony's pixels back first. Status in /dev/a7hacks.od:
+     * "on LCD|EVF|menu|none" (where the clock is) | "off" | "error ...".
+     */
+    static final File OSD_STATUS = new File("/dev/a7hacks.od");
+
+    static void startOsd(String tool) throws NativeException {
+        startLoop(tool, "--osd-loop", "od");
+    }
+
+    static void stopOsd() throws NativeException {
+        stopLoop("od");
+    }
+
+    /** The OSD loop's last status line, or null. */
+    static String osdStatus() {
+        return readLine(OSD_STATUS);
+    }
+
+    /**
      * UI font: "liba7hacks.so --font-patcher" runs as a root loop as well. It writes Comic Relief outlines over
      * the Univers ones in the camera's cached copy of its UI font file (same layout, nothing written to flash)
      * and keeps them there, and marks the characters the UI had already drawn (and kept) as stale, so they get

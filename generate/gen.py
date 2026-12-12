@@ -21,6 +21,9 @@ HELP = """usage: python3 gen.py COMMAND [options]
              that differs from pics/lettering.json to lettering.found.json, with before/after sheets
   review     goes through lettering.found.json in the browser, picture by picture; each decision goes
              straight into pics/lettering.json (--port: default 8765)
+  toast      toastfont.h: the glyphs of the helper's own on-screen text (the clock, messages) in the bold font,
+             in two sizes (LCD, EVF);
+             needs no copy of the camera
 
 options (all commands):
   --camera DIR    the copy of the camera's /usr/share/app (default: camera)
@@ -36,7 +39,7 @@ This help text was written by an LLM"""
 
 def options(argv):
     p = argparse.ArgumentParser(add_help=False)
-    p.add_argument('command', nargs='?', choices=['fonts', 'pictures', 'sheets', 'find', 'review'])
+    p.add_argument('command', nargs='?', choices=['fonts', 'pictures', 'sheets', 'find', 'review', 'toast'])
     p.add_argument('-h', '--help', action='store_true')
     p.add_argument('--camera', default='camera'); p.add_argument('--out', default='.')
     p.add_argument('--android', default='android')
@@ -205,6 +208,12 @@ def review(a):
     cam, cat, _ = pictures_setup(a)
     RV.serve(RV.Review(cat, path, a.lettering or lettering.PATH), a.port)
 
+def toast(a):
+    import toast as T
+    path = out(a, 'toastfont.h')
+    n, px = T.header(path, a.bold)
+    print('%s: %d glyphs per size, %d bytes of pixels' % (path, n, px))
+
 if __name__ == '__main__':
     a = options(sys.argv[1:])
-    {'fonts': fonts, 'pictures': pictures, 'sheets': sheets, 'find': find, 'review': review}[a.command](a)
+    {'fonts': fonts, 'pictures': pictures, 'sheets': sheets, 'find': find, 'review': review, 'toast': toast}[a.command](a)

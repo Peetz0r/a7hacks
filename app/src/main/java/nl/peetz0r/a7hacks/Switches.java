@@ -4,7 +4,8 @@ import java.util.Map;
 
 /**
  * The switches in A7HACKS.INI's [config]: which groups of changes are wanted, each on or off. The default is on,
- * but for font and accentcolor (the biggest changes, and only for looks) and nfc (it needs a link) (DEFAULT_OFF).
+ * but for font and accentcolor (the biggest changes, and only for looks), nfc (it needs a link) and osd (it draws
+ * on Sony's screen) (DEFAULT_OFF).
  *
  *   font        the UI font, the icons' lettering, the lettering in the pictures: Comic Relief
  *   accentcolor Sony's orange accent in another hue, pictures and text colours: off, or the hue in degrees
@@ -20,6 +21,8 @@ import java.util.Map;
  *   nfc         the NFC tag: off, or a link (https://example.org/, tel:..., mailto:..., at most 250 characters,
  *               no spaces) that phones open, instead of the Wi-Fi details for Sony's PlayMemories app (NFC only
  *               works while airplane mode is off)
+ *   osd         On Screen Display enhancements: things of our own drawn on Sony's screen (the OSD loop, liba7hacks.so
+ *               --osd-loop): a clock (HH:MM:SS) under the battery icon (LCD), right of it (EVF), bottom left in menus
  *
  * (The camera's time zone, its Area and summer time, is set by "timezone" alone: an IANA name, or off; see
  * SummerTime.)
@@ -29,17 +32,20 @@ import java.util.Map;
  * (PeakingColor), which the settings' picker also changes as it moves. Pure Java, so it can be tested on a PC.
  */
 final class Switches {
-    static final String[] NAMES = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem", "nfc"};
-    static final int FONT = 0, ACCENT = 1, TIME24 = 2, LENS = 3, DISP = 4, PEAKING = 5, FS = 6, NFC = 7;
+    static final String[] NAMES = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem", "nfc", "osd"};
+    static final int FONT = 0, ACCENT = 1, TIME24 = 2, LENS = 3, DISP = 4, PEAKING = 5, FS = 6, NFC = 7, OSD = 8;
     /** keys that were switches once: A7HACKS.INI may still have them; Apply takes them out (IniFile) */
     static final String[] GONE = {"summertime"};
     /** what the font loop looks after */
     static final int[] FONT_LOOP = {FONT, ACCENT, TIME24, LENS, DISP, PEAKING, NFC};
     /** what the label loop looks after */
     static final int[] LABEL_LOOP = {LENS, PEAKING};
+    /** what the OSD loop looks at (it runs while osd is on; its text is in Comic Relief or Univers, as font says):
+     *  a change starts it anew */
+    static final int[] OSD_LOOP = {OSD, FONT};
 
     /** the switches that are off unless A7HACKS.INI says on (also the helper's default: SW_DEFAULT) */
-    static final int[] DEFAULT_OFF = {FONT, ACCENT, NFC};
+    static final int[] DEFAULT_OFF = {FONT, ACCENT, NFC, OSD};
 
     private final boolean[] on = new boolean[NAMES.length];
     /** accentcolor's hue (AccentHue.DEFAULT, the slider's start, unless A7HACKS.INI has one) */

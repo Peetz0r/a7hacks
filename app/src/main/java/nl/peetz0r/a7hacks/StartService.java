@@ -242,6 +242,7 @@ public class StartService extends Service {
         private String zone;
         private boolean configure, card;
         private Integer offset;
+        private Double ntpStep;
 
         SummerWorker(SummerTime summer) {
             super("summer time");
@@ -255,6 +256,9 @@ public class StartService extends Service {
         synchronized void card() { card = true; notify(); }
         /** Once a minute: the camera's time zone plus summer time, from the clock (see SummerTime.tick). */
         synchronized void tick(int off) { offset = off; notify(); }
+        /** A time server's answer: the camera's clock moved by STEP seconds (NetTime; on this thread, so never at
+         *  the same time as a time zone change). */
+        synchronized void ntp(double step) { ntpStep = step; notify(); }
 
         @Override
         public void run() {
@@ -263,12 +267,21 @@ public class StartService extends Service {
                 String z;
                 boolean cf, cd;
                 Integer off;
+                Double ns;
                 synchronized (this) {
-                    while (!configure && !card && offset == null) {
+                    while (!configure && !card && offset == null && ntpStep == null) {
                         try { wait(); } catch (InterruptedException e) { return; }
                     }
-                    z = zone; cf = configure; cd = card; off = offset;
-                    configure = false; card = false; offset = null;
+                    z = zone; cf = configure; cd = card; off = offset; ns = ntpStep;
+                    configure = false; card = false; offset = null; ntpStep = null;
+                }
+                if (ns != null) {
+                    try {
+                        AppLog.add("time server: " + NetTime.apply(ns.doubleValue()));
+                    } catch (Throwable t) {
+                        AppLog.add("time server: " + t);
+                    }
+                    lastClockTry = 0;                       // Linux's clock after the camera's, at once
                 }
                 try {
                     if (cf) summer.configure(z);
@@ -324,6 +337,7 @@ public class StartService extends Service {
         boolean labelRan = false;              // the label loop has run (so it is the one to put Sony's labels back)
         String picturesOld = null;             // the "qN" last logged
         String sshLogged = null;               // the SSH loop's status as last logged
+        String ntpSeen = Starter.readLine(NetTime.STATUS);   // the time server's answer as last seen (an old one: not news)
         boolean dispLogged = false;
         while (true) {
             try {
@@ -564,6 +578,18 @@ public class StartService extends Service {
                     if (shs != null && !shs.equals(sshLogged)) {
                         sshLogged = shs;
                         AppLog.add("SSH: " + shs);
+                    }
+                    // the time server's answer (once per Wi-Fi connection): the camera's clock set by the summer
+                    // time thread, which also sets its time zone
+                    String nt = Starter.readLine(NetTime.STATUS);
+                    if (nt != null && !nt.equals(ntpSeen)) {
+                        ntpSeen = nt;
+                        Double off = NetTime.offset(nt);
+                        String drift = off != null ? NetTime.drift(off.doubleValue()) : null;
+                        if (drift != null) AppLog.add("time server: " + drift);
+                        if (off != null && nt.startsWith("ntp step ")) summer.ntp(off.doubleValue());
+                        else if (off != null) AppLog.add(String.format(java.util.Locale.ROOT, "time server: the camera's clock is right (%+.3f s, %s)", off, nt.split(" ")[3]));
+                        else if (!nt.startsWith("ntp step ") && !nt.startsWith("ntp same ")) AppLog.add("time server: " + nt.replaceFirst("^ntp ", ""));
                     }
                 }
                 String ft = Starter.fontStatus();

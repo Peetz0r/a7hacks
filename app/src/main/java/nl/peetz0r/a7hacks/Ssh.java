@@ -16,6 +16,7 @@ import java.util.List;
  *   key = ssh-ed25519 AAAA... you@pc   # a public key allowed in as root, one line per key
  *   listen = any          # or one address
  *   port = 22
+ *   ntp = pool.ntp.org    # the time server the camera's clock is set from, once per connection; off: none
  *
  * As everywhere in A7HACKS.INI, a # starts a comment. Pure Java, so it can be tested on a PC.
  */

@@ -79,6 +79,19 @@
  * terminal description: a session whose TERM the camera doesn't know (xterm-256color, say) gets TERM=linux.
  * A shell session's PATH has /etc/bin first, and its shell (also for ssh HOST COMMAND) is 1.38's ash.
  *
+ * The time: once per connection (once there is DNS: pump writes the DHCP server's to our RAM /etc/resolv.conf), the
+ * loop runs "liba7ssh.so --ntp SERVER" (INI ntp, default pool.ntp.org). The camera keeps its time in its own
+ * clock driver (udate, /proc/udm/udate), not in Linux's clock, and only the app can set it (Sony's TimeUtil, in
+ * Java). So the child sets Linux's clock to the camera's, at the driver's tick (to ~10 ms), and runs BusyBox's
+ * "ntpd -d -q": that steps Linux's clock when it is more than 1 s off and leaves it alone otherwise (no slewing,
+ * it quits either way); -d prints each reply's offset, also when it doesn't step. The quickest reply's offset is
+ * the camera clock's error (to a few ms plus half the network's round trip); the answer goes to
+ * /android/dev/a7hacks.nt for the app, which corrects the camera's clock from 0.1 s on (setting it is good to
+ * ~15 ms), and logs its drift:
+ *   ntp step +SECONDS SERVER MONO | ntp same +SECONDS SERVER MONO | ntp error WHAT
+ * (SECONDS: what the camera's clock must move, MONO: CLOCK_MONOTONIC in ms when measured). No answer: two more
+ * tries a minute apart, then not until the next connection.
+ *
  * Sessions: every key in authorized_keys has the forced command "liba7ssh.so --session SFTP SHELL" (the modes from
  * the INI, off, ro or rw). Dropbear passes what the client asked for in SSH_ORIGINAL_COMMAND: sftp-server's path
  * for the sftp subsystem, "" for a shell, the command otherwise. Off refuses. Ro first gives the session a mount
@@ -143,12 +156,14 @@
 #define HOTPLUG "/proc/sys/kernel/hotplug"
 #define FWLOADER "/usr/bin/compat_firmware.sh"
 #define IFACE "ath0"
+#define UDATE "/proc/udm/udate"                    /* the camera's own clock (see ntp) */
+#define NTPFILE "/android/dev/a7hacks.nt"          /* the time check's answer, for the app (see ntp) */
 
 /* ---- settings: A7HACKS.INI [ssh] ---- */
 #define MAXKEYS 16
 static struct {
     int enabled, sftp, shell, port;     /* sftp, shell: OFF, RO or RW */
-    char listen[64];
+    char listen[64], ntp[128];          /* ntp: a server's name or address, "" for off */
     char *keys[MAXKEYS];
     int nkeys;
 } cfg;
@@ -177,6 +192,7 @@ static void readcfg(void) {
     memset(&cfg, 0, sizeof cfg);
     cfg.sftp = RO; cfg.shell = OFF; cfg.port = 22;
     strcpy(cfg.listen, "any");
+    strcpy(cfg.ntp, "pool.ntp.org");
     FILE *f = fopen(ini, "r");
     if (!f) return;
     char line[2048];
@@ -195,6 +211,12 @@ static void readcfg(void) {
         else if (!strcasecmp(k, "shell")) cfg.shell = mode(v, OFF);
         else if (!strcasecmp(k, "port")) { int p = atoi(v); if (p > 0 && p < 65536) cfg.port = p; }
         else if (!strcasecmp(k, "listen") && *v && strlen(v) < sizeof cfg.listen) strcpy(cfg.listen, v);
+        else if (!strcasecmp(k, "ntp") && strlen(v) < sizeof cfg.ntp) {
+            int ok = *v && *v != '-';                /* a name or an address: no option for ntpd */
+            for (const char *c = v; ok && *c; c++) ok = isalnum((unsigned char)*c) || strchr(".-:_[]", *c);
+            if (!strcasecmp(v, "off")) cfg.ntp[0] = 0;
+            else if (ok) strcpy(cfg.ntp, v);
+        }
         else if (!strcasecmp(k, "key") && *v && cfg.nkeys < MAXKEYS && !strchr(v, '"')) cfg.keys[cfg.nkeys++] = strdup(v);
     }
     fclose(f);
@@ -1107,6 +1129,92 @@ static int mdns(const char *host, const char *port) {
     return 0;
 }
 
+/* ---- the time (--ntp SERVER, a child of the loop once connected): see the top ---- */
+/* the camera's clock as UTC seconds: 1, or 0 unset / unreadable. /proc/udm/udate:
+ *    [TIME]
+ *     2026/11/22 14:5:3 [LOCAL TIME]
+ *    [AREA]
+ *     <TD>60 <DST>0 [VALID]
+ * local = UTC + TD + DST (minutes); "[UTC]" instead of "[LOCAL TIME]": no area set */
+static int udate(long long *utc) {
+    char *b = readfile(UDATE, 0), *p = b ? strstr(b, "[TIME]") : 0;
+    int Y, M, D, h, mi, se, td = 0, dst = 0, n = 0, r = 0;
+    if (p && sscanf(p + 6, " %d/%d/%d %d:%d:%d %n", &Y, &M, &D, &h, &mi, &se, &n) == 6 && n) {
+        p += 6 + n;
+        char *a = strstr(p, "<TD>"), *s = strstr(p, "<DST>");
+        int local = !strncmp(p, "[LOCAL TIME]", 12);
+        if ((local && a && s && sscanf(a + 4, "%d", &td) == 1 && sscanf(s + 5, "%d", &dst) == 1) || !strncmp(p, "[UTC]", 5))
+            r = Y >= 2014 && Y <= 2099 && M >= 1 && M <= 12 && D >= 1 && D <= 31 && h <= 23 && mi <= 59 && se <= 60;
+    }
+    free(b);
+    if (!r) return 0;
+    static const short cum[12] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+    long long days = (long long)(Y - 1970) * 365 + (Y - 1969) / 4 + cum[M - 1] + D - 1 + (M > 2 && (Y & 3) == 0);
+    *utc = days * 86400 + h * 3600 + mi * 60 + se - (td + dst) * 60LL;
+    return 1;
+}
+static int ntpanswer(const char *fmt, ...) {
+    char s[256];
+    va_list ap; va_start(ap, fmt); vsnprintf(s, sizeof s, fmt, ap); va_end(ap);
+    writefile(NTPFILE ".t", s, 0644);
+    rename(NTPFILE ".t", NTPFILE);
+    int fd = open(LOG, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) { dprintf(fd, "a7ssh: %s", s); close(fd); }
+    return strncmp(s, "ntp error", 9) ? 0 : 1;
+}
+static int ntp(const char *server) {
+    /* Linux's clock to the camera's, at its tick (it ticks over within a second; looked at every 2 ms) */
+    long long t, t1;
+    if (!udate(&t)) return ntpanswer("ntp error camera clock unset or unreadable\n");
+    int i;
+    for (i = 0; i < 600; i++) {
+        msleep(2);
+        if (!udate(&t1)) return ntpanswer("ntp error camera clock unreadable\n");
+        if (t1 != t) break;
+    }
+    if (i == 600) return ntpanswer("ntp error camera clock stands still\n");
+    struct timespec now = {(time_t)t1, 1000000};
+    if (clock_settime(CLOCK_REALTIME, &now)) return ntpanswer("ntp error setting Linux's clock: %s\n", strerror(errno));
+    /* ntpd -d: a line per reply, "ntpd: reply from IP: offset:+0.012345 delay:0.045678 ...", into a pipe; read
+     * here (and copied to the log). In this process group (not spawn's own): the loop's kill(-group) on the way
+     * down takes ntpd along. */
+    int pf[2];
+    if (pipe(pf)) return ntpanswer("ntp error pipe\n");
+    pid_t p = fork();
+    if (!p) {
+        dup2(pf[1], 1); dup2(pf[1], 2);
+        close(pf[0]); close(pf[1]);
+        execl(APPLETS "/ntpd", "ntpd", "-d", "-q", "-n", "-p", server, (char *)0);
+        _exit(127);
+    }
+    close(pf[1]);
+    int lf = open(LOG, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    FILE *f = fdopen(pf[0], "r");
+    char line[512];
+    double best = 0, bestdelay = 1e9;
+    int replies = 0;
+    while (f && fgets(line, sizeof line, f)) {
+        if (lf >= 0) write(lf, line, strlen(line));
+        char *o = strstr(line, " offset:"), *d = strstr(line, " delay:");
+        if (!strstr(line, "reply from ") || !o || !d) continue;
+        double off = strtod(o + 8, 0), del = strtod(d + 7, 0);
+        replies++;
+        if (del < bestdelay) { bestdelay = del; best = off; }  /* the quickest reply: the least uncertain */
+    }
+    if (f) fclose(f); else close(pf[0]);
+    if (lf >= 0) close(lf);
+    int ws;
+    if (p < 0 || waitpid(p, &ws, 0) != p) return ntpanswer("ntp error no ntpd\n");
+    struct timespec m;
+    clock_gettime(CLOCK_MONOTONIC, &m);
+    long long mono = m.tv_sec * 1000LL + m.tv_nsec / 1000000;
+    if (!WIFEXITED(ws) || WEXITSTATUS(ws) || !replies) return ntpanswer("ntp error no answer from %s\n", server);
+    /* every reply came before any step (-q quits right after it): the quickest one's offset is the camera
+     * clock's error, stepped or not (the step only says ntpd agreed, past 1 s) */
+    if (best > -0.1 && best < 0.1) return ntpanswer("ntp same %+.3f %s %lld\n", best, server, mono);
+    return ntpanswer("ntp step %+.3f %s %lld\n", best, server, mono);
+}
+
 /* our wpa_supplicant.conf: the camera's saved networks (the network={...} blocks), our control socket */
 static int wpaconf(void) {
     char *s = readfile(NETWORKS, 0);
@@ -1194,7 +1302,7 @@ static int nap(int ms) {
     }
     return susp ? -1 : 0;
 }
-static struct { int on, power, mods, ifup, flag; pid_t wpa, sshd, mdns, pumpd, pumpc; char oldhost[65], host[64], hotplug[256]; time_t pumpat, sshdat, mdnsat, failat; int ps, half; } st;
+static struct { int on, power, mods, ifup, flag; pid_t wpa, sshd, mdns, pumpd, pumpc, ntp; char oldhost[65], host[64], hotplug[256]; time_t pumpat, sshdat, mdnsat, failat, ntpat; int ps, half, ntptries, ntpdone; } st;
 static int logfd = -1;
 
 static int gone(void);
@@ -1212,6 +1320,7 @@ static void down2(int fast) {
     if (fast) {
         if (st.sshd > 0) { kill(-st.sshd, SIGKILL); waitpid(st.sshd, 0, 0); st.sshd = 0; }
         if (st.mdns > 0) { kill(-st.mdns, SIGKILL); waitpid(st.mdns, 0, 0); st.mdns = 0; }
+        if (st.ntp > 0) { kill(-st.ntp, SIGKILL); waitpid(st.ntp, 0, 0); st.ntp = 0; }
         killall(DROPBEAR);
         if (st.wpa > 0) { kill(-st.wpa, SIGKILL); waitpid(st.wpa, 0, 0); st.wpa = 0; }
         if (st.pumpc > 0) { kill(st.pumpc, SIGKILL); waitpid(st.pumpc, 0, 0); }
@@ -1219,6 +1328,7 @@ static void down2(int fast) {
     } else {
         if (st.pumpc > 0) { kill(st.pumpc, SIGTERM); waitpid(st.pumpc, 0, 0); }
         stop(&st.mdns);                                 /* its goodbye, while the network is still there */
+        stop(&st.ntp);
         stop(&st.sshd);
         killall(DROPBEAR);
         if (st.ifup) { char *a[] = {"/usr/sbin/pump", "-i", IFACE, "-k", 0}; run(a); }
@@ -1271,6 +1381,7 @@ static void orphans(void) {
         if (!c) continue;
         for (size_t i = 0; i + 1 < n; i++) if (!c[i]) c[i] = ' ';
         if (strstr(c, WORK "/wpa.conf") || !strncmp(c, SELF " --mdns ", sizeof SELF " --mdns " - 1) ||
+            !strncmp(c, SELF " --ntp ", sizeof SELF " --ntp " - 1) || !strncmp(c, "ntpd -q -n -p ", 14) ||
             (!strncmp(c, "/usr/sbin/pump -i " IFACE " -h", sizeof "/usr/sbin/pump -i " IFACE " -h" - 1) && !strstr(c, "netconf")))
             kill(atoi(e->d_name), SIGTERM);
         free(c);
@@ -1316,6 +1427,7 @@ static void forget(void) {
     if (st.pumpc > 0) { kill(st.pumpc, SIGTERM); waitpid(st.pumpc, 0, 0); }
     if (st.pumpd > 0) kill(st.pumpd, SIGTERM);
     stop(&st.mdns);
+    stop(&st.ntp);
     stop(&st.sshd);
     killall(DROPBEAR);
     stop(&st.wpa);
@@ -1423,8 +1535,17 @@ static int up(void) {
     sethostname(st.host, strlen(st.host));
     char *a[] = {"/usr/bin/wpa_supplicant", "-Dnl80211", "-i" IFACE, "-c" WORK "/wpa.conf", 0};
     st.wpa = spawn(a, -1);
-    st.pumpat = st.sshdat = st.mdnsat = st.failat = 0;
+    st.pumpat = st.sshdat = st.mdnsat = st.failat = st.ntpat = 0;
+    st.ntptries = st.ntpdone = 0;                  /* the time: once per connection */
     return 0;
+}
+/* an IPv4 or IPv6 address (no DNS needed) */
+static int literal(const char *s) {
+    unsigned char a[16];
+    char b[128];
+    snprintf(b, sizeof b, "%s", s[0] == '[' ? s + 1 : s);
+    b[strcspn(b, "]")] = 0;
+    return inet_pton(AF_INET, b, a) == 1 || inet_pton(AF_INET6, b, a) == 1;
 }
 /* while up: wpa_supplicant kept running, Dropbear (again 10 s after it ended, e.g. a listen address that isn't
  * there yet; before pump, so that IPv6 can be used while DHCP still waits), pump once connected (again every 30 s
@@ -1455,7 +1576,8 @@ static void tend(void) {
     }
     if (st.pumpc <= 0 && fl >= 0 && (fl & IFF_RUNNING) && !has4 && now - st.pumpat >= 30) {
         st.pumpat = now;
-        char *a[] = {"/usr/sbin/pump", "-i", IFACE, "-h", st.host, "-d", 0};
+        /* no -d (pump's --no-dns): it writes the DHCP server's DNS to /etc/resolv.conf, our namespace's RAM one */
+        char *a[] = {"/usr/sbin/pump", "-i", IFACE, "-h", st.host, 0};
         st.pumpc = spawn(a, -1);
     }
     if ((has4 || has6) && !alive(&st.mdns) && now - st.mdnsat >= 10) {
@@ -1464,6 +1586,18 @@ static void tend(void) {
         snprintf(port, sizeof port, "%d", cfg.port);
         char *a[] = {SELF, "--mdns", st.host, port, 0};
         st.mdns = spawn(a, logfd);
+    }
+    /* the time, once per connection (see the top): once there is DNS (pump's resolv.conf), or with an address */
+    int nws;
+    if (st.ntp > 0 && waitpid(st.ntp, &nws, WNOHANG) == st.ntp) {
+        st.ntp = 0;
+        st.ntpdone = WIFEXITED(nws) && WEXITSTATUS(nws) == 0;
+        if (!st.ntpdone && ++st.ntptries >= 3) st.ntpdone = 1;      /* no answer three times: next connection */
+    } else if (st.ntp > 0) {
+    } else if (cfg.ntp[0] && !st.ntpdone && now - st.ntpat >= 60 && (has4 || has6) && (!access("/etc/resolv.conf", R_OK) || literal(cfg.ntp))) {
+        st.ntpat = now;
+        char *a[] = {SELF, "--ntp", cfg.ntp, 0};
+        st.ntp = spawn(a, -1);
     }
     if (has4 || has6) status("up%s%s%s%s%s", has4 ? " " : "", v4, has6 ? " " : "", v6, st.ps ? " (power saving on)" : "");
     else status("connecting");
@@ -1566,7 +1700,8 @@ static int loop(void) {
 }
 
 static const char usage[] =
-    "usage: liba7ssh.so --run [INI] | --down | --airplane | --lockstatus | --session SFTP SHELL | --help\n"
+    "usage: liba7ssh.so --run [INI] | --down | --airplane | --lockstatus | --session SFTP SHELL | --ntp SERVER |\n"
+    "       --mdns HOST PORT | --help\n"
     "\n"
     "The SSH/SFTP service of a7hacks, run as root by the app while A7HACKS.INI's [ssh] says enabled = on:\n"
     "  --run       the loop: Wi-Fi and Dropbear up while airplane mode is off and Sony's own Wi-Fi isn't in use,\n"
@@ -1577,6 +1712,9 @@ static const char usage[] =
     "  --lockstatus  whether the lock around Sony's Wi-Fi start/stop is in place, or could be (writes nothing);\n"
     "              the Wi-Fi chip's power pin\n"
     "  --mdns      HOST PORT: the mDNS responder on " IFACE " (HOST.local, _ssh._tcp, _sftp-ssh._tcp); the loop's child\n"
+    "  --ntp       SERVER: Linux's clock to the camera's, then BusyBox's ntpd -d -q; the camera clock's error (the\n"
+    "              quickest reply's offset) in " NTPFILE " for the app, which sets the camera's clock; the loop's\n"
+    "              child, in its namespace (/etc/bin/ntpd), once per connection\n"
     "  --session   one SSH session, Dropbear's forced command: sftp or a shell (SSH_ORIGINAL_COMMAND), each off,\n"
     "              ro or rw\n"
     "\n"
@@ -1589,6 +1727,7 @@ static const char usage[] =
     "  key = ssh-ed25519 ... a public key allowed in as root; one line per key\n"
     "  listen = any|ADDRESS  the address Dropbear listens on (default any)\n"
     "  port = 22             its port\n"
+    "  ntp = pool.ntp.org    the time server the camera's clock is set from, once per connection; off: none\n"
     "Wi-Fi: the networks saved in the camera's own Wi-Fi menu. Host key: " HOSTKEY " (made once).\n"
     "Host name (DHCP, mDNS): the camera's device name (Edit Device Name), letters and digits, the rest '-'.\n"
     "\n"
@@ -1597,6 +1736,7 @@ static const char usage[] =
 int main(int argc, char **argv) {
     if ((argc == 2 || argc == 3) && !strcmp(argv[1], "--run")) { if (argc == 3) ini = argv[2]; return loop(); }
     if (argc == 4 && !strcmp(argv[1], "--mdns")) return mdns(argv[2], argv[3]);
+    if (argc == 3 && !strcmp(argv[1], "--ntp")) return ntp(argv[2]);
     if (argc == 2 && !strcmp(argv[1], "--lockstatus")) {
         int w = wlanlock(0), p = chippower();
         printf("lock wrapper: %s\nchip power pin: %s\n", w == 0 ? "in place" : w == 1 ? "not in place (can be put in)" : "can't be put in (something unexpected)",

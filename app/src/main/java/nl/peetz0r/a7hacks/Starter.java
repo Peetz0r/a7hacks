@@ -233,7 +233,7 @@ public class Starter {
         return readLine(CLOCK_STATUS);
     }
 
-    private static String readLine(File file) {
+    static String readLine(File file) {
         try {
             FileInputStream in = new FileInputStream(file);
             try {

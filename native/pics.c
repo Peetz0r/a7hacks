@@ -502,8 +502,8 @@ static struct h24f { const char *path; u32 size, page, hash; const u8 *map; } h2
     {PICDIR "master_camera.uxc", 100052u, 0x2000u, 0xb47e51d8u, 0},
     {PICDIR "master_camera.uxc", 100052u, 0x13000u, 0xe078888eu, 0},
 };
-/* kind: H24 the time in 24 hours (always); IRIS_T, IRIS_W the focal length where live view says F-- (only with a
- * lens that tells no aperture: see irisfl below), IRIS_W a word written at once; IRIS_S always Sony's (it was
+/* kind: H24 the time in 24 hours (always); IRIS_T, IRIS_W the focal length where live view says F-- (manuallens on,
+ * with any lens: see irisfl below), IRIS_W a word written at once; IRIS_S always Sony's (it was
  * ours: the number written into "--"; any number there is taken back) */
 #define H24 0
 #define IRIS_T 1
@@ -525,17 +525,32 @@ static const struct h24p { int f; u32 off; u8 n, kind, old[4], nw[4]; } h24ps[] 
     {3, 0x316b1au, 2, H24, {0x84, 0x49}, {0xdb, 0xe0}},
     {3, 0x316c02u, 2, H24, {0x4a, 0x49}, {0x67, 0xe0}},
     {1, 0x40a978u, 4, IRIS_S, {'-', '-', 0, 0}, {0}},      /* "--" (was: the focal length, "135", 1..4 digits) */
-    /* our code (in the zeros after the library's code): mm = Bkup_Read(0x010713ca), into the aperture's now unused
-     * slot, and on into Sony's own "%d" with it (r6 = 0, as for "--"); if the read fails, the label as it was */
-    {5, 0x48cfe0u, 4, IRIS_T, {0}, {0x06, 0x48, 0x07, 0xf1}},  /* ldr r0, =0x010713ca; add.w r1, r7, #0x5c */
+    /* The text comes out right at every draw, whatever template the widget was built with (it takes it, its size
+     * and its place only when built, and a lens change doesn't build it anew): the template is ${v1} (below),
+     * the aperture's own formats get the F ("F%01d.%01d", "F%d", ours), and with no aperture our code puts
+     * "135mm" into v1. Our code (in the zeros after the library's code): mm = Bkup_Read(0x010713ca), into the
+     * aperture's unused slot, then Sony's own snprintf with our "%dmm" and room for 8 (the buffer at r7+0x48 has
+     * 8 bytes before the "--" one, unused now); r6 = 0, as for "--". No room left to check the read. */
+    {5, 0x48cfe0u, 4, IRIS_T, {0}, {0x05, 0x48, 0x07, 0xf1}},  /* ldr r0, =0x010713ca; add.w r1, r7, #0x5c */
     {5, 0x48cfe4u, 4, IRIS_T, {0}, {0x5c, 0x01, 0x5d, 0xf4}},
-    {5, 0x48cfe8u, 4, IRIS_T, {0}, {0xc2, 0xef, 0x08, 0xb1}},  /* blx Bkup_Read (0xeaf6c); cbz r0, 1f */
-    {5, 0x48cfecu, 4, IRIS_T, {0}, {0x7e, 0xf6, 0x59, 0xbb}},  /* b.w 0x30b6a2 (Sony's end of "--") */
-    {5, 0x48cff0u, 4, IRIS_T, {0}, {0x00, 0x26, 0xb7, 0xf8}},  /* 1: movs r6, #0; ldrh.w r0, [r7, #0x5c] */
-    {5, 0x48cff4u, 4, IRIS_T, {0}, {0x5c, 0x00, 0x7e, 0xf6}},  /* b.w 0x30b648 (snprintf(buf, 5, "%d", r0)) */
-    {5, 0x48cff8u, 4, IRIS_T, {0}, {0x27, 0xbb, 0x00, 0xbf}},  /* nop */
-    {5, 0x48cffcu, 4, IRIS_T, {0}, {0xca, 0x13, 0x07, 0x01}},  /* 0x010713ca: the SteadyShot focal length (mm) */
+    {5, 0x48cfe8u, 4, IRIS_T, {0}, {0xc2, 0xef, 0x00, 0x26}},  /* blx Bkup_Read (0xeaf6c); movs r6, #0 */
+    {5, 0x48cfecu, 4, IRIS_T, {0}, {0xb7, 0xf8, 0x5c, 0x00}},  /* ldrh.w r0, [r7, #0x5c] */
+    {5, 0x48cff0u, 4, IRIS_T, {0}, {0x02, 0x4a, 0x08, 0x21}},  /* ldr r2, ="%dmm" (from 0x30b650); movs r1, #8 */
+    {5, 0x48cff4u, 4, IRIS_T, {0}, {0x7e, 0xf6, 0x2a, 0xbb}},  /* b.w 0x30b64c (add r2, pc; snprintf(buf, 8, r2, r0)) */
+    {5, 0x48cff8u, 4, IRIS_T, {0}, {0xca, 0x13, 0x07, 0x01}},  /* 0x010713ca: the SteadyShot focal length (mm) */
+    {5, 0x48cffcu, 4, IRIS_T, {0}, {0x78, 0xff, 0xff, 0xff}},  /* "%dmm" - 0x30b650 */
     {4, 0x30b5c4u, 4, IRIS_W, {0xdf, 0xf5, 0x1a, 0xe8}, {0x81, 0xf1, 0x0c, 0xfd}},   /* "--": blx memcpy  ->  bl 0x48cfe0 */
+    /* our formats, in Sony's code for "--" after that call (0x30b5c8..0x30b60f, nothing else jumps in), now never
+     * run: written after the call is ours, a word at a time (Sony's bytes hold no '%', so a format read from them
+     * half way is plain text) */
+    {4, 0x30b5c8u, 4, IRIS_W, {0x07, 0xf1, 0x30, 0x00}, {0x25, 0x64, 0x6d, 0x6d}},  /* "%dmm" (0x30b5c8) */
+    {4, 0x30b5ccu, 4, IRIS_W, {0x00, 0x23, 0x87, 0xf8}, {0x00, 0x46, 0x25, 0x30}},  /* "F%01d.%01d" (0x30b5cd) */
+    {4, 0x30b5d0u, 4, IRIS_W, {0x54, 0x30, 0xe0, 0xf5}, {0x31, 0x64, 0x2e, 0x25}},
+    {4, 0x30b5d4u, 4, IRIS_W, {0x94, 0xee, 0x57, 0x49}, {0x30, 0x31, 0x64, 0x00}},  /* "F%d" (0x30b5d8) */
+    {4, 0x30b5d8u, 4, IRIS_W, {0x07, 0xf1, 0x30, 0x00}, {0x46, 0x25, 0x64, 0x00}},
+    /* the aperture's formats (its literal pool, pc relative; Sony's strings are shared, left alone): ours */
+    {4, 0x30b738u, 4, IRIS_W, {0x11, 0x57, 0x0d, 0x00}, {0x99, 0xff, 0xff, 0xff}},   /* "%01d.%01d"  ->  "F%01d.%01d" */
+    {4, 0x30b73cu, 4, IRIS_W, {0xbc, 0xf1, 0x0b, 0x00}, {0x88, 0xff, 0xff, 0xff}},   /* "%d"  ->  "F%d" (F10 and up) */
     /* the label's box, a third wider so "135mm" keeps the font's size (its setup, 0x30b768: width per mode,
      * movs r2, #w; the same size for the widget and its label) */
     {4, 0x30b784u, 1, IRIS_T, {0x54}, {0x70}},              /* mode 0 (LCD): 84  ->  112 */
@@ -549,17 +564,14 @@ static const struct h24p { int f; u32 off; u8 n, kind, old[4], nw[4]; } h24ps[] 
     {14, 0x6e8bu, 1, IRIS_T, {0x4c}, {0x30}},
     {13, 0x31e9u, 1, IRIS_T, {0xe0}, {0xba}},               /* iris: x 224  ->  186 */
     {14, 0x6ecfu, 1, IRIS_T, {0xe0}, {0xba}},
-    /* the viewfinder's (mode 2, two layouts): the AF confirmation's slot (x 48..74) to the left edge, the shutter
-     * speed just after it, and the iris widget (0x970d4194) to the middle between 1/8000 (then to x 98) and
-     * M mode's light meter bar (from x 236) */
-    {15, 0x2393u, 1, IRIS_T, {0x30}, {0x06}},               /* AF confirmation: x 48  ->  6 */
-    {16, 0x13783u, 1, IRIS_T, {0x30}, {0x06}},
-    {15, 0x2283u, 1, IRIS_T, {0x52}, {0x26}},               /* shutter speed: x 82  ->  38 */
-    {16, 0x137c7u, 1, IRIS_T, {0x52}, {0x26}},
-    {15, 0x22c7u, 1, IRIS_T, {0xaa}, {0x87}},               /* iris: x 170  ->  135 */
-    {16, 0x1380bu, 1, IRIS_T, {0xaa}, {0x87}},
-    /* written at once: byte by byte it would pass 0x0204e706, which no string has */
-    {4, 0x30b844u, 4, IRIS_W, {0xf4, 0xe7, 0x04, 0x02}, {0x06, 0xe8, 0x04, 0x02}},   /* F${v1:2}  ->  ${v1}mm */
+    /* the viewfinder's (mode 2, two layouts): the shutter speed and the iris widget (0x970d4194) spread evenly
+     * between the AF confirmation dot (x 48..74; it isn't drawn where its layout records say: moving those,
+     * here and in viewIroiroCon.uxc, didn't move it) and M mode's light meter bar (from x 236) */
+    {15, 0x2283u, 1, IRIS_T, {0x52}, {0x58}},               /* shutter speed: x 82  ->  88 */
+    {16, 0x137c7u, 1, IRIS_T, {0x52}, {0x58}},
+    {15, 0x22c7u, 1, IRIS_T, {0xaa}, {0xa2}},               /* iris: x 170  ->  162 */
+    {16, 0x1380bu, 1, IRIS_T, {0xaa}, {0xa2}},
+    {4, 0x30b844u, 4, IRIS_T, {0xf4, 0xe7, 0x04, 0x02}, {0xf6, 0xe7, 0x04, 0x02}},   /* F${v1:2}  ->  ${v1} (one byte) */
     {4, 0x30b754u, 2, IRIS_T, {0x02, 0xd9}, {0x02, 0xe0}},  /* its event filter: bls (events 0, 1)  ->  b (every event) */
     /* DISP's "Level" gets the histogram too. Each display mode of the shooting screen is a layout in viewStlrec.uxc
      * (the UI reads it when it builds that screen, no copy kept): slots, each naming one of master_camera's
@@ -658,15 +670,17 @@ static int h24ours(const struct h24p *P, const u8 *q) {
     return 1;
 }
 /* The live view's aperture (ACT_IconIris in viewUnified2.so) with a lens that tells none (a manual one) reads
- * "F--": the label's template F${v1:2} with v1 copied (memcpy) from a 4 byte string "--". For such a lens, ours:
- * the template, a word in that widget's own literal pool that its setup reads, becomes ${v1}mm (0x1e04e806, the
- * same in every language), and instead of copying "--" the widget reads the focal length set for SteadyShot
- * itself (our code above), so it reads "135mm"; the label, sized for "F5.6", shrinks text wider than itself, so
- * its box is wider too; with any other lens, Sony's. The widget is built anew on a change of screen and when a menu (C4) closes, and takes its values
- * then and on its events (event id 0, 1 or 0x18000000, GetEventId at 0x30b74e; other events it ignores); for
- * such a lens its filter lets every event through. irisfl: that focal length (the helper's own reading; it only
- * decides ours or Sony's now), 0 for Sony's. */
+ * "F--": the label's template F${v1:2} with v1 copied (memcpy) from a 4 byte string "--". Ours (manuallens on,
+ * with any lens, as the widget takes its template, size and place only when it's built, and a lens change
+ * doesn't build it anew): the template ${v1} (0x1e04e7f6, the same in every language), the aperture's formats
+ * with the F, and with no aperture the focal length set for SteadyShot, which the widget reads itself (our code
+ * above): "F1.8", "135mm". The label, sized for "F5.6", shrinks text wider than itself, so its box is wider and
+ * the bottom row moves. The widget is built anew on a change of screen and when a menu (C4) closes, and takes its
+ * values then and on its events (event id 0, 1 or 0x18000000, GetEventId at 0x30b74e; other events it ignores);
+ * ours lets every event through. irisfl: the manual lens's focal length (the helper's own reading, for the
+ * status), 0 with any other. */
 static u32 irisfl, irisin;              /* irisin: the focal length the label has been given (status iN) */
+static int irison;                      /* the iris places ours, with any lens (manuallens on, MOUNT readable) */
 static u32 pkin;                        /* 0x1YYCBCR: the peaking colour that is in (status k), 0: Sony's */
 static int nfcin;                       /* the NFC tag is our link (status u) */
 static int tzin, tzinon;                /* the offset the files get (status z), tzinon: ours is in */
@@ -721,7 +735,7 @@ static int clock24(int on) {
                      : (P->kind == PKC || P->kind == PKL) ? (on && pkon && (sw & SW_PEAKING))
                      : (P->kind == TZC || P->kind == TZL) ? (on && tzon && (sw & SW_FS))
                      : (P->kind == NFC || P->kind == NFCD) ? (on && (sw & SW_NFC))
-                     : (on && (sw & SW_LENS) && irisfl > 0 && irisfl < 10000);
+                     : (on && (sw & SW_LENS) && irison);
             if (mine != pass) continue;
             if (!ok[P->f]) { bad = -2; continue; }        /* not the library we know: leave it */
             const u8 *want = !mine ? P->old : P->kind == PKL ? pkw : P->kind == TZL ? tzw

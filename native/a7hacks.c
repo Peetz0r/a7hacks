@@ -2368,7 +2368,8 @@ static int font(int on) {
             if (!al) arestart();
         }
         int acc = (sw & SW_ACCENT) ? colours(1) : 0;   /* the text accent colour too */
-        irisfl = lens && mountok ? manualfl() : 0;    /* a lens that tells no aperture: its focal length for F-- */
+        irisfl = lens && mountok ? manualfl() : 0;    /* a lens that tells no aperture: its focal length (status) */
+        irison = lens && mountok;                     /* the iris places: with any lens */
         if (peak) pkupdate();                 /* the peaking colour for Custom (and Sony's copies of it) */
         clock24(1);                           /* and the time in 24 hours, the DISP layouts, ... (each its switch) */
         if (!peak) pkgone();                  /* peaking switched off: Sony's Yellow on screen too */

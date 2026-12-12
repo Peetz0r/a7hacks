@@ -7,3 +7,6 @@
 [submodule "native/openssh-portable"]
 	path = native/openssh-portable
 	url = https://github.com/openssh/openssh-portable
+[submodule "native/busybox"]
+	path = native/busybox
+	url = https://git.busybox.net/busybox

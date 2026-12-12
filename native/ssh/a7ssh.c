@@ -72,6 +72,13 @@
  * flag, libWlanResource.so .bss 0xfcc3, checked as well; but only ~0.55 s before the freeze, and with our Wi-Fi up
  * it wasn't seen at all.) SIGUSR1 does the same teardown as a test and logs how long it took.
  *
+ * Shells get BusyBox 1.38 (libbusybox.so, every applet) next to the camera's own busybox 1.13, which lacks a lot
+ * (head, tr, cut, od, setsid ...): the loop puts a link per applet in /etc/bin (RAM, its namespace, so sessions see
+ * it too), except for names the camera has as a program of its own (not a link to its busybox): those stay Sony's
+ * (procps top and ps among them, better than BusyBox's). They use ncurses, and the camera only has the "linux"
+ * terminal description: a session whose TERM the camera doesn't know (xterm-256color, say) gets TERM=linux.
+ * A shell session's PATH has /etc/bin first, and its shell (also for ssh HOST COMMAND) is 1.38's ash.
+ *
  * Sessions: every key in authorized_keys has the forced command "liba7ssh.so --session SFTP SHELL" (the modes from
  * the INI, off, ro or rw). Dropbear passes what the client asked for in SSH_ORIGINAL_COMMAND: sftp-server's path
  * for the sftp subsystem, "" for a shell, the command otherwise. Off refuses. Ro first gives the session a mount
@@ -100,6 +107,7 @@
 #include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -122,6 +130,9 @@
 #define SFTPSERVER LIBDIR "libsftpserver.so"
 #define SELF LIBDIR "liba7ssh.so"
 #define DEVNAME LIBDIR "liba7devname.so"           /* prints the camera's device name (native/ssh/devname.c) */
+#define BUSYBOX LIBDIR "libbusybox.so"             /* BusyBox 1.38, every applet (native/busybox) */
+#define APPLETS "/etc/bin"                          /* its applets as links, in the loop's namespace (see applets) */
+#define SYSPATH "/sbin:/usr/sbin:/bin:/usr/bin"     /* the camera's own, as Dropbear sets it (localoptions.h) */
 #define INI "/android/storage/sdcard0/A7HACKS.INI"
 #define STATUS "/android/dev/a7hacks.sh"
 #define LOG "/android/dev/a7hacks.sh.log"
@@ -778,6 +789,39 @@ static int namespace(void) {
     mkdir("/etc/root/.ssh", 0700);
     return 0;
 }
+/* /etc/bin: a link to libbusybox.so as busybox, and one per applet ("busybox --list"), unless the camera has a program of that
+ * name in SYSPATH that isn't its busybox (a link to it, or busybox itself); the number of links, -1 on failure */
+static int applets(void) {
+    int fd[2];
+    if (mkdir(APPLETS, 0755) && errno != EEXIST) return -1;
+    /* BusyBox goes by the name it was started under: "libbusybox.so" is no applet, "busybox" is itself */
+    if (symlink(BUSYBOX, APPLETS "/busybox") && errno != EEXIST) return -1;
+    if (pipe(fd)) return -1;
+    char *a[] = {APPLETS "/busybox", "--list", 0};
+    pid_t p = spawn(a, fd[1]);
+    close(fd[1]);
+    FILE *f = fdopen(fd[0], "r");
+    if (!f) { close(fd[0]); waitpid(p, 0, 0); return -1; }
+    char name[64];
+    int n = 0;
+    while (fgets(name, sizeof name, f)) {
+        name[strcspn(name, "\n")] = 0;
+        if (!*name || strchr(name, '/')) continue;
+        int sony = 0;
+        char path[PATH_MAX], real[PATH_MAX];
+        for (const char *d = SYSPATH; *d && !sony; d += strcspn(d, ":") + !!d[strcspn(d, ":")]) {
+            snprintf(path, sizeof path, "%.*s/%s", (int)strcspn(d, ":"), d, name);
+            if (access(path, X_OK)) continue;
+            const char *b = realpath(path, real) ? strrchr(real, '/') : 0;
+            sony = !b || strcmp(b, "/busybox");
+        }
+        snprintf(path, sizeof path, APPLETS "/%s", name);
+        if (!sony && (!symlink(BUSYBOX, path) || errno == EEXIST)) n++;
+    }
+    fclose(f);
+    waitpid(p, 0, 0);
+    return n;
+}
 static void authkeys(void) {
     FILE *f = fopen("/etc/root/.ssh/authorized_keys.t", "w");
     if (!f) return;
@@ -818,8 +862,19 @@ static int session(const char *sftp, const char *shell) {
     if (m == OFF) { fprintf(stderr, "a7ssh: %s is off in A7HACKS.INI [ssh]\n", sub ? "sftp" : "shell"); return 1; }
     if (m == RO && readonly()) { fprintf(stderr, "a7ssh: couldn't make the file systems read-only, so no session\n"); return 1; }
     if (sub) execl(SFTPSERVER, SFTPSERVER, m == RO ? "-R" : (char *)0, (char *)0);
-    else if (orig && *orig) execl("/bin/sh", "sh", "-c", orig, (char *)0);
-    else execl("/bin/sh", "-sh", (char *)0);
+    /* a terminal the camera has no description for: "linux", the one it has (see the top) */
+    const char *term = getenv("TERM");
+    if (term && *term) {
+        char ti[160];
+        snprintf(ti, sizeof ti, "/usr/share/terminfo/%c/%s", term[0], term);
+        if (strchr(term, '/') || access(ti, R_OK)) setenv("TERM", "linux", 1);
+    }
+    /* BusyBox 1.38 first (see the top); the camera's own shell if its links aren't there */
+    int bb = !access(APPLETS "/sh", X_OK);
+    if (bb) setenv("PATH", APPLETS ":" SYSPATH, 1);
+    const char *sh = bb ? APPLETS "/sh" : "/bin/sh";
+    if (orig && *orig) execl(sh, "sh", "-c", orig, (char *)0);
+    else execl(sh, "-sh", (char *)0);
     fprintf(stderr, "a7ssh: %s\n", strerror(errno));
     return 1;
 }
@@ -1471,6 +1526,8 @@ static int loop(void) {
     authkeys();
     mkdir("/android/data/ssh", 0755);
     logfd = open(LOG, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    int na = applets();
+    if (logfd >= 0) dprintf(logfd, "a7ssh: BusyBox applets in " APPLETS ": %d%s\n", na, na < 0 ? " (failed: the camera's shell)" : "");
     ploginit();
     if (logfd >= 0) dprintf(logfd, "a7ssh: print buffer %#lx (%zu bytes)%s\n", plog.addr, plog.len, plog.fd >= 0 ? "" : " not readable: only Sony's flag warns");
     int lockok = !wlanlock(1);
@@ -1526,7 +1583,8 @@ static const char usage[] =
     "[ssh] in A7HACKS.INI (a # starts a comment):\n"
     "  enabled = on|off      the service (default off)\n"
     "  sftp = off|ro|rw      SFTP; ro: nothing written (default ro)\n"
-    "  shell = off|ro|rw     a root shell (and ssh HOST COMMAND); ro: the card and the flash read-only for it\n"
+    "  shell = off|ro|rw     a root shell (and ssh HOST COMMAND), BusyBox 1.38's ash with all its applets in PATH;\n"
+    "                        ro: the card and the flash read-only for it\n"
     "                        (default off). Ro guards against mistakes, it is no lock: root can remount rw\n"
     "  key = ssh-ed25519 ... a public key allowed in as root; one line per key\n"
     "  listen = any|ADDRESS  the address Dropbear listens on (default any)\n"

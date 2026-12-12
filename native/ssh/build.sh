@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the SSH service for the camera: its loop (a7ssh.c), Dropbear (the server only) and OpenSSH's sftp-server,
 # the last two from the submodules native/dropbear and native/openssh-portable; static ARM binaries (musl, zig cc).
-# Plus devname.c, which reads the device name through Sony's own libraries: dynamic, for the camera's glibc 2.11.
+# Plus devname.c, which reads the device name through Sony's own libraries: dynamic, for the camera's glibc 2.11,
+# and BusyBox (submodule native/busybox) with all its applets.
 set -e
 
 usage() {
@@ -9,11 +10,12 @@ usage() {
 usage: build.sh [--help] OUTDIR WORKDIR
 
 Builds liba7ssh.so (the service loop, native/ssh/a7ssh.c), libdropbear.so (Dropbear's server),
-libsftpserver.so (OpenSSH's sftp-server) and liba7devname.so (native/ssh/devname.c) for the camera into OUTDIR,
-configuring and compiling out of tree in WORKDIR (so the submodules stay untouched). The first three are static
-ARM executables linked against musl by zig cc; liba7devname.so is linked against the camera's own glibc 2.11 (zig
-makes the stubs), as it opens Sony's libbackup.so at run time. The lib*.so names are only so that Android installs
-them from the APK next to the app. Dropbear gets its options from native/ssh/localoptions.h.
+libsftpserver.so (OpenSSH's sftp-server), liba7devname.so (native/ssh/devname.c) and libbusybox.so (BusyBox,
+every applet, native/ssh/busybox.config) for the camera into OUTDIR, configuring and compiling out of tree in
+WORKDIR (so the submodules stay untouched). All but liba7devname.so are static ARM executables linked against
+musl by zig cc; liba7devname.so is linked against the camera's own glibc 2.11 (zig makes the stubs), as it opens
+Sony's libbackup.so at run time. The lib*.so names are only so that Android installs them from the APK next to
+the app. Dropbear gets its options from native/ssh/localoptions.h.
 
 zig: $ZIG if set, else zig from PATH (Fedora: the zig package). The camera's kernel is Linux 3.0, which musl
 and both programs support: no seccomp sandbox (needs 3.5), and getrandom() (3.17) falls back to /dev/urandom.
@@ -76,6 +78,22 @@ if [ ! -f Makefile ]; then
 fi
 make -j"$jobs" PROGRAMS=dropbear > make.log 2>&1 || { tail -20 make.log >&2; exit 1; }
 
+# BusyBox: every applet (native/ssh/busybox.config: Fedora's busybox-musl-static.config), for SSH shells and the
+# loop (ntpd). Built in a copy, as OpenSSH: busybox's out-of-tree build trips over itself, and the copy gets
+# Fedora's busybox-no-cbq.patch (Linux 6.x headers have no CBQ for tc). A changed source, config or patch: afresh.
+bbstamp=$(cat "$src/busybox/Makefile" "$here/busybox.config" "$here/busybox-no-cbq.patch" | cksum)
+[ "$(cat "$work/busybox.stamp" 2>/dev/null)" = "$bbstamp" ] || rm -rf "$work/busybox"
+if [ ! -d "$work/busybox" ]; then
+	cp -R "$src/busybox" "$work/busybox"
+	rm -rf "$work/busybox/.git"
+	patch -s -d "$work/busybox" -p1 < "$here/busybox-no-cbq.patch"
+	cp "$here/busybox.config" "$work/busybox/.config"
+	echo "$bbstamp" > "$work/busybox.stamp"
+fi
+cd "$work/busybox"
+make -j"$jobs" CC="$cc" HOSTCC="$zig cc" AR="$zig ar" STRIP="$(command -v llvm-strip || command -v strip)" \
+	busybox > make.log 2>&1 || { tail -20 make.log >&2; exit 1; }
+
 # the service loop
 cd "$work"
 $cc -Os -static -Wall -Werror -o a7ssh "$here/a7ssh.c"
@@ -87,4 +105,5 @@ strip=$(command -v llvm-strip || command -v strip)
 "$strip" -o "$out/libdropbear.so" "$work/dropbear/dropbear"
 "$strip" -o "$out/liba7ssh.so" "$work/a7ssh"
 "$strip" -o "$out/liba7devname.so" "$work/devname"
-ls -l "$out/liba7ssh.so" "$out/libdropbear.so" "$out/libsftpserver.so" "$out/liba7devname.so"
+cp "$work/busybox/busybox" "$out/libbusybox.so"
+ls -l "$out/liba7ssh.so" "$out/libdropbear.so" "$out/libsftpserver.so" "$out/liba7devname.so" "$out/libbusybox.so"

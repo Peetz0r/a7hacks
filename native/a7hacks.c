@@ -1431,7 +1431,7 @@ static int memdump(const char *path, int dev) {
  * written ~10 ms before the panel flips to its compressed twin (--lv-timing), so at a flip the UYVY buffer written
  * last is the frame on screen, and that one is copied (lvshown). Without flips (playback, menus): lvgrab.
  * both.png (RGB, 640x480) is the OSD over the live view, the way the panel shows it: the live view at the top on
- * the LCD, 27 rows down in the EVF (told by the flips: 60 a second); black behind the OSD when the
+ * the LCD, 27 rows down in the EVF (told by the display's output size, 0xf3440434: 1024 wide); black behind the OSD when the
  * live view isn't running (playback, Android). Peaking and zebra are in neither buffer (the display hardware adds them), so no PNG has them.
  * Read only: /dev/mem and /dev/stream are opened read only, and only those buffers, in RAM, are read. The PNGs
  * are written row by row (deflate's "stored" blocks, uncompressed), so only the live view and the OSD copy need a buffer. */
@@ -1656,7 +1656,17 @@ static int screenshot(int argc, char **argv) {
     if (!lv) { out("error live view: no whole frame (it changed while copied)"); return 2; }
     if (lvpath && lv == -2) { out("error no live view (the buffer was never written)"); return 2; }
     int bad = 0, changed = 0, o;
-    if (lvexact && fast) evf = 1;                       /* 60 flips a second: the EVF */
+    /* the EVF: the display's output size (0xf3440434, height << 16 | width) is 1024 wide (640 on the LCD). Not the
+     * live view's flips: their rate follows the exposure (15 a second at 1/15 s), not the panel (2026-12-12) */
+    {
+        int rf = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
+        long om = rf < 0 ? -1 : sc6(SYS_MMAP2, 0, 0x1000, 1, 1, rf, (long)(0xf3440000u >> 12));
+        if (rf >= 0) sc(SYS_CLOSE, rf, 0, 0, 0, 0);
+        if ((unsigned long)om < 0xfffff000ul) {
+            evf = (((const volatile u32 *)(om + 0x434))[0] & 0xffff) == 0x400;
+            sc(SYS_MUNMAP, om, 0x1000, 0, 0, 0);
+        } else if (lvexact && fast) evf = 1;               /* can't read it: the old guess */
+    }
     out("written");
     /* the OSD */
     if (path) {

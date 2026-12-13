@@ -3250,6 +3250,9 @@ static int tfwidth(const struct tffont *f, const char *text) {
  * most 600), printing what it did. Where (Peter's places, 2026-12-12):
  *   LCD: right-aligned just under the battery icon;  EVF: in the top bar, right of the battery icon, text only;
  *   menus: bottom left, in the black bar;  anything else (playback ...): not shown.
+ * Never over an Android app (it went over our own app, and once sat on a screen that stayed black, 2026-12-13,
+ * cause unknown): the display's video layer (bit 0 of 0xf3440144) is off then, as in the playback date view, and
+ * on in live view, the menus and playback (measured with --osd-probe in all these, 2026-12-13).
  * Told apart (measured 2026-12-12 with --osd-probe in all four states): a menu first, by Sony's OSD opaque and
  * dark just above and below the bottom-left place (live view keeps running behind menus); else, while the live
  * view's buffer register (0xf3441220) flips (once in 0.5 s at least; its rate follows the exposure, not the
@@ -3359,6 +3362,7 @@ static int osdrun(u32 secs_, int loop) {
     if (of >= 0) sc(SYS_CLOSE, of, 0, 0, 0, 0);
     if ((unsigned long)om >= 0xfffff000ul) return odfail(loop, "error mmap 0xf3440000", ~0u, 2);
     const volatile u32 *outsize = (const volatile u32 *)(om + 0x434);      /* height << 16 | width */
+    const volatile u32 *layers = (const volatile u32 *)(om + 0x144);       /* bit 0: the video layer */
     int place = 0, x0 = 0, y0 = 0;
     u32 lv = *lvreg, lvflip = 0, nl = 0, back = 0;
     /* the font, as Sony's text has it (the switches as the app wrote them) */
@@ -3379,7 +3383,7 @@ static int osdrun(u32 secs_, int loop) {
         u32 v = *lvreg;
         if (v != lv) { lv = v; lvflip = now; }
         u32 outw = *outsize & 0xffff;
-        int want = ckmenu(o[*reg == buf[1]]) ? 3 : now - lvflip < 500000 ? (outw == 0x400 ? 2 : outw == 0x280 ? 1 : 0) : 0;
+        int want = !(*layers & 1) ? 0 : ckmenu(o[*reg == buf[1]]) ? 3 : now - lvflip < 500000 ? (outw == 0x400 ? 2 : outw == 0x280 ? 1 : 0) : 0;
         if (want != place) {
             if (place) back += ckrestore(o, x0, y0);
             place = want;

@@ -3250,7 +3250,8 @@ static int tfwidth(const struct tffont *f, const char *text) {
  * (then it ends; the app starts it again). --clock-test secs: the same for `secs` (at
  * most 600), printing what it did. Where (Peter's places, 2026-12-12):
  *   LCD: right-aligned just under the battery icon;  EVF: in the top bar, right of the battery icon, text only;
- *   menus: bottom left, in the black bar;  anything else (playback ...): not shown.
+ *   menus: bottom left, in the black bar;  the "For viewfinder" info screen: bottom, right of the battery (none in
+ *   its Fn menu, which covers that bar);  anything else (playback ...): not shown.
  * Never over an Android app (it went over our own app, and once sat on a screen that stayed black, 2026-12-13,
  * cause unknown): the display's video layer (bit 0 of 0xf3440144) is off then, as in the playback date view, and
  * on in live view, the menus and playback (measured with --osd-probe in all these, 2026-12-13).
@@ -3299,6 +3300,32 @@ static int ckmenu(const volatile u16 *o) {
         if ((v & 15) != 15 || (v >> 12) > 4 || (v >> 8 & 15) > 4 || (v >> 4 & 15) > 4) return 0;
     }
     return 1;
+}
+/* Sony's pixel at X, Y of buffer O (J): under our box at X0, Y0 (where it is still ours) the one we saved */
+static u16 cksony(const volatile u16 *o, int j, int place, int x0, int y0, int x, int y) {
+    u16 v = o[(u32)y * OSDW + (u32)x];
+    if (place && x >= x0 && x < x0 + CKW && y >= y0 && y < y0 + CKH) {
+        u32 q = (u32)((y - y0) * CKW + (x - x0));
+        if (v == ckours[j][q]) v = cksave[j][q];
+    }
+    return v;
+}
+/* Sony's "For viewfinder" info screen (the LCD's panel while the EVF is used): the grey divider left of its icon
+ * columns at x 458, top to bottom (PASM have a second one at 549, Auto and SCN only this one). 0 not, 1 with the battery at the bottom left (grey, 5..9 per channel: ~100 of
+ * these places light, 0 in the Fn menu), 2 without (its Fn menu: "Change ... More" instead) */
+static int ckinfo(const volatile u16 *o, int j, int place, int x0, int y0) {
+    int lines = 0, bright = 0;
+    for (int y = 40; y < 440; y += 50) {
+        u16 v = cksony(o, j, place, x0, y0, 458, y);
+        u32 r = v >> 12, g = v >> 8 & 15, b = v >> 4 & 15;
+        if ((v & 15) == 15 && r >= 3 && r <= 10 && g + 1 >= r && g <= r + 1 && b + 1 >= r && b <= r + 1) lines++;
+    }
+    if (lines < 7) return 0;                               /* 8 places, one may sit under an icon */
+    for (int y = 446; y < 470; y += 2) for (int x = 16; x < 58; x += 2) {
+        u16 v = cksony(o, j, place, x0, y0, x, y);
+        if ((v & 15) >= 12 && (v >> 12) >= 5 && (v >> 8 & 15) >= 5 && (v >> 4 & 15) >= 5) bright++;
+    }
+    return bright >= 10 ? 1 : 2;
 }
 static u32 ckt[4000], ckd[4000]; static u8 ckb[4000];
 static u32 cklt[200]; static u8 ckll[200];
@@ -3351,12 +3378,13 @@ static int osdrun(u32 secs_, int loop) {
     }
     /* the places: LCD (right edge at x 630, where Sony's battery icon ends; just under it), EVF (top bar, right of
      * the battery icon), menu (bottom left); 0 is none */
-    static const short px[4] = {0, 630 - CKW, 638 - CKW, 16}, py[4] = {0, 34, 0, 442};
+    /* (the info screen's 447: our digits centred on its battery percentage and icon, row 461; Peter's eye) */
+    static const short px[5] = {0, 630 - CKW, 638 - CKW, 16, 134}, py[5] = {0, 34, 0, 442, 447};
     /* the EVF's top bar: only the text, like Sony's own there, in the small size (digits 15 px, as its battery
      * percentage), opaque like Sony's there, their bottom on Sony's (row 19), the left edge where the big text's
      * was (x 535: Peter's gap) */
-    static const u8 pbg[4] = {0, 1, 0, 1};
-    static const char *const pname[4] = {"none", "LCD", "EVF", "menu"};
+    static const u8 pbg[5] = {0, 1, 0, 1, 1};
+    static const char *const pname[5] = {"none", "LCD", "EVF", "menu", "info"};
     const volatile u32 *lvreg = (const volatile u32 *)(rm + 0x220);
     int of = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
     long om = of < 0 ? -1 : sc6(SYS_MMAP2, 0, 0x1000, 1, 1, of, (long)(0xf3440000u >> 12));
@@ -3364,7 +3392,7 @@ static int osdrun(u32 secs_, int loop) {
     if ((unsigned long)om >= 0xfffff000ul) return odfail(loop, "error mmap 0xf3440000", ~0u, 2);
     const volatile u32 *outsize = (const volatile u32 *)(om + 0x434);      /* height << 16 | width */
     const volatile u32 *layers = (const volatile u32 *)(om + 0x144);       /* bit 0: the video layer */
-    int place = 0, x0 = 0, y0 = 0, menu = 0;
+    int place = 0, x0 = 0, y0 = 0, menu = 0, info = 0;
     u32 lv = *lvreg, lvflip = 0, nl = 0, back = 0, rounds = 0;
     /* the font, as Sony's text has it (the switches as the app wrote them) */
     swread();
@@ -3394,8 +3422,13 @@ static int osdrun(u32 secs_, int loop) {
         u32 v = *lvreg;
         if (v != lv) { lv = v; lvflip = now; }
         u32 outw = *outsize & 0xffff;
-        if (!(rounds++ & 3)) menu = ckmenu(o[*reg == buf[1]]);       /* every 4th round: a menu doesn't come that fast */
-        int want = !(*layers & 1) ? 0 : menu ? 3 : now - lvflip < 500000 ? (outw == 0x400 ? 2 : outw == 0x280 ? 1 : 0) : 0;
+        if (!(rounds++ & 3)) {                            /* every 4th round: a menu doesn't come that fast */
+            int j = *reg == buf[1];
+            info = ckinfo(o[j], j, place, x0, y0);
+            menu = ckmenu(o[j]);
+        }
+        int want = !(*layers & 1) ? 0 : info ? (info == 1 ? 4 : 0) : menu ? 3
+                 : now - lvflip < 500000 ? (outw == 0x400 ? 2 : outw == 0x280 ? 1 : 0) : 0;
         if (want != place) {
             if (place) back += ckrestore(o, x0, y0);
             place = want;

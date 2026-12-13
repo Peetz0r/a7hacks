@@ -63,8 +63,9 @@
  * and the chip off, mmcioWrapper, mmc_core and cfg80211 still loaded, it resumes fine). The warning: the camera
  * UI logs why it switches off ("[M_ROOT] setCautionOffFactor() OffFactor : OFF_BY_KEY", OFF_BY_APO1, ...) into
  * Sony's debug print buffer, a 32 KB ring in RAM (address and size in /proc/osal/ulogio), some 7 ms after the
- * switch and about 2 s before everything is frozen. The loop reads that buffer through /dev/mem every 50 ms (it
- * is outside Linux's RAM, so read uncached; the ring holds ~1.5 s of the UI's busiest logging) and
+ * switch and about 2 s before everything is frozen. The loop reads that buffer through /dev/mem every 150 ms (a
+ * cached mapping: uncached reads are slow; the ring holds ~1.5 s of the UI's busiest logging; with every 50 ms the
+ * loop as a whole took ~4.5 % of a core, 2026-12-13) and
  * then takes Wi-Fi down at once: first what a suspend can't stand (~150 ms: the programs killed, ath6kl_sdio
  * unloaded, the chip's power off; the freezer can catch a process between two system calls, so that part goes
  * first), then the rest (~0.4 s, mostly Sony's mmc_hwip_system_off in mmcioWrapper's unload). Up again only 10 s
@@ -338,7 +339,7 @@ static int airplane(void) {
     return v == 0 ? 0 : v == 1 ? 1 : -1;
 }
 /* Sony's Wi-Fi suspend step under way (its "suspending" flag, see above): 1, 0, or -1 unknown. The file and the
- * address are kept between calls: it runs every 10 ms. */
+ * address are kept between calls: it runs every 300 ms (every 2nd look of the loop's). */
 static int suspending(void) {
     static int fd = -1, fpid = -1;
     static unsigned long addr;
@@ -1684,14 +1685,14 @@ static int loop(void) {
         else if (air != 0) { down(); status(air < 0 ? "waiting airplane (unknown)" : "waiting airplane"); }
         else if (!st.on) { if (!st.failat) status("starting"); if (!up()) tend(); }
         else tend();
-        for (int i = 0; i < 40 && !quit; i++) {        /* 2 s, the power-off warnings every 50 ms */
+        for (int i = 0; i < 13 && !quit; i++) {        /* ~2 s, the power-off warnings every 150 ms */
             if (test) { test = 0; suspenddown("test"); }
             if (susp || offsoon()) {
                 if (mono() >= holdoff) { suspenddown("suspend"); status("waiting suspend"); }
                 else holdoff = mono() + 10;       /* the same pulse, still: only the hold-off longer */
                 susp = 0;
             }
-            msleep(50);
+            msleep(150);
         }
     }
     down();

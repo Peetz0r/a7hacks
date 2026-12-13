@@ -3375,7 +3375,17 @@ static int osdrun(u32 secs_, int loop) {
         else fname = "comic-nounivers";
     }
     long t, last = -1; int off;
-    u32 t0 = usnow(), nr = 0, rp = 0, maxd = 0, sums = 0, ticks = 0, lastread = 0, missed = 0;
+    u32 t0 = usnow(), nr = 0, rp = 0, maxd = 0, sums = 0, ticks = 0, missed = 0;
+    /* the camera's clock: read at its tick once a minute (a read every 50 ms until its second changes, ~1 s at
+     * most), counted on in between with our own clock, CLOCK_BOOTTIME (it counts through a suspend, as Sony's
+     * clock does) where the kernel has it, else CLOCK_MONOTONIC; every 5 s one read to check (a suspend, Sony's
+     * clock set: NTP, its menu, summer time), and at once anew if it disagrees. Reading it 20 times a second
+     * cost ~1 % of a core in kernel time (2026-12-13). */
+    long ts_[2];
+    int bt = sc(SYS_CLOCK_GETTIME, 7, (long)ts_, 0, 0, 0) == 0 ? 7 : 1;
+    int synced = 0, syncing = 0;
+    long tb = 0, sy = -1;                                 /* the camera's second at b0; the one seen when syncing began */
+    u32 b0 = 0, syncat = 0, checkat = 0, sylast = 0, systart = 0;
     if (loop) { char b[40]; scat(b, scat(b, 0, "on none "), fname); odstatus(b); }
     for (;;) {
         u32 now = usnow() - t0;                           /* wraps after 71 min: only differences count */
@@ -3391,13 +3401,29 @@ static int osdrun(u32 secs_, int loop) {
             place = want;
             if (nl < 200) { cklt[nl] = now / 1000; ckll[nl] = (u8)place; nl++; }
             if (loop) { char b[40]; int k = scat(b, scat(b, 0, "on "), pname[place]); scat(b, scat(b, k, " "), fname); odstatus(b); }
-            if (place) { x0 = px[place]; y0 = py[place]; ckplace(o, x0, y0); last = -1; lastread = now - 50000; }
+            if (place) { x0 = px[place]; y0 = py[place]; ckplace(o, x0, y0); last = -1; }
         }
         if (!place) { long ts[2] = {0, 30000000}; sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0); continue; }   /* no clock: only a change of screen to notice */
         int fresh = 0;
-        if (now - lastread >= 50000 || !ticks) {            /* the camera's clock, every 50 ms */
-            lastread = now;
-            if (udread(&t, &off) == 1 && t != last) {
+        u32 ms = msclock(bt);
+        if (!syncing && (!synced || ms - syncat >= 60000)) { syncing = 1; sy = -1; systart = sylast = ms - 50; }
+        if (!syncing && synced && ms - checkat >= 5000) {   /* the check: one read */
+            checkat = ms;
+            u32 frac = (ms - b0) % 1000;
+            if (udread(&t, &off) == 1 && t != tb + (long)((ms - b0) / 1000) && frac > 100 && frac < 900) { syncing = 1; sy = -1; systart = sylast = ms - 50; }
+        }
+        if (syncing && ms - sylast >= 50) {
+            sylast = ms;
+            if (udread(&t, &off) == 1) {
+                if (sy < 0) sy = t;
+                else if (t != sy || ms - systart > 2000) {      /* its tick (or no tick in 2 s: take it as is) */
+                    tb = t; b0 = ms; synced = 1; syncing = 0; syncat = checkat = ms;
+                }
+            } else if (ms - systart > 2000) syncing = 0, syncat = ms;   /* unreadable: try again in a minute */
+        }
+        if (synced) {
+            t = tb + (long)((ms - b0) / 1000);
+            if (t != last) {
                 last = t; ticks++; fresh = 1;
                 long d = t % 86400;
                 char txt[9] = {(char)('0' + d / 36000), (char)('0' + d / 3600 % 10), ':', (char)('0' + d / 600 % 6),

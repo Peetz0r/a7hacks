@@ -501,6 +501,7 @@ static struct h24f { const char *path; u32 size, page, hash; const u8 *map; } h2
     {PICDIR "master_camera.uxc", 100052u, 0x6000u, 0xafa5a9ebu, 0},
     {PICDIR "master_camera.uxc", 100052u, 0x2000u, 0xb47e51d8u, 0},
     {PICDIR "master_camera.uxc", 100052u, 0x13000u, 0xe078888eu, 0},
+    {PICDIR "master_camera.uxc", 100052u, 0xd000u, 0xcf4dd2abu, 0},
 };
 /* kind: H24 the time in 24 hours (always); IRIS_T, IRIS_W the focal length where live view says F-- (manuallens on,
  * with any lens: see irisfl below), IRIS_W a word written at once; IRIS_S always Sony's (it was
@@ -555,7 +556,7 @@ static const struct h24p { int f; u32 off; u8 n, kind, old[4], nw[4]; } h24ps[] 
      * movs r2, #w; the same size for the widget and its label) */
     {4, 0x30b784u, 1, IRIS_T, {0x54}, {0x70}},              /* mode 0 (LCD): 84  ->  112 */
     {4, 0x30b78au, 1, IRIS_T, {0x38}, {0x4b}},              /* mode 2 (viewfinder): 56  ->  75 */
-    {4, 0x30b790u, 1, IRIS_T, {0x79}, {0xa1}},              /* mode 1: 121  ->  161 */
+    {4, 0x30b790u, 1, IRIS_T, {0x79}, {0xe1}},              /* mode 1 ("For viewfinder"): 121  ->  225 (see below) */
     /* and the places (master_camera.uxc, two layouts; x in 16.16): its text is left aligned, and would else
      * reach the exposure compensation's icon (x 326). The shutter speed (also left aligned) goes left to just
      * after the empty slot at x 2..46, and the iris widget (0xe24cd0e9) to the middle of what is left between
@@ -571,6 +572,12 @@ static const struct h24p { int f; u32 off; u8 n, kind, old[4], nw[4]; } h24ps[] 
     {16, 0x137c7u, 1, IRIS_T, {0x52}, {0x58}},
     {15, 0x22c7u, 1, IRIS_T, {0xaa}, {0xa2}},               /* iris: x 170  ->  162 */
     {16, 0x1380bu, 1, IRIS_T, {0xaa}, {0xa2}},
+    /* the "For viewfinder" info screen's (mode 1, one layout; its text is RIGHT aligned, so the wider box alone ran
+     * over the icon columns' divider at x 458, "F1.8" too): the iris widget to x 225, so with 225 it ends at 450
+     * and "1000mm" fits at full size; the shutter speed (centred in 208) 60 px left, close to sharing the space
+     * between M and "1/8000" evenly with "1000mm" (half of it would have been x 43; Peter chose 48, 2026-12-13) */
+    {17, 0xd26du, 1, IRIS_T, {0x6c}, {0x30}},               /* shutter speed: x 108  ->  48 */
+    {17, 0xd2b1u, 2, IRIS_T, {0x3e, 0x01}, {0xe1, 0x00}},   /* iris: x 318  ->  225 */
     {4, 0x30b844u, 4, IRIS_T, {0xf4, 0xe7, 0x04, 0x02}, {0xf6, 0xe7, 0x04, 0x02}},   /* F${v1:2}  ->  ${v1} (one byte) */
     {4, 0x30b754u, 2, IRIS_T, {0x02, 0xd9}, {0x02, 0xe0}},  /* its event filter: bls (events 0, 1)  ->  b (every event) */
     /* DISP's "Level" gets the histogram too. Each display mode of the shooting screen is a layout in viewStlrec.uxc

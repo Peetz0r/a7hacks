@@ -3241,8 +3241,9 @@ static int tfwidth(const struct tffont *f, const char *text) {
 
 /* --osd-loop: our own things on Sony's OSD, while A7HACKS.INI's osd is on (the app starts and stops it; the switch
  * file isn't read here): for now the clock, the camera's time (its udate driver, local) as HH:MM:SS in our box,
- * new at each of the clock's seconds, painted again where Sony painted over it. A stop (SIGTERM, SIGINT) is held off
- * for the whole run and looked for every round (~1 ms): Sony's pixels go back, the status says off, and it ends, so
+ * new at each of the clock's seconds, painted again where Sony painted over it (looked for every round: the kernel's
+ * timers tick at 100 Hz, so a round lasts at least ~10 ms; 30 ms while the clock has no place). A stop (SIGTERM,
+ * SIGINT) is held off for the whole run and looked for every round: Sony's pixels go back, the status says off, and it ends, so
  * a stop never leaves our pixels behind. The font: Comic Relief (toastfont.h) while A7HACKS.INI's font is on, else
  * Univers as the app rendered it (univload), Comic Relief if that can't be read. Status in /android/dev/a7hacks.od:
  * "on LCD|EVF|menu|none comic|univers|comic-nounivers" (where the clock is, in which font), "off", or "error ..."
@@ -3363,8 +3364,8 @@ static int osdrun(u32 secs_, int loop) {
     if ((unsigned long)om >= 0xfffff000ul) return odfail(loop, "error mmap 0xf3440000", ~0u, 2);
     const volatile u32 *outsize = (const volatile u32 *)(om + 0x434);      /* height << 16 | width */
     const volatile u32 *layers = (const volatile u32 *)(om + 0x144);       /* bit 0: the video layer */
-    int place = 0, x0 = 0, y0 = 0;
-    u32 lv = *lvreg, lvflip = 0, nl = 0, back = 0;
+    int place = 0, x0 = 0, y0 = 0, menu = 0;
+    u32 lv = *lvreg, lvflip = 0, nl = 0, back = 0, rounds = 0;
     /* the font, as Sony's text has it (the switches as the app wrote them) */
     swread();
     const struct tffont *fbig = &tfbig, *fsmall = &tfsmall;
@@ -3383,7 +3384,8 @@ static int osdrun(u32 secs_, int loop) {
         u32 v = *lvreg;
         if (v != lv) { lv = v; lvflip = now; }
         u32 outw = *outsize & 0xffff;
-        int want = !(*layers & 1) ? 0 : ckmenu(o[*reg == buf[1]]) ? 3 : now - lvflip < 500000 ? (outw == 0x400 ? 2 : outw == 0x280 ? 1 : 0) : 0;
+        if (!(rounds++ & 3)) menu = ckmenu(o[*reg == buf[1]]);       /* every 4th round: a menu doesn't come that fast */
+        int want = !(*layers & 1) ? 0 : menu ? 3 : now - lvflip < 500000 ? (outw == 0x400 ? 2 : outw == 0x280 ? 1 : 0) : 0;
         if (want != place) {
             if (place) back += ckrestore(o, x0, y0);
             place = want;
@@ -3391,7 +3393,7 @@ static int osdrun(u32 secs_, int loop) {
             if (loop) { char b[40]; int k = scat(b, scat(b, 0, "on "), pname[place]); scat(b, scat(b, k, " "), fname); odstatus(b); }
             if (place) { x0 = px[place]; y0 = py[place]; ckplace(o, x0, y0); last = -1; lastread = now - 50000; }
         }
-        if (!place) { long ts[2] = {0, 1000000}; sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0); continue; }
+        if (!place) { long ts[2] = {0, 30000000}; sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0); continue; }   /* no clock: only a change of screen to notice */
         int fresh = 0;
         if (now - lastread >= 50000 || !ticks) {            /* the camera's clock, every 50 ms */
             lastread = now;
@@ -3412,7 +3414,7 @@ static int osdrun(u32 secs_, int loop) {
         u32 shown = *reg == buf[1];
         for (int j = 0; j < 2; j++) {
             int bad = fresh;
-            for (int y = 2; y < CKH && !bad; y += 4) for (int x = 2; x < CKW && !bad; x += 4) {
+            for (int y = 2; y < CKH && !bad; y += 8) for (int x = 2; x < CKW && !bad; x += 8) {   /* Sony repaints it all */
                 u32 q = (u32)(y * CKW + x);
                 bad = o[j][(u32)(y0 + y) * OSDW + (u32)(x0 + x)] != ckours[j][q];
             }
@@ -3424,7 +3426,11 @@ static int osdrun(u32 secs_, int loop) {
             if (!fresh && (u32)j == shown) missed++;
             if (!loop && nr < 4000) { ckt[nr] = now / 1000; ckd[nr] = dt; ckb[nr] = (u8)(j | ((u32)j == shown) << 1 | fresh << 2); nr++; }
         }
-        long ts[2] = {0, 1000000};
+        /* the shortest sleep there is: the kernel's timers have 10 ms resolution (no high-resolution timers), so a
+         * round is 10-20 ms. Sony flips to a fresh buffer 20-45 ms after drawing it and a repaint takes ~3 ms: mostly
+         * in time, now and then a frame late. ~3 % of a core with the damage check on every 4th row and column and
+         * the menu check every round (measured 2026-12-13); now every 8th and every 4th round. */
+        long ts[2] = {0, 5000000};
         sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0);
     }
     if (place) back += ckrestore(o, x0, y0);

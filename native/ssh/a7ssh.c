@@ -110,6 +110,12 @@
  *
  * Status line in /android/dev/a7hacks.sh (RAM): up IPV4 [IPV6] [(power saving on)] | connecting | waiting suspend | waiting airplane | waiting sony |
  * nokeys | off | error ...; Dropbear's log in /android/dev/a7hacks.sh.log (cut back to nothing past 64 KB).
+ * On screen: toasts (/android/dev/a7hacks.tt, drawn by the helper's OSD loop while A7HACKS.INI's osd is on), 10 s:
+ * when connected, "WiFi: NAME [2a0d:..:d80a]" then "WiFi: NAME [192.168.1.2]" (the link up and the addresses; the
+ * name from wpa_supplicant), and "WiFi off" when the link drops or the loop takes Wi-Fi down (not before a suspend:
+ * the screen is going dark then anyway). The link is followed through wpa_supplicant's events (see wpaevents), the
+ * carrier as a backup; when it drops, nothing of that network stays (see netforget). An AP's "disconnect" reaches
+ * us only when it really lets go (~10 s later).
  */
 #define _GNU_SOURCE
 #include <ctype.h>
@@ -134,6 +140,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -158,6 +165,7 @@
 #define FWLOADER "/usr/bin/compat_firmware.sh"
 #define IFACE "ath0"
 #define UDATE "/proc/udm/udate"                    /* the camera's own clock (see ntp) */
+#define TOAST "/android/dev/a7hacks.tt"            /* a toast for the OSD loop (see toast) */
 #define NTPFILE "/android/dev/a7hacks.nt"          /* the time check's answer, for the app (see ntp) */
 
 /* ---- settings: A7HACKS.INI [ssh] ---- */
@@ -235,6 +243,26 @@ static void status(const char *fmt, ...) {
     fprintf(f, "%s\n", s);
     fclose(f);
     rename(STATUS ".t", STATUS);
+}
+/* toasts: lines on the camera's screen one after the other, drawn by the helper's OSD loop (liba7hacks.so
+ * --osd-loop, while A7HACKS.INI's osd is on): in TOAST a line "START END TEXT" each, the times in ms of
+ * CLOCK_BOOTTIME (as that loop's clock; it drops what has ended, so toasts written while it doesn't run never show
+ * up late). A newer file replaces the lot. N texts, MS[i] ms each. */
+static void toasts(int n, char texts[][96], const unsigned *ms) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_BOOTTIME, &t)) clock_gettime(CLOCK_MONOTONIC, &t);
+    unsigned at = (unsigned)t.tv_sec * 1000u + (unsigned)(t.tv_nsec / 1000000);
+    FILE *f = fopen(TOAST ".t", "w");
+    if (!f) return;
+    for (int i = 0; i < n; i++) { fprintf(f, "%u %u %s\n", at, at + ms[i], texts[i]); at += ms[i]; }
+    fclose(f);
+    rename(TOAST ".t", TOAST);
+}
+static void toast(const char *text) {
+    char t[1][96];
+    unsigned ms = 10000;
+    snprintf(t[0], sizeof t[0], "%s", text);
+    toasts(1, t, &ms);
 }
 static int writefile(const char *path, const char *data, int mode) {
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
@@ -1303,14 +1331,23 @@ static int nap(int ms) {
     }
     return susp ? -1 : 0;
 }
-static struct { int on, power, mods, ifup, flag; pid_t wpa, sshd, mdns, pumpd, pumpc, ntp; char oldhost[65], host[64], hotplug[256]; time_t pumpat, sshdat, mdnsat, failat, ntpat; int ps, half, ntptries, ntpdone; } st;
+static struct { int on, power, mods, ifup, flag; pid_t wpa, sshd, mdns, pumpd, pumpc, ntp; char oldhost[65], host[64], hotplug[256]; time_t pumpat, sshdat, mdnsat, failat, ntpat; int ps, half, ntptries, ntpdone, conn, link, rs, assoc, evfd; pid_t evpid; char ssid[64]; double addrat, linkat; } st;
 static int logfd = -1;
+/* our subscription to wpa_supplicant's events (see wpaevents) ended */
+static void wpaclose(void) {
+    if (st.evfd >= 0) close(st.evfd);
+    st.evfd = -1; st.evpid = 0;
+    unlink(WORK "/ev");
+}
 
 static int gone(void);
 static void forget(void);
 /* FAST: a suspend is coming (some 0.5 s left): no polite stops, no waits (150 ms for the lock at most) */
 static void down2(int fast) {
     if (!st.on) return;
+    if (st.conn) { st.conn = 0; if (!fast) toast("WiFi off"); }    /* fast: the camera is about to sleep anyway */
+    st.addrat = 0; st.assoc = 0; st.ssid[0] = 0;
+    wpaclose();
     /* the lock: not while Sony's start or stop runs. FAST (a suspend coming) waits 150 ms at most, then goes on
      * anyway; otherwise 5 s. Sony's stop may have taken ours down meanwhile: then only our programs are left. */
     if (wlock(fast ? 150 : 5000) && logfd >= 0) dprintf(logfd, "a7ssh: down without the lock\n");
@@ -1357,7 +1394,7 @@ static void down2(int fast) {
     if (st.oldhost[0]) sethostname(st.oldhost, strlen(st.oldhost));
     st.oldhost[0] = 0;
     rmdir(WORK "/ctrl"); unlink(WORK "/wpa.conf"); rmdir(WORK);
-    st.on = st.half = 0;
+    st.on = st.half = st.link = 0;
     wunlock();
     if (bad) status("error down: drivers or power left");
 }
@@ -1425,6 +1462,8 @@ static int leftovers(void) {
     return did;
 }
 static void forget(void) {
+    wpaclose();
+    st.assoc = st.conn = 0; st.ssid[0] = 0;
     if (st.pumpc > 0) { kill(st.pumpc, SIGTERM); waitpid(st.pumpc, 0, 0); }
     if (st.pumpd > 0) kill(st.pumpd, SIGTERM);
     stop(&st.mdns);
@@ -1438,7 +1477,7 @@ static void forget(void) {
     st.oldhost[0] = 0;
     rmdir(WORK "/ctrl"); unlink(WORK "/wpa.conf"); rmdir(WORK);
     if (st.flag) setwlanflag(1, 0);    /* Sony's stopWlan clears it; if something else took ours down, we do */
-    st.on = st.half = st.mods = st.ifup = st.power = st.flag = 0;
+    st.on = st.half = st.mods = st.ifup = st.power = st.flag = st.link = 0;
     if (logfd >= 0) dprintf(logfd, "a7ssh: Sony's Wi-Fi took ours down\n");
 }
 /* pump's daemon (it forks off on its own): its pid, for a fast stop */
@@ -1538,6 +1577,7 @@ static int up(void) {
     st.wpa = spawn(a, -1);
     st.pumpat = st.sshdat = st.mdnsat = st.failat = st.ntpat = 0;
     st.ntptries = st.ntpdone = 0;                  /* the time: once per connection */
+    st.evfd = -1; st.evpid = 0; st.assoc = st.conn = 0; st.ssid[0] = 0;
     return 0;
 }
 /* an IPv4 or IPv6 address (no DNS needed) */
@@ -1548,6 +1588,134 @@ static int literal(const char *s) {
     b[strcspn(b, "]")] = 0;
     return inet_pton(AF_INET, b, a) == 1 || inet_pton(AF_INET6, b, a) == 1;
 }
+/* a socket of ours to wpa_supplicant's control socket, ours at WORK/NAME ("cli" for questions, "ev" for events) */
+static int wpaopen(const char *name) {
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un me = {.sun_family = AF_UNIX}, it = {.sun_family = AF_UNIX};
+    snprintf(me.sun_path, sizeof me.sun_path, WORK "/%s", name);
+    snprintf(it.sun_path, sizeof it.sun_path, WORK "/ctrl/" IFACE);
+    unlink(me.sun_path);
+    if (bind(fd, (struct sockaddr *)&me, sizeof me) || connect(fd, (struct sockaddr *)&it, sizeof it)) {
+        close(fd); unlink(me.sun_path); return -1;
+    }
+    return fd;
+}
+/* question Q, its answer into B (N): its length, or -1 when none within 100 ms (the loop must keep watching for a
+ * suspend). Events ("<3>CTRL-EVENT-..." on a subscribed socket) in between aren't the answer: skipped. */
+static int wpaask(int fd, const char *q, char *b, size_t n) {
+    if (send(fd, q, strlen(q), 0) != (ssize_t)strlen(q)) return -1;
+    double t0 = mono();
+    for (;;) {
+        int left = 100 - (int)((mono() - t0) * 1000);
+        struct pollfd p = {fd, POLLIN, 0};
+        if (left <= 0 || poll(&p, 1, left) != 1) return -1;
+        int r = recv(fd, b, n - 1, 0);
+        if (r <= 0) return -1;
+        b[r] = 0;
+        if (b[0] != '<') return r;
+    }
+}
+/* the link as wpa_supplicant has it: 1 connected (wpa_state COMPLETED; the network's name in SSID, as it prints it:
+ * bytes outside printable ASCII escaped), 0 not, -1 no answer */
+static int wpastatus(char *ssid, size_t n) {
+    int fd = wpaopen("cli");
+    if (fd < 0) return -1;
+    char b[2048];
+    int r = wpaask(fd, "STATUS", b, sizeof b);
+    close(fd);
+    unlink(WORK "/cli");
+    if (r <= 0) return -1;
+    int done = 0;
+    ssid[0] = 0;
+    for (char *l = b; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : 0) {
+        if (!strncmp(l, "ssid=", 5)) snprintf(ssid, n, "%.*s", (int)strcspn(l + 5, "\n"), l + 5);
+        if (!strncmp(l, "wpa_state=COMPLETED", 19)) done = 1;
+    }
+    return done;
+}
+/* IPv6 off and on: its addresses and routes gone, the link-local one made anew, then (after its duplicate check,
+ * ~1 s) the kernel asks for a router (3 solicitations, 4 s apart) */
+static void v6restart(void) {
+    writefile("/proc/sys/net/ipv6/conf/" IFACE "/disable_ipv6", "1\n", 0644);
+    writefile("/proc/sys/net/ipv6/conf/" IFACE "/disable_ipv6", "0\n", 0644);
+}
+/* the link dropped (out of range, the AP let go, another network next): nothing of this network may stay, or the
+ * next one gets its addresses, routes and DNS (seen 2026-12-13: home network to phone hotspot kept the home ones).
+ * The DHCP client stopped (anew at once on the next link), the IPv4 address removed (its routes go with the last
+ * one), IPv6 off and on (its addresses and routes go; the next router's advertisement brings new ones), our RAM
+ * resolv.conf gone, the time check due again (once per connection). */
+static void netforget(void) {
+    if (st.pumpc > 0) { kill(st.pumpc, SIGTERM); waitpid(st.pumpc, 0, 0); }
+    if (st.pumpd > 0) kill(st.pumpd, SIGTERM);
+    st.pumpd = st.pumpc = 0;
+    st.pumpat = 0;
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s >= 0) {
+        struct ifreq r;
+        memset(&r, 0, sizeof r);
+        strcpy(r.ifr_name, IFACE);
+        struct sockaddr_in *a = (struct sockaddr_in *)&r.ifr_addr;
+        a->sin_family = AF_INET;
+        a->sin_addr.s_addr = 0;
+        ioctl(s, SIOCSIFADDR, &r);
+        close(s);
+    }
+    v6restart();
+    unlink("/etc/resolv.conf");
+    if (st.ntp > 0) stop(&st.ntp);
+    st.ntpdone = st.ntptries = 0; st.ntpat = 0;
+    if (logfd >= 0) dprintf(logfd, "a7ssh: link down: addresses, routes, DHCP and DNS forgotten\n");
+}
+/* the link: gone (an event, the carrier, another network), or there (connected to SSID) */
+static void linkdown(void) {
+    if (st.conn) toast("WiFi off");
+    if (st.assoc || st.link) netforget();
+    st.conn = st.assoc = 0; st.addrat = 0; st.ssid[0] = 0;
+}
+static void linkup(const char *ssid) {
+    st.assoc = 1; st.conn = 0; st.addrat = 0; st.rs = 0; st.linkat = mono();
+    snprintf(st.ssid, sizeof st.ssid, "%s", ssid);
+}
+/* our picture made right by STATUS: connected to another network than we thought (or to none) is down first */
+static void resync(void) {
+    char ssid[64];
+    int c = wpastatus(ssid, sizeof ssid);
+    if (c < 0) return;
+    if (st.assoc && (!c || strcmp(ssid, st.ssid))) linkdown();
+    if (c && !st.assoc) linkup(ssid);
+}
+/* wpa_supplicant's events, every one (the carrier alone misses a switch to another known network: it is down for
+ * less than a round, seen 2026-12-13): subscribed (ATTACH, then STATUS for where things stand) on a socket of ours,
+ * anew when that fails or wpa_supplicant was started again; read each round without waiting. DISCONNECTED: down.
+ * CONNECTED: up, to whichever network STATUS names (down first when it isn't ours: a switch without a DISCONNECTED
+ * between). */
+static void wpaevents(void) {
+    if (st.evfd >= 0 && st.evpid != st.wpa) wpaclose();
+    if (st.evfd < 0) {
+        if (st.wpa <= 0) return;
+        int fd = wpaopen("ev");
+        if (fd < 0) return;
+        char b[64];
+        if (wpaask(fd, "ATTACH", b, sizeof b) < 2 || strncmp(b, "OK", 2)) { close(fd); unlink(WORK "/ev"); return; }
+        st.evfd = fd; st.evpid = st.wpa;
+        resync();
+    }
+    char b[2048];
+    for (;;) {
+        int r = recv(st.evfd, b, sizeof b - 1, MSG_DONTWAIT);
+        if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        if (r <= 0) { wpaclose(); break; }                     /* subscribed anew next round */
+        b[r] = 0;
+        if (strstr(b, "CTRL-EVENT-DISCONNECTED")) linkdown();
+        else if (strstr(b, "CTRL-EVENT-CONNECTED")) {
+            char ssid[64];
+            int c = wpastatus(ssid, sizeof ssid);
+            if (c > 0 && st.assoc && strcmp(ssid, st.ssid)) linkdown();
+            if (!st.assoc) linkup(c > 0 ? ssid : "");
+        }
+    }
+}
 /* while up: wpa_supplicant kept running, Dropbear (again 10 s after it ended, e.g. a listen address that isn't
  * there yet; before pump, so that IPv6 can be used while DHCP still waits), pump once connected (again every 30 s
  * until it has an address) */
@@ -1557,9 +1725,19 @@ static void tend(void) {
         st.wpa = spawn(a, -1);
     }
     int fl = ifflags(0, 0);
+    int carrier = fl >= 0 && (fl & IFF_RUNNING);
+    wpaevents();
+    if (st.link && !carrier) linkdown();          /* the carrier as a backup to the events */
+    if (!st.link && carrier) resync();
+    st.link = carrier;
+    int link = carrier && st.assoc;
     char v4[64] = "", v6[64] = "";
     int has4 = ipv4(v4, sizeof v4), has6 = ipv6(v6, sizeof v6);
     time_t now = time(0);
+    /* a router asked for again 2 s into a link without an IPv6 address: ath0's carrier is up at association, before
+     * wpa_supplicant's key handshake, so the kernel's first solicitations get lost and IPv6 came only with the
+     * router's next unsolicited advertisement, up to minutes later (seen 2026-12-13); asked again, ~2 s */
+    if (link && !has6 && !st.rs && mono() - st.linkat >= 2) { st.rs = 1; v6restart(); }
     if (!alive(&st.sshd) && now - st.sshdat >= 10) {
         st.sshdat = now;
         char port[96];
@@ -1599,6 +1777,28 @@ static void tend(void) {
         st.ntpat = now;
         char *a[] = {SELF, "--ntp", cfg.ntp, 0};
         st.ntp = spawn(a, -1);
+    }
+    /* connected (the link up and an address) or not any more: toasts (see toasts). Connected: the name with the
+     * IPv6 address shortened (first and last group) for 5 s, then with the IPv4 one for 5 s; once both are there,
+     * or one of them has been for 6 s (IPv6 comes ~4-6 s into a link, see above, DHCP ~2-3 s; or there's only one) */
+    if (!link || !(has4 || has6)) st.addrat = 0;          /* "WiFi off": linkdown */
+    else if (!st.conn) {
+        if (!st.addrat) st.addrat = mono();
+        if ((has4 && has6) || mono() - st.addrat >= 6) {
+            char name[80], t[2][96];
+            unsigned ms[2] = {5000, 5000};
+            int n = 0;
+            st.conn = 1;
+            if (st.ssid[0]) snprintf(name, sizeof name, "WiFi: %s", st.ssid);
+            else snprintf(name, sizeof name, "WiFi on");
+            if (has6) {
+                const char *last = strrchr(v6, ':');
+                snprintf(t[n++], sizeof t[0], "%s [%.*s:..%s]", name, (int)strcspn(v6, ":"), v6, last ? last : "");
+            }
+            if (has4) snprintf(t[n++], sizeof t[0], "%s [%s]", name, v4);
+            if (n == 1) ms[0] = 10000;
+            toasts(n, t, ms);
+        }
     }
     if (has4 || has6) status("up%s%s%s%s%s", has4 ? " " : "", v4, has6 ? " " : "", v6, st.ps ? " (power saving on)" : "");
     else status("connecting");
@@ -1647,6 +1847,7 @@ static pid_t otherloop(void) {
 static int loop(void) {
     /* never two loops at once: wait (up to 20 s) for one that is still taking Wi-Fi down */
     for (int i = 0; i < 40 && otherloop(); i++) msleep(500);
+    st.evfd = -1;                                   /* none yet (see wpaclose) */
     if (otherloop()) { status("error another loop runs"); return 1; }
     readcfg();
     if (!cfg.enabled) { status("off"); return 0; }

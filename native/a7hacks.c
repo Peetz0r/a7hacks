@@ -2230,6 +2230,8 @@ static void tzupdate(void) {
     tzon = udread(&t, &off) == 1;
     if (!tzon) return;
     tzw[0] = 1; tzw[1] = 0; tzw[2] = (u8)off; tzw[3] = (u8)((u32)off >> 8);
+    u32 secs = (u32)(off * 60);
+    fuw[0] = (u8)secs; fuw[1] = (u8)(secs >> 8); fuw[2] = (u8)(secs >> 16); fuw[3] = (u8)(secs >> 24);
 }
 /* File names on the SD card in any case. FuFsys (libInfraFuFsys.so, the card's FUSE layer inside im.elf) answers a
  * lookup (getattr) from a list of the directory's names, read with Fsys_FindFirst/FindNext as they are on the
@@ -2461,7 +2463,8 @@ static int font(int on) {
  * as a PC may save it, is found from the start; and not tied to the font options):
  *  - file names in any case (fucase: FuFsys's strcmp slot -> strcasecmp);
  *  - files' times on an exFAT card with the camera's offset from UTC (pics.c, kinds TZC and TZL, the offset word
- *    from udate: time zone plus summer time, so a summer time switch is followed within ~10 s).
+ *    from udate: time zone plus summer time, so a summer time switch is followed within ~10 s), and FuFsys
+ *    turning the card's local times into Linux's UTC and back with that same offset (kinds FUC, FUL; any card).
  * Light, at normal priority for its first pass (everything else at start-up waits for it), then every 10 s at
  * nice 19: the offset, and that both are still in (once a second until both are). Status (after each pass, to
  * /android/dev/a7hacks.fs): on [l | lerrN] [z+M | z-M | znone | zerrN] (l: names in any case; z: the files'

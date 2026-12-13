@@ -502,6 +502,8 @@ static struct h24f { const char *path; u32 size, page, hash; const u8 *map; } h2
     {PICDIR "master_camera.uxc", 100052u, 0x2000u, 0xb47e51d8u, 0},
     {PICDIR "master_camera.uxc", 100052u, 0x13000u, 0xe078888eu, 0},
     {PICDIR "master_camera.uxc", 100052u, 0xd000u, 0xcf4dd2abu, 0},
+    {"/usr/lib/libInfraFuFsys.so", 32044u, 0x4000u, 0xb3412a81u, 0},
+    {"/usr/lib/libInfraFuFsys.so", 32044u, 0x5000u, 0xaff99ab7u, 0},
 };
 /* kind: H24 the time in 24 hours (always); IRIS_T, IRIS_W the focal length where live view says F-- (manuallens on,
  * with any lens: see irisfl below), IRIS_W a word written at once; IRIS_S always Sony's (it was
@@ -517,6 +519,8 @@ static struct h24f { const char *path; u32 size, page, hash; const u8 *map; } h2
 #define TZL 8
 #define NFC 9
 #define NFCD 10
+#define FUC 11
+#define FUL 12
 static const struct h24p { int f; u32 off; u8 n, kind, old[4], nw[4]; } h24ps[] = {
     {0, 0x26142u, 2, H24, {0x03, 0x2d}, {0x03, 0x25}},     /* cmp r5, #3  ->  movs r5, #3 */
     {0, 0x26148u, 2, H24, {0x2d, 0xd0}, {0x2d, 0xe0}},     /* beq (24 hours)  ->  b */
@@ -633,6 +637,35 @@ static const struct h24p { int f; u32 off; u8 n, kind, old[4], nw[4]; } h24ps[] 
     {10, 0x2604cu, 4, TZL, {0x83, 0x42, 0x88, 0xbf}, {0}},  /* the year clamp's cmp, it  ->  the offset word */
     {10, 0x26040u, 4, TZC, {0x68, 0x81, 0x98, 0xbf}, {0xa8, 0x60, 0x98, 0xbf}},  /* strh r0, [r5, #0xa]  ->  str r0, [r5, #8] */
     {10, 0x2603cu, 4, TZC, {0xe8, 0x80, 0x28, 0x81}, {0xe8, 0x80, 0x03, 0x48}},  /* strh r0, [r5, #8]  ->  ldr r0, =word */
+    /* And reading them back (kinds FUC, FUL; the same switch and offset): FuFsys (libInfraFuFsys.so, the card's
+     * FUSE layer in im.elf) turns a file's FAT date and time into Linux's seconds with libc's mktime, and back
+     * with localtime when Linux sets a file's times (utime: touch, cp -p, scp -p), both in im.elf's time zone,
+     * which is none: UTC. So through Linux (SFTP, the shell, Android) every file looked an hour or two late, and
+     * times set from Linux went onto the card as UTC (they read back right, two errors cancelling out). Ours, in
+     * the room of a debug console command nothing else calls (IFUFSYS_Getattr, 0x5e6c, 56 bytes: now a no-op
+     * that says "handled"): after mktime (0x4598: it eq; moveq r0, #0  ->  bl) the offset off, Sony's -1 -> 0
+     * kept; before localtime (0x4a90: cmp r3, #0; bge.w ...  ->  bl) the offset onto the utimbuf's two times
+     * (those given), returning to Sony's 0x4934 or 0x4922 as its test would have. FUL: the offset in seconds
+     * east of UTC (fuw), as the write patch's. Each call site a word written at once (both are word aligned),
+     * after all of the room; Sony's back the other way round. The camera's offset now, not the one a file was
+     * written with (exFAT keeps that, but FuFsys only hands over the date and time words): a summer photo
+     * looks an hour off in winter. */
+    {19, 0x5e6cu, 4, FUC, {0x02, 0x28, 0x98, 0xb5}, {0x01, 0x20, 0x70, 0x47}},
+    {19, 0x5e70u, 4, FUC, {0x0c, 0x46, 0x00, 0xaf}, {0xa8, 0x42, 0x02, 0xd0}},
+    {19, 0x5e74u, 4, FUC, {0x0f, 0xd1, 0x48, 0x68}, {0x0a, 0x49, 0x40, 0x1a}},
+    {19, 0x5e78u, 4, FUC, {0x08, 0x49, 0x79, 0x44}, {0x70, 0x47, 0x00, 0x20}},
+    {19, 0x5e7cu, 4, FUC, {0xfd, 0xf7, 0xe4, 0xea}, {0x70, 0x47, 0x08, 0x4a}},
+    {19, 0x5e80u, 4, FUC, {0x08, 0xb9, 0x01, 0x30}, {0x2b, 0x68, 0x00, 0x2b}},
+    {19, 0x5e84u, 4, FUC, {0x05, 0xe0, 0x06, 0x49}, {0x01, 0xdb, 0x9b, 0x18}},
+    {19, 0x5e88u, 4, FUC, {0x60, 0x68, 0x79, 0x44}, {0x2b, 0x60, 0x6b, 0x68}},
+    {19, 0x5e8cu, 4, FUC, {0xfd, 0xf7, 0xdc, 0xea}, {0x00, 0x2b, 0x04, 0xdb}},
+    {19, 0x5e90u, 4, FUC, {0x08, 0xb9, 0xfd, 0xf7}, {0x9b, 0x18, 0x6b, 0x60}},
+    {19, 0x5e94u, 4, FUC, {0x44, 0xeb, 0x01, 0x20}, {0xae, 0xf2, 0x60, 0x1e}},
+    {19, 0x5e98u, 4, FUC, {0x98, 0xbd, 0x00, 0xbf}, {0x70, 0x47, 0xae, 0xf2}},
+    {19, 0x5e9cu, 4, FUC, {0xec, 0x0b, 0x00, 0x00}, {0x72, 0x1e, 0x70, 0x47}},
+    {19, 0x5ea0u, 4, FUL, {0xdf, 0x0b, 0x00, 0x00}, {0}},
+    {18, 0x4598u, 4, FUC, {0x08, 0xbf, 0x00, 0x20}, {0x01, 0xf0, 0x6a, 0xfc}},
+    {18, 0x4a90u, 4, FUC, {0x00, 0x2b, 0xbf, 0xf6}, {0x01, 0xf0, 0xf5, 0xf9}},
     /* The NFC tag: a link (A7HACKS.INI's nfc = URL). The camera's NFC chip (Sony's NFC Dynamic Tag, "FeliCa
      * Plug", kernel side nfc.ko) acts as an NFC Forum Type 3 Tag whose blocks im.elf's libInfraNfc.so hands out:
      * on every read of block 0 create_ndef_data builds them anew from get_wifi_configuration (a record of type
@@ -659,16 +692,19 @@ static const struct h24p { int f; u32 off; u8 n, kind, old[4], nw[4]; } h24ps[] 
 #define NH24P ((int)(sizeof h24ps / sizeof h24ps[0]))
 /* the peaking colour asked for, as the literal's bytes (Cr, Cb, Y, 0); pkon: one is asked for (a7hacks.pk) */
 static u8 pkw[4]; static int pkon;
-/* the offset word as its bytes (1, 0, minutes low, high); tzon: the camera knows its offset (udate) */
-static u8 tzw[4]; static int tzon;
-/* which places clock24 looks after: 0 the font loop's (all but TZC, TZL), 1 the file system loop's (TZC, TZL) */
+/* the offset word as its bytes (1, 0, minutes low, high); tzon: the camera knows its offset (udate);
+ * fuw: the same offset in seconds (signed, little endian), for FuFsys (FUL) */
+static u8 tzw[4], fuw[4]; static int tzon;
+/* which places clock24 looks after: 0 the font loop's (all but FSKIND), 1 the file system loop's (TZC, TZL, FUC, FUL) */
 static int h24fsgrp;
-#define FSKIND(k) ((k) == TZC || (k) == TZL)
+#define FSKIND(k) ((k) == TZC || (k) == TZL || (k) == FUC || (k) == FUL)
 /* is q (n bytes) ours for place P: its new bytes, for PKL any colour word (top byte 0: Sony's is a backup id,
- * 0x01......), for TZL any offset word (low half 1), or for IRIS_S 1..4 digits padded with NULs */
+ * 0x01......), for TZL any offset word (low half 1), for FUL any word but Sony's, or for IRIS_S 1..4 digits
+ * padded with NULs */
 static int h24ours(const struct h24p *P, const u8 *q) {
     if (P->kind == PKL) return q[3] == 0;
     if (P->kind == TZL) return q[0] == 1 && q[1] == 0;
+    if (P->kind == FUL) { for (int j = 0; j < 4; j++) if (q[j] != P->old[j]) return 1; return 0; }   /* any offset */
     if (P->kind == NFCD) return 1;           /* any link (ours alone use these zeros) */
     if (P->kind != IRIS_S) { for (int j = 0; j < P->n; j++) if (q[j] != P->nw[j]) return 0; return 1; }
     int d = 0; while (d < P->n && q[d] >= '0' && q[d] <= '9') d++;
@@ -740,12 +776,12 @@ static int clock24(int on) {
             int mine = P->kind == H24 ? (on && (sw & SW_TIME24)) : P->kind == LAY ? (on && (sw & SW_DISP))
                      : P->kind == IRIS_S ? 0
                      : (P->kind == PKC || P->kind == PKL) ? (on && pkon && (sw & SW_PEAKING))
-                     : (P->kind == TZC || P->kind == TZL) ? (on && tzon && (sw & SW_FS))
+                     : FSKIND(P->kind) ? (on && tzon && (sw & SW_FS))
                      : (P->kind == NFC || P->kind == NFCD) ? (on && (sw & SW_NFC))
                      : (on && (sw & SW_LENS) && irison);
             if (mine != pass) continue;
             if (!ok[P->f]) { bad = -2; continue; }        /* not the library we know: leave it */
-            const u8 *want = !mine ? P->old : P->kind == PKL ? pkw : P->kind == TZL ? tzw
+            const u8 *want = !mine ? P->old : P->kind == PKL ? pkw : P->kind == TZL ? tzw : P->kind == FUL ? fuw
                           : P->kind == NFCD ? nfcw + (P->off - 0x4eb0u) : P->nw;
             u8 *q = (u8 *)F->map + (P->off - F->page);
             int same = 1;
@@ -755,7 +791,7 @@ static int clock24(int on) {
                 if (P->kind == PKL && !mine && h24ours(P, q))        /* our colour goes: which one it was */
                     pkold = 0x1000000u | (u32)q[2] << 16 | (u32)q[1] << 8 | q[0];
                 hold(1);
-                if (P->kind == IRIS_W || P->kind == PKL || P->kind == TZC || P->kind == TZL || P->kind == NFC || P->kind == NFCD)
+                if (P->kind == IRIS_W || P->kind == PKL || FSKIND(P->kind) || P->kind == NFC || P->kind == NFCD)
                     r = vrw(mypid, (u32)(unsigned long)q, (u8 *)want, P->n, 1);   /* one aligned word */
                 else for (int j = 0; j < P->n && r > 0; j++) {  /* a byte at a time: low first, Sony's back high first */
                     int bb = mine ? j : P->n - 1 - j;
@@ -782,7 +818,7 @@ static int clock24(int on) {
       if (t == all && on && pkon) pkin = 0x1000000u | (u32)pkw[2] << 16 | (u32)pkw[1] << 8 | pkw[0]; }
     tzinon = 0;                                  /* every offset place ours: the offset the files get (status z) */
     { int t = 0, all = 0; const u8 *w = 0; for (int k = 0; k < NH24P; k++) { const struct h24p *P = &h24ps[k];
-          if (P->kind != TZC && P->kind != TZL) continue;
+          if (!FSKIND(P->kind)) continue;
           const u8 *q = h24fs[P->f].map ? h24fs[P->f].map + (P->off - h24fs[P->f].page) : 0;
           all++; if (q && h24ours(P, q)) { t++; if (P->kind == TZL) w = q; } }
       if (t == all && on && tzon && w) { tzinon = 1; tzin = (short)(w[2] | w[3] << 8); } }

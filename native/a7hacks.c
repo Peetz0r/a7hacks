@@ -104,6 +104,7 @@ static long sc6(long n, long a, long b, long c, long d, long e, long f) {
 #define EXSTATUS "/android/dev/a7hacks.ex"
 #define UISTATUS "/android/dev/a7hacks.ui"
 #define ODSTATUS "/android/dev/a7hacks.od"
+#define TTFILE "/android/dev/a7hacks.tt"
 #define FTSTATUS "/android/dev/a7hacks.ft"
 #define FSSTATUS "/android/dev/a7hacks.fs"
 #define FONTFILE "/usr/share/app/UniversOTS-SJ_wIcon.ltt"
@@ -130,6 +131,7 @@ long sc6(long n, long a, long b, long c, long d, long e, long f);
 #define EXSTATUS "a7hacks.ex"
 #define UISTATUS "a7hacks.ui"
 #define ODSTATUS "a7hacks.od"
+#define TTFILE "a7hacks.tt"
 #define FTSTATUS "a7hacks.ft"
 #define FSSTATUS "a7hacks.fs"
 #define SWFILE "a7hacks.on"
@@ -3151,7 +3153,7 @@ static int toasttest(const char *s, const char *mode) {
     return 0;
 }
 
-/* ---- our own text on Sony's OSD (the clock test; toasts later) ----
+/* ---- our own text on Sony's OSD (the clock, toasts) ----
  * Text from toastfont.h (gen.py toast: Comic Relief Bold, 4-bit coverage), drawn into a box of our own design:
  * grey at alpha 6/15 (40 %) behind white at alpha 11/15 (times the glyph's coverage), each pixel blended over Sony's
  * ("over", straight alpha). Sony repaints a whole OSD buffer at each redraw and flips to it 20-45 ms later; we
@@ -3242,7 +3244,9 @@ static int tfwidth(const struct tffont *f, const char *text) {
 /* --osd-loop: our own things on Sony's OSD, while A7HACKS.INI's osd is on (the app starts and stops it; the switch
  * file isn't read here): for now the clock, the camera's time (its udate driver, local) as HH:MM:SS in our box,
  * new at each of the clock's seconds, painted again where Sony painted over it (looked for every round: the kernel's
- * timers tick at 100 Hz, so a round lasts at least ~10 ms; 30 ms while the clock has no place). A stop (SIGTERM,
+ * timers tick at 100 Hz, so a round lasts at least ~10 ms; 30 ms while the clock has no place). And toasts: a line
+ * of text from any of ours (the SSH loop's "WiFi: NAME [ADDRESS]" and "WiFi off") in the same kind of box, bottom
+ * centre, each for the time its writer gave (see ttake, tmake). A stop (SIGTERM,
  * SIGINT) is held off for the whole run and looked for every round: Sony's pixels go back, the status says off, and it ends, so
  * a stop never leaves our pixels behind. The font: Comic Relief (toastfont.h) while A7HACKS.INI's font is on, else
  * Univers as the app rendered it (univload), Comic Relief if that can't be read. Status in /android/dev/a7hacks.od:
@@ -3262,67 +3266,88 @@ static int tfwidth(const struct tffont *f, const char *text) {
  * Prints each change of place, how often and how long painting took; puts Sony's pixels back at the end. */
 #define CKW 112
 #define CKH 28
+#define TBW OSDW                                  /* a toast's widest box: the screen */
+/* a box of ours on the OSD: W x H at X0, Y0, ON while it is there; SRC what it looks like (RGBA4444, 0 = nothing
+ * of ours); per buffer SAVE Sony's pixels under it, OURS what we wrote there last (row length W) */
+struct obox { int on, w, h, x0, y0; u16 *src, *save[2], *ours[2]; };
 static u16 cksrc[CKW * CKH], cksave[2][CKW * CKH], ckours[2][CKW * CKH];
-/* the box into buffer J: where the pixel is still ours, from Sony's saved one, else from Sony's new one; NEW:
- * the box itself changed. The pixels written. */
-static u32 ckpaint(volatile u16 *ob, int j, int x0, int y0) {
+static u16 tbsrc[TBW * CKH], tbsave[2][TBW * CKH], tbours[2][TBW * CKH];
+static struct obox clk = {0, CKW, CKH, 0, 0, cksrc, {cksave[0], cksave[1]}, {ckours[0], ckours[1]}},
+                   tbox = {0, TBW, CKH, 0, 0, tbsrc, {tbsave[0], tbsave[1]}, {tbours[0], tbours[1]}};
+/* box B into buffer J: where the pixel is still ours, over Sony's saved one, else over Sony's new one. The pixels
+ * written. */
+static u32 bpaint(volatile u16 *ob, int j, const struct obox *B) {
     u32 w = 0;
-    for (int y = 0; y < CKH; y++) for (int x = 0; x < CKW; x++) {
-        u32 q = (u32)(y * CKW + x), i = (u32)(y0 + y) * OSDW + (u32)(x0 + x);
+    for (int y = 0; y < B->h; y++) for (int x = 0; x < B->w; x++) {
+        u32 q = (u32)(y * B->w + x), i = (u32)(B->y0 + y) * OSDW + (u32)(B->x0 + x);
         u16 d = ob[i], base;
-        if (d == ckours[j][q]) base = cksave[j][q]; else { base = d; cksave[j][q] = d; }
-        u16 n = cksrc[q] ? overf(cksrc[q], base) : base;
-        ckours[j][q] = n;
+        if (d == B->ours[j][q]) base = B->save[j][q]; else { base = d; B->save[j][q] = d; }
+        u16 n = B->src[q] ? overf(B->src[q], base) : base;
+        B->ours[j][q] = n;
         if (n != d) { ob[i] = n; w++; }
     }
     return w;
 }
-/* Sony's pixels back where the box at X0, Y0 is still ours, in both buffers: how many */
-static u32 ckrestore(volatile u16 *o[2], int x0, int y0) {
+/* Sony's pixels back where box B is still ours, in both buffers; off. How many. */
+static u32 brestore(volatile u16 *o[2], struct obox *B) {
     u32 back = 0;
-    for (int j = 0; j < 2; j++) for (u32 q = 0; q < CKW * CKH; q++) {
-        u32 i = (u32)(y0 + (int)(q / CKW)) * OSDW + (u32)(x0 + (int)(q % CKW));
-        if (o[j][i] == ckours[j][q] && ckours[j][q] != cksave[j][q]) { o[j][i] = cksave[j][q]; back++; }
+    for (int j = 0; j < 2; j++) for (int y = 0; y < B->h; y++) for (int x = 0; x < B->w; x++) {
+        u32 q = (u32)(y * B->w + x), i = (u32)(B->y0 + y) * OSDW + (u32)(B->x0 + x);
+        if (o[j][i] == B->ours[j][q] && B->ours[j][q] != B->save[j][q]) { o[j][i] = B->save[j][q]; back++; }
     }
+    B->on = 0;
     return back;
 }
-/* a new place: nothing of ours there yet */
-static void ckplace(volatile u16 *o[2], int x0, int y0) {
-    for (int j = 0; j < 2; j++) for (u32 q = 0; q < CKW * CKH; q++) {
-        u16 d = o[j][(u32)(y0 + (int)(q / CKW)) * OSDW + (u32)(x0 + (int)(q % CKW))];
-        cksave[j][q] = d; ckours[j][q] = (u16)~d;
+/* box B at a new place (its X0, Y0, W set): nothing of ours there yet; on */
+static void bplace(volatile u16 *o[2], struct obox *B) {
+    for (int j = 0; j < 2; j++) for (int y = 0; y < B->h; y++) for (int x = 0; x < B->w; x++) {
+        u16 d = o[j][(u32)(B->y0 + y) * OSDW + (u32)(B->x0 + x)];
+        u32 q = (u32)(y * B->w + x);
+        B->save[j][q] = d; B->ours[j][q] = (u16)~d;
     }
+    B->on = 1;
 }
-/* Sony's menu: opaque and dark just above and below the bottom-left place, in buffer O */
-static int ckmenu(const volatile u16 *o) {
+/* Sony painted over box B in buffer O (J)? Sony repaints a whole buffer, so every 8th row and column will do */
+static int bdamaged(const volatile u16 *o, int j, const struct obox *B) {
+    for (int y = 2; y < B->h; y += 8) for (int x = 2; x < B->w; x += 8)
+        if (o[(u32)(B->y0 + y) * OSDW + (u32)(B->x0 + x)] != B->ours[j][y * B->w + x]) return 1;
+    return 0;
+}
+static u16 cksony(const volatile u16 *o, int j, int x, int y);
+/* Sony's menu: opaque and dark just above and below the bottom-left place, in buffer O (J) */
+static int ckmenu(const volatile u16 *o, int j) {
     for (int x = 16; x < 16 + CKW; x += 8) for (int k = 0; k < 2; k++) {
-        u16 v = o[(u32)(k ? 476 : 436) * OSDW + (u32)x];
+        u16 v = cksony(o, j, x, k ? 476 : 436);
         if ((v & 15) != 15 || (v >> 12) > 4 || (v >> 8 & 15) > 4 || (v >> 4 & 15) > 4) return 0;
     }
     return 1;
 }
-/* Sony's pixel at X, Y of buffer O (J): under our box at X0, Y0 (where it is still ours) the one we saved */
-static u16 cksony(const volatile u16 *o, int j, int place, int x0, int y0, int x, int y) {
+/* Sony's pixel at X, Y of buffer O (J): under our boxes (where still ours) the one we saved */
+static u16 cksony(const volatile u16 *o, int j, int x, int y) {
     u16 v = o[(u32)y * OSDW + (u32)x];
-    if (place && x >= x0 && x < x0 + CKW && y >= y0 && y < y0 + CKH) {
-        u32 q = (u32)((y - y0) * CKW + (x - x0));
-        if (v == ckours[j][q]) v = cksave[j][q];
+    const struct obox *bs[2] = {&clk, &tbox};
+    for (int k = 0; k < 2; k++) {
+        const struct obox *B = bs[k];
+        if (B->on && x >= B->x0 && x < B->x0 + B->w && y >= B->y0 && y < B->y0 + B->h) {
+            u32 q = (u32)((y - B->y0) * B->w + (x - B->x0));
+            if (v == B->ours[j][q]) v = B->save[j][q];
+        }
     }
     return v;
 }
 /* Sony's "For viewfinder" info screen (the LCD's panel while the EVF is used): the grey divider left of its icon
  * columns at x 458, top to bottom (PASM have a second one at 549, Auto and SCN only this one). 0 not, 1 with the battery at the bottom left (grey, 5..9 per channel: ~100 of
  * these places light, 0 in the Fn menu), 2 without (its Fn menu: "Change ... More" instead) */
-static int ckinfo(const volatile u16 *o, int j, int place, int x0, int y0) {
+static int ckinfo(const volatile u16 *o, int j) {
     int lines = 0, bright = 0;
     for (int y = 40; y < 440; y += 50) {
-        u16 v = cksony(o, j, place, x0, y0, 458, y);
+        u16 v = cksony(o, j, 458, y);
         u32 r = v >> 12, g = v >> 8 & 15, b = v >> 4 & 15;
         if ((v & 15) == 15 && r >= 3 && r <= 10 && g + 1 >= r && g <= r + 1 && b + 1 >= r && b <= r + 1) lines++;
     }
     if (lines < 7) return 0;                               /* 8 places, one may sit under an icon */
     for (int y = 446; y < 470; y += 2) for (int x = 16; x < 58; x += 2) {
-        u16 v = cksony(o, j, place, x0, y0, x, y);
+        u16 v = cksony(o, j, x, y);
         if ((v & 15) >= 12 && (v >> 12) >= 5 && (v >> 8 & 15) >= 5 && (v >> 4 & 15) >= 5) bright++;
     }
     return bright >= 10 ? 1 : 2;
@@ -3330,6 +3355,57 @@ static int ckinfo(const volatile u16 *o, int j, int place, int x0, int y0) {
 static u32 ckt[4000], ckd[4000]; static u8 ckb[4000];
 static u32 cklt[200]; static u8 ckll[200];
 static void odstatus(const char *s) { statusto(ODSTATUS, ODSTATUS ".t", s); }
+/* Toasts waiting (TTFILE, from any of ours): a line each, "START END TEXT", START and END the times to show it from
+ * and until, in ms of CLOCK_BOOTTIME, else CLOCK_MONOTONIC, as msclock (one that ended before it was taken is
+ * dropped, so one written while this loop doesn't run never shows up late). Taken (renamed, so they are shown once;
+ * a newer file replaces them) into TQ: up to TQMAX, text printable ASCII. How many; -1 when there was none. */
+#define TQMAX 4
+struct toast { u32 start, end; char text[64]; };
+static int tnum(const char *b, int *i, u32 *v) {
+    int k = *i; u32 t = 0;
+    while (b[k] >= '0' && b[k] <= '9') t = t * 10 + (u32)(b[k++] - '0');
+    if (k == *i || b[k] != ' ') return 0;
+    *v = t; *i = k + 1;
+    return 1;
+}
+static int ttake(struct toast *tq) {
+    if (sc(SYS_RENAME, (long)TTFILE, (long)TTFILE ".r", 0, 0, 0) < 0) return -1;
+    char b[400]; int k = 0, r;
+    int f = sc(SYS_OPEN, (long)TTFILE ".r", 0, 0, 0, 0);
+    if (f < 0) return -1;
+    while (k < (int)sizeof b - 1 && (r = sc(SYS_READ, f, (long)(b + k), (long)sizeof b - 1 - k, 0, 0)) > 0) k += r;
+    sc(SYS_CLOSE, f, 0, 0, 0, 0);
+    b[k] = 0;
+    int n = 0;
+    for (int i = 0; b[i] && n < TQMAX; ) {
+        struct toast *t = &tq[n];
+        int m = 0;
+        if (tnum(b, &i, &t->start) && tnum(b, &i, &t->end))
+            for (; b[i] && b[i] != '\n'; i++) if (b[i] >= 32 && b[i] < 127 && m < (int)sizeof t->text - 1) t->text[m++] = b[i];
+        t->text[m] = 0;
+        while (b[i] && b[i] != '\n') i++;
+        if (b[i]) i++;
+        if (m && (int)(t->end - t->start) > 0 && t->end - t->start <= 60000) n++;
+    }
+    return n;
+}
+/* the toast's box for TEXT in font F: as wide as the text needs (never shortened: Peter, 2026-12-13), centred on CX
+ * but kept between L and R if it fits there (moved inwards just enough: Sony's icons beside it), else over them,
+ * within the screen (a text wider than the screen loses its ends); top at Y; the clock's look (grey, rounded, text
+ * white at 11/15) */
+static void tmake(const struct tffont *f, const char *t, int cx, int l, int r, int y) {
+    int tw = tfwidth(f, t), w = tw + 24;
+    if (w > TBW) w = TBW;
+    int x0 = cx - w / 2;
+    if (x0 + w > r) x0 = r - w;
+    if (x0 < l) x0 = l;
+    if (x0 + w > OSDW) x0 = OSDW - w;
+    if (x0 < 0) x0 = 0;
+    tbox.w = w; tbox.x0 = x0; tbox.y0 = y;
+    for (int yy = 0; yy < CKH; yy++) for (int x = 0; x < w; x++) tbsrc[yy * w + x] = inround(x, yy, w, CKH, 6) ? 0x8886 : 0;
+    int base = (CKH - (f->digbottom - f->digtop)) / 2 - f->digtop;
+    tftext(f, tbsrc, w, CKH, (w - tw) / 2, base, 11, t);
+}
 static int osdrun(u32 secs_, int loop);
 static int clocktest(const char *s) {
     u32 secs_ = 0;
@@ -3392,7 +3468,18 @@ static int osdrun(u32 secs_, int loop) {
     if ((unsigned long)om >= 0xfffff000ul) return odfail(loop, "error mmap 0xf3440000", ~0u, 2);
     const volatile u32 *outsize = (const volatile u32 *)(om + 0x434);      /* height << 16 | width */
     const volatile u32 *layers = (const volatile u32 *)(om + 0x144);       /* bit 0: the video layer */
-    int place = 0, x0 = 0, y0 = 0, menu = 0, info = 0;
+    int place = 0, menu = 0, info = 0;
+    clk.on = tbox.on = 0;
+    /* a toast (see ttake): bottom centre, per place (none, LCD, EVF, menu, info): above the LCD's and EVF's black
+     * bottom bar; in the menus' bar (the clock is at its left end); on the info screen, whose bottom bar is full,
+     * between the histogram and that bar, centred in the panel left of the icon columns (Peter, 2026-12-13: bottom
+     * centre, one line, where the clock is). A long one moves inwards from what's beside it (Peter: centred unless
+     * it doesn't fit): LCD the icon column left (to x 62) and the ISO icon right (from 480), menus our clock left
+     * (to 128) and Sony's back icon right, info the icon columns' divider (458). */
+    static const short tcx[5] = {0, 320, 320, 320, 229}, ty[5] = {0, 392, 420, 442, 412},
+                       tl[5] = {0, 66, 10, 136, 10}, tr[5] = {0, 474, 630, 590, 450};
+    static struct toast tq[TQMAX];
+    int tqn = 0, tcur = -1, tplace = 0, tnew = 0, tfresh = 0;
     u32 lv = *lvreg, lvflip = 0, nl = 0, back = 0, rounds = 0;
     /* the font, as Sony's text has it (the switches as the app wrote them) */
     swread();
@@ -3424,21 +3511,33 @@ static int osdrun(u32 secs_, int loop) {
         u32 outw = *outsize & 0xffff;
         if (!(rounds++ & 3)) {                            /* every 4th round: a menu doesn't come that fast */
             int j = *reg == buf[1];
-            info = ckinfo(o[j], j, place, x0, y0);
-            menu = ckmenu(o[j]);
+            info = ckinfo(o[j], j);
+            menu = ckmenu(o[j], j);
         }
         int want = !(*layers & 1) ? 0 : info ? (info == 1 ? 4 : 0) : menu ? 3
                  : now - lvflip < 500000 ? (outw == 0x400 ? 2 : outw == 0x280 ? 1 : 0) : 0;
         if (want != place) {
-            if (place) back += ckrestore(o, x0, y0);
+            if (clk.on) back += brestore(o, &clk);
             place = want;
             if (nl < 200) { cklt[nl] = now / 1000; ckll[nl] = (u8)place; nl++; }
             if (loop) { char b[40]; int k = scat(b, scat(b, 0, "on "), pname[place]); scat(b, scat(b, k, " "), fname); odstatus(b); }
-            if (place) { x0 = px[place]; y0 = py[place]; ckplace(o, x0, y0); last = -1; }
+            if (place) { clk.x0 = px[place]; clk.y0 = py[place]; bplace(o, &clk); last = -1; }
+        }
+        u32 ms = msclock(bt);
+        /* toasts: new ones looked for every 8th round (~0.1 s); the one due shown where the clock may be (while the
+         * screen doesn't allow it, its time runs on) */
+        if (!(rounds & 7)) { int n = ttake(tq); if (n >= 0) { tqn = n; tcur = -1; tnew = 1; } }
+        int cur = -1;
+        for (int k = 0; k < tqn && cur < 0; k++) if ((int)(ms - tq[k].start) >= 0 && (int)(tq[k].end - ms) > 0) cur = k;
+        if (cur != tcur) { tcur = cur; tnew = 1; }
+        int twant = tcur >= 0 ? place : 0;
+        if (twant != tplace || tnew) {
+            if (tbox.on) back += brestore(o, &tbox);
+            tplace = twant; tnew = 0;
+            if (tplace) { tmake(fbig, tq[tcur].text, tcx[tplace], tl[tplace], tr[tplace], ty[tplace]); bplace(o, &tbox); tfresh = 1; }
         }
         if (!place) { long ts[2] = {0, 30000000}; sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0); continue; }   /* no clock: only a change of screen to notice */
         int fresh = 0;
-        u32 ms = msclock(bt);
         if (!syncing && (!synced || ms - syncat >= 60000)) { syncing = 1; sy = -1; systart = sylast = ms - 50; }
         if (!syncing && synced && ms - checkat >= 5000) {   /* the check: one read */
             checkat = ms;
@@ -3472,19 +3571,18 @@ static int osdrun(u32 secs_, int loop) {
         }
         u32 shown = *reg == buf[1];
         for (int j = 0; j < 2; j++) {
-            int bad = fresh;
-            for (int y = 2; y < CKH && !bad; y += 8) for (int x = 2; x < CKW && !bad; x += 8) {   /* Sony repaints it all */
-                u32 q = (u32)(y * CKW + x);
-                bad = o[j][(u32)(y0 + y) * OSDW + (u32)(x0 + x)] != ckours[j][q];
+            /* the clock: counted for the test's report */
+            if (fresh || bdamaged(o[j], j, &clk)) {
+                u32 p0 = usnow();
+                bpaint(o[j], j, &clk);
+                u32 dt = usnow() - p0;
+                rp++; sums += dt; if (dt > maxd) maxd = dt;
+                if (!fresh && (u32)j == shown) missed++;
+                if (!loop && nr < 4000) { ckt[nr] = now / 1000; ckd[nr] = dt; ckb[nr] = (u8)(j | ((u32)j == shown) << 1 | fresh << 2); nr++; }
             }
-            if (!bad) continue;
-            u32 p0 = usnow();
-            ckpaint(o[j], j, x0, y0);
-            u32 dt = usnow() - p0;
-            rp++; sums += dt; if (dt > maxd) maxd = dt;
-            if (!fresh && (u32)j == shown) missed++;
-            if (!loop && nr < 4000) { ckt[nr] = now / 1000; ckd[nr] = dt; ckb[nr] = (u8)(j | ((u32)j == shown) << 1 | fresh << 2); nr++; }
+            if (tbox.on && (tfresh || bdamaged(o[j], j, &tbox))) bpaint(o[j], j, &tbox);
         }
+        tfresh = 0;
         /* the shortest sleep there is: the kernel's timers have 10 ms resolution (no high-resolution timers), so a
          * round is 10-20 ms. Sony flips to a fresh buffer 20-45 ms after drawing it and a repaint takes ~3 ms: mostly
          * in time, now and then a frame late. ~3 % of a core with the damage check on every 4th row and column and
@@ -3492,7 +3590,8 @@ static int osdrun(u32 secs_, int loop) {
         long ts[2] = {0, 5000000};
         sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0);
     }
-    if (place) back += ckrestore(o, x0, y0);
+    if (clk.on) back += brestore(o, &clk);
+    if (tbox.on) back += brestore(o, &tbox);
     for (int j = 0; j < 2; j++) sc(SYS_MUNMAP, (long)o[j], OSDLEN, 0, 0, 0);
     sc(SYS_MUNMAP, rm, 0x1000, 0, 0, 0); sc(SYS_MUNMAP, om, 0x1000, 0, 0, 0); sc(SYS_CLOSE, sf, 0, 0, 0, 0);
     if (loop) { odstatus("off"); return 0; }

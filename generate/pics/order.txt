@@ -32,6 +32,8 @@ first id 0x0205d230    # 88x40, seen in 7/7
 first id 0x0205d2a2    # 280x112, seen in 7/7
 first id 0x0205d77b    # 72x56, seen in 7/7
 first id 0x0205da60    # 96x48, seen in 7/7
+first id 0x0205c8e9    # 24x22, the shutter speed's 1/ (live view at any 1/x; added 2026-12-13)
+first id 0x0205cab7    # 24x22, the same 1/ in green (turning the dial)
 first id 0x0205d13a    # 88x40, seen in 6/7
 first id 0x0205d2a0    # 280x112, seen in 6/7
 first id 0x0205d2a1    # 280x112, seen in 6/7

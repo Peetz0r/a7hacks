@@ -78,7 +78,8 @@
  * it too), except for names the camera has as a program of its own (not a link to its busybox): those stay Sony's
  * (procps top and ps among them, better than BusyBox's). They use ncurses, and the camera only has the "linux"
  * terminal description: a session whose TERM the camera doesn't know (xterm-256color, say) gets TERM=linux.
- * A shell session's PATH has /etc/bin first, and its shell (also for ssh HOST COMMAND) is 1.38's ash.
+ * A shell session's PATH has /etc/bin first, and its shell (also for ssh HOST COMMAND) is 1.38's ash. Every session
+ * (sftp too) gets TZ, the camera's time zone as the app wrote it from A7HACKS.INI's timezone (TZFILE).
  *
  * The time: once per connection (once there is DNS: pump writes the DHCP server's to our RAM /etc/resolv.conf), the
  * loop runs "liba7ssh.so --ntp SERVER" (INI ntp, default pool.ntp.org). The camera keeps its time in its own
@@ -165,6 +166,7 @@
 #define FWLOADER "/usr/bin/compat_firmware.sh"
 #define IFACE "ath0"
 #define UDATE "/proc/udm/udate"                    /* the camera's own clock (see ntp) */
+#define TZFILE "/android/mnt/wv_cache/a7hacks-tz"   /* the time zone as a POSIX TZ string, from the app (SummerTime) */
 #define TOAST "/android/dev/a7hacks.tt"            /* a toast for the OSD loop (see toast) */
 #define NTPFILE "/android/dev/a7hacks.nt"          /* the time check's answer, for the app (see ntp) */
 
@@ -912,6 +914,18 @@ static int session(const char *sftp, const char *shell) {
     int m = mode(sub ? sftp : shell, OFF);
     if (m == OFF) { fprintf(stderr, "a7ssh: %s is off in A7HACKS.INI [ssh]\n", sub ? "sftp" : "shell"); return 1; }
     if (m == RO && readonly()) { fprintf(stderr, "a7ssh: couldn't make the file systems read-only, so no session\n"); return 1; }
+    /* the camera's time zone as TZ (the app's POSIX string from A7HACKS.INI's timezone, see TZFILE), so that date,
+     * ls, touch -d and sftp's long listings go by it, not by UTC; none without a timezone */
+    char tzs[128];
+    int fd = open(TZFILE, O_RDONLY | O_CLOEXEC), n = fd < 0 ? -1 : (int)read(fd, tzs, sizeof tzs - 1);
+    if (fd >= 0) close(fd);
+    if (n > 0) {
+        while (n > 0 && (tzs[n - 1] == '\n' || tzs[n - 1] == '\r')) n--;
+        tzs[n] = 0;
+        int ok = n > 0;
+        for (int i = 0; i < n; i++) if (tzs[i] < 0x21 || tzs[i] > 0x7e) ok = 0;
+        if (ok) setenv("TZ", tzs, 1);
+    }
     if (sub) execl(SFTPSERVER, SFTPSERVER, m == RO ? "-R" : (char *)0, (char *)0);
     /* a terminal the camera has no description for: "linux", the one it has (see the top) */
     const char *term = getenv("TERM");

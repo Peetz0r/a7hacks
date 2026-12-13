@@ -43,11 +43,13 @@ final class TzData {
     private static final class Rule {
         int from, to, month, kind, d, w, at, save;
         char atType;
+        String letter;         // LETTER/S ("-": "")
     }
 
     /** One Zone line or continuation line: standard offset, rules (a name, or a fixed save), until when. */
     private static final class Era {
         int stdoff;
+        String format;         // FORMAT: "CE%sT", "GMT/BST", "%z", "EST"
         String rules;          // null: "-" or a fixed amount (save)
         int save;
         boolean hasUntil;
@@ -318,6 +320,7 @@ final class TzData {
         r.at = hms(strip(f[7], "wsugz"));
         if (r.atType == 'g' || r.atType == 'z') r.atType = 'u';
         r.save = hms(strip(f[8], "sd"));
+        r.letter = f[9].equals("-") ? "" : f[9];
         return r;
     }
 
@@ -326,6 +329,7 @@ final class TzData {
         if (f.length < i + 3 || f.length > i + 7) throw new IOException("wrong number of fields");
         Era e = new Era();
         e.stdoff = hms(f[i]);
+        e.format = f[i + 2];
         String r = f[i + 1];
         if (r.equals("-")) e.rules = null;
         else if (Character.isDigit(r.charAt(0)) || (r.charAt(0) == '-' && r.length() > 1)) e.save = hms(strip(r, "sd"));
@@ -453,6 +457,86 @@ final class TzData {
             return e.stdoff + save(e, t, start);
         }
         throw new IllegalStateException("zone " + zone + " ends");    // check() makes sure the last era has no UNTIL
+    }
+
+    /**
+     * The zone's present rules as a POSIX TZ string, as glibc and musl take it in TZ ("CET-1CEST,M3.5.0,M10.5.0/3"):
+     * the last era's standard offset and, when its rules go on for ever in a pair (a summer time and a winter time),
+     * both transitions. Of the pair the one with more SAVE is POSIX's summer time (Ireland's tzdata has a negative
+     * SAVE in winter instead). Names from the era's FORMAT and the rules' LETTER/S, numeric ("<+0545>") where that
+     * gives no name POSIX accepts. What POSIX can't say (a weekday rule that isn't a whole week, "Fri>=23", more
+     * rules than a pair, or a pair that only starts after t's year: Cuba, 2026) gives the offset at t without rules:
+     * right until the next transition, never a wrong rule. Checked against Python's zoneinfo (glibc reading the
+     * string) for every zone of tzdata 2026f, every 6 hours until 2031 (2026-12-13).
+     */
+    String posix(String zone, long t) {
+        List<Era> eras = zones.get(resolve(zone));
+        if (eras == null) throw new IllegalArgumentException("no zone " + zone);
+        Era e = eras.get(eras.size() - 1);
+        int now = offset(zone, t);
+        if (e.rules == null) return name(e.format, "", false, e.stdoff + e.save) + posixOff(e.stdoff + e.save);
+        List<Rule> on = new ArrayList<Rule>();
+        for (Rule r : rules.get(e.rules)) if (r.to == Integer.MAX_VALUE) on.add(r);
+        Rule hi = null, lo = null;
+        int year = yearOf(t);
+        if (on.size() == 2 && on.get(0).save != on.get(1).save && on.get(0).from <= year && on.get(1).from <= year) {
+            hi = on.get(0).save > on.get(1).save ? on.get(0) : on.get(1);
+            lo = hi == on.get(0) ? on.get(1) : on.get(0);
+        }
+        String start = hi == null ? null : when(hi, e.stdoff, lo.save);
+        String end = hi == null ? null : when(lo, e.stdoff, hi.save);
+        if (start == null || end == null) {
+            boolean dst = now != e.stdoff;
+            String letter = "";
+            if (e.rules != null) for (Rule r : rules.get(e.rules)) if (e.stdoff + r.save == now) letter = r.letter;
+            return name(e.format, letter, dst, now) + posixOff(now);
+        }
+        int std = e.stdoff + lo.save, dst = e.stdoff + hi.save;
+        return name(e.format, lo.letter, lo.save != 0, std) + posixOff(std)
+            + name(e.format, hi.letter, hi.save != 0, dst) + posixOff(dst) + "," + start + "," + end;
+    }
+
+    /** a transition as POSIX's ",date/time": the time as the wall clock before it shows (stdoff plus BEFORE, the
+     *  summer time in force until then); null if POSIX can't say the date */
+    private static String when(Rule r, int stdoff, int before) {
+        String date;
+        if (r.kind == 0) {                                   // a fixed day: Jn, 1..365, February always 28 days
+            if (r.month == 2 && r.d == 29) return null;
+            date = "J" + (days(2001, r.month, r.d) - days(2001, 1, 1) + 1);
+        } else if (r.kind == 1) date = "M" + r.month + ".5." + r.w;
+        else if (r.kind == 2 && (r.d - 1) % 7 == 0 && r.d <= 22) date = "M" + r.month + "." + ((r.d - 1) / 7 + 1) + "." + r.w;
+        else return null;
+        int at = r.atType == 'w' ? r.at : r.atType == 's' ? r.at + before : r.at + stdoff + before;
+        return date + (at == 7200 ? "" : "/" + hm(at));
+    }
+
+    /** POSIX's offset: how far UTC is ahead of the zone ("-1" for UTC+1) */
+    private static String posixOff(int east) { return hm(-east); }
+
+    private static String hm(int secs) {
+        String sign = secs < 0 ? "-" : "";
+        int a = Math.abs(secs), h = a / 3600, m = a / 60 % 60, sec = a % 60;
+        return sign + h + (m != 0 || sec != 0 ? String.format(java.util.Locale.ROOT, ":%02d", m) : "")
+            + (sec != 0 ? String.format(java.util.Locale.ROOT, ":%02d", sec) : "");
+    }
+
+    /** the zone's abbreviation from FORMAT: "%s" gets the rule's LETTER/S, "A/B" A (no SAVE) or B, "%z" the offset;
+     *  as POSIX wants it: 3+ letters plain, else in angle brackets, numeric when it isn't letters, digits, + and - */
+    private static String name(String format, String letter, boolean dst, int east) {
+        String n = format;
+        int slash = n.indexOf('/');
+        if (slash >= 0) n = dst ? n.substring(slash + 1) : n.substring(0, slash);
+        n = n.replace("%s", letter);
+        String z = (east < 0 ? "-" : "+") + String.format(java.util.Locale.ROOT, "%02d", Math.abs(east) / 3600)
+            + (Math.abs(east) / 60 % 60 != 0 ? String.format(java.util.Locale.ROOT, "%02d", Math.abs(east) / 60 % 60) : "");
+        n = n.replace("%z", z);
+        boolean letters = n.length() >= 3, ok = n.length() >= 3;
+        for (int i = 0; i < n.length(); i++) {
+            char c = n.charAt(i);
+            if (!(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z')) letters = false;
+            if (!(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '-')) ok = false;
+        }
+        return letters ? n : "<" + (ok ? n : z) + ">";
     }
 
     /** When an era ends, in UTC. A wall clock time counts with the summer time of the rule transitions before it,

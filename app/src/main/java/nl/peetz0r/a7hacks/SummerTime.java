@@ -71,6 +71,7 @@ final class SummerTime {
         if (zone == null) {              // not needed any more: its memory back
             tz = null;
             source = null;
+            posixTz(null);
         }
         stopped = false;
         logged = null;
@@ -105,6 +106,36 @@ final class SummerTime {
         return true;
     }
 
+    /** The zone as a POSIX TZ string ("CET-1CEST,M3.5.0,M10.5.0/3") for the SSH loop, which gives it to each new
+     *  session as TZ (liba7ssh.so, native/ssh/a7ssh.c): the shell's date, ls and touch -d then go by the camera's
+     *  time zone, not UTC. In RAM, written anew only when it changes (the rule-less ones, TzData.posix, change at
+     *  their transitions); null: none (no timezone in A7HACKS.INI), the file goes. */
+    static final java.io.File TZ_FILE = new java.io.File("/mnt/wv_cache/a7hacks-tz");     // /android/mnt/... for root
+    private static String tzWritten;
+    private static void posixTz(String s) {
+        if (s == null ? tzWritten == null && !TZ_FILE.exists() : s.equals(tzWritten)) return;
+        tzWritten = s;
+        if (s == null) {
+            TZ_FILE.delete();
+            return;
+        }
+        java.io.File tmp = new java.io.File(TZ_FILE.getPath() + ".t");
+        try {
+            java.io.FileOutputStream f = new java.io.FileOutputStream(tmp);
+            try {
+                f.write((s + "\n").getBytes("US-ASCII"));
+            } finally {
+                f.close();
+            }
+            tmp.setReadable(true, false);
+            if (!tmp.renameTo(TZ_FILE)) throw new java.io.IOException("can't rename " + tmp);
+            AppLog.add("time zone: TZ for SSH sessions " + s);
+        } catch (java.io.IOException e) {
+            tzWritten = null;
+            AppLog.add("time zone: can't write " + TZ_FILE + " (" + e + ")");
+        }
+    }
+
     /**
      * Once a minute, while the clock is known: offset is the camera's own time zone plus summer time (minutes, as
      * the helper's --set-clock reports it, which may be up to a minute old). Returns true when the caller should
@@ -121,8 +152,14 @@ final class SummerTime {
         if (z == null) {
             AppLog.add("summer time: there is no time zone \"" + zone + "\" in tzdata " + tz.version
                 + " (a name like Europe/Amsterdam)");
+            posixTz(null);
             stopped = true;
             return false;
+        }
+        try {
+            posixTz(tz.posix(z, System.currentTimeMillis() / 1000));
+        } catch (RuntimeException e) {
+            AppLog.add("time zone: no TZ string for SSH sessions (" + e + ")");
         }
         int[] cam;
         try {

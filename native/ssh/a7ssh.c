@@ -169,6 +169,7 @@
 #define TZFILE "/android/mnt/wv_cache/a7hacks-tz"   /* the time zone as a POSIX TZ string, from the app (SummerTime) */
 #define TOAST "/android/dev/a7hacks.tt"            /* a toast for the OSD loop (see toast) */
 #define APO "/android/dev/a7hacks-apo"           /* Sony's auto power-off mode, for the app to send (see apo) */
+#define BATT "/android/dev/a7hacks.bt"           /* the battery level for the shell's prompt (see battery) */
 #define NTPFILE "/android/dev/a7hacks.nt"          /* the time check's answer, for the app (see ntp) */
 
 /* ---- settings: A7HACKS.INI [ssh] ---- */
@@ -826,6 +827,22 @@ static int alive(pid_t *p) {
 }
 
 /* ---- the namespace: RAM /etc and /tmp_network ---- */
+/* /etc/profile for the shell sessions (BusyBox's ash reads it at login): aliases, the prompt with the battery level
+ * (see battery), the owner's own additions from the flash */
+static const char profile[] =
+    "# every SSH login shell's: written by a7hacks' SSH loop into its /etc (RAM) at each start; your own\n"
+    "# additions go in /android/data/ssh/profile (read last, kept)\n"
+    "alias ll='ls -alF' la='ls -A' l='ls -CF'\n"
+    "# the battery level (the loop asks every 30 s while sessions are open; ? until then), at least 3 wide (\" 5%\"):\n"
+    "# green, yellow below 40%, red below 10%; then the folder\n"
+    "_bl() { read -r _b 2>/dev/null < /android/dev/a7hacks.bt && printf %3s \"$_b\" || printf '?'; }\n"
+    "_bc() {\n"
+    "\tread -r _b 2>/dev/null < /android/dev/a7hacks.bt || { printf 0; return; }\n"
+    "\t_b=${_b%\\%}\n"
+    "\tif [ \"$_b\" -lt 10 ]; then printf 31; elif [ \"$_b\" -lt 40 ]; then printf 33; else printf 32; fi\n"
+    "}\n"
+    "PS1='[\\[\\e[$(_bc)m\\]$(_bl)\\[\\e[0m\\]] \\[\\e[1;34m\\]\\w\\[\\e[0m\\] \\$ '\n"
+    "[ -r /android/data/ssh/profile ] && . /android/data/ssh/profile\n";
 static int namespace(void) {
     size_t nd = 0, nt = 0;
     char *dh = readfile("/etc/dhcpd.conf", &nd), *tp = readfile("/etc/toprc", &nt);
@@ -839,6 +856,7 @@ static int namespace(void) {
     symlink("../proc/mounts", "/etc/mtab");
     writefile("/etc/passwd", "root:x:0:0:root:/etc/root:/bin/sh\n", 0644);
     writefile("/etc/group", "root:x:0:\n", 0644);
+    writefile("/etc/profile", profile, 0644);
     mkdir("/etc/root", 0700);
     mkdir("/etc/root/.ssh", 0700);
     return 0;
@@ -1386,6 +1404,45 @@ static void apo(int hold) {
     if (!writefile(APO ".t", hold ? "APO/NO\n" : "APO/SPECIAL\n", 0644)) rename(APO ".t", APO);
     if (logfd >= 0) dprintf(logfd, "a7ssh: %s\n", hold ? "sessions open: auto power-off held off" : "no sessions: auto power-off as Sony has it");
 }
+/* the battery level ("95%") into BATT for the shell's prompt, every 30 s while sessions are open: from Android's
+ * BatteryService (dumpsys battery, ~0.1 s), which asks im.elf; Linux has no battery driver here. In a child of its
+ * own (killed after 10 s), so a slow answer never holds up the loop */
+static void battery(int want) {
+    static pid_t pid;
+    static double at;
+    if (pid > 0 && waitpid(pid, 0, WNOHANG) != 0) pid = 0;
+    if (pid > 0 || !want || (at && mono() - at < 30)) return;
+    at = mono();
+    pid = fork();
+    if (pid) return;
+    alarm(10);
+    int pf[2];
+    if (pipe(pf)) _exit(1);
+    pid_t d = fork();
+    if (!d) {
+        int nul = open("/dev/null", O_WRONLY);
+        dup2(pf[1], 1);
+        if (nul >= 0) dup2(nul, 2);
+        close(pf[0]); close(pf[1]);
+        char *env[] = {"ANDROID_ROOT=/system", "ANDROID_DATA=/data", "LD_LIBRARY_PATH=/system/lib", 0};
+        if (!chroot("/android") && !chdir("/")) execle("/system/bin/dumpsys", "dumpsys", "battery", (char *)0, env);
+        _exit(127);
+    }
+    close(pf[1]);
+    char b[2048], *l;
+    size_t n = 0;
+    ssize_t r;
+    while (n < sizeof b - 1 && (r = read(pf[0], b + n, sizeof b - 1 - n)) > 0) n += r;
+    b[n] = 0;
+    if (d > 0) waitpid(d, 0, 0);
+    int v;
+    if ((l = strstr(b, "level:")) && sscanf(l + 6, "%d", &v) == 1 && v >= 0 && v <= 100) {
+        char t[16];
+        snprintf(t, sizeof t, "%d%%\n", v);
+        if (!writefile(BATT ".t", t, 0644)) rename(BATT ".t", BATT);
+    }
+    _exit(0);
+}
 static int gone(void);
 static void forget(void);
 /* FAST: a suspend is coming (some 0.5 s left): no polite stops, no waits (150 ms for the lock at most) */
@@ -1815,7 +1872,9 @@ static void tend(void) {
         char *a[] = {SELF, "--mdns", st.host, port, 0};
         st.mdns = spawn(a, logfd);
     }
-    apo(sessions() > 0);
+    int ns = sessions();
+    apo(ns > 0);
+    battery(ns > 0);
     /* the time, once per connection (see the top): once there is DNS (pump's resolv.conf), or with an address */
     int nws;
     if (st.ntp > 0 && waitpid(st.ntp, &nws, WNOHANG) == st.ntp) {

@@ -54,10 +54,13 @@ public class SettingsActivity extends Activity {
     private static final int HIGHLIGHT = 0xFF316E85;     // the drop-down lists' chosen line (see Picker.open)
 
     /** the switches that take effect at once, in this order, and their labels */
-    private static final int[] NOW = {Switches.TIME24, Switches.LENS, Switches.DISP, Switches.OSD, Switches.FS, Switches.NFC};
+    private static final int[] NOW = {Switches.TIME24, Switches.LENS, Switches.DISP, Switches.OSD, Switches.SHUTDOWN,
+        Switches.FS, Switches.NFC};
     private static final String[] NOW_LABELS = {"24-hour clock", "Vintage lens improvements",
-        "Histogram on Level display", "On Screen Display enhancements", "Filesystem driver fixes",
-        "Custom NFC tag, http(s):// or tel: or mailto:"};
+        "Histogram on Level display", "On Screen Display enhancements", "Shutdown screen (SHUTDOWN.PNG)",
+        "Filesystem driver fixes", "Custom NFC tag, http(s):// or tel: or mailto:"};
+    /** the shutdown screen's slider: 0.5 .. 10 s in quarters (A7HACKS.INI may say more, up to 60 s) */
+    private static final int SHUTDOWN_STEP = 250, SHUTDOWN_SLIDER_MAX = 10000;
     /** the looks: the font, focus peaking's colour with its picker below it, and the accent colour with its hue
      *  below it (next to each other: peaking can take the accent colour) */
     private static final int[] LOOKS = {Switches.FONT, Switches.PEAKING, Switches.ACCENT};
@@ -77,6 +80,8 @@ public class SettingsActivity extends Activity {
     private Button peakButton;           // the picker
     private CheckBox peakAccent;         // "Use accent color": peaking = accent
     private EditText nfcText;            // the NFC tag's link, below its checkbox
+    private SeekBar shutdownBar;         // the shutdown screen's time, below its checkbox (progress = quarters past 0.5 s)
+    private int shutdownMs;              // A7HACKS.INI's, until the slider moves (it may be past the slider's end)
     private ImageView peakSquare;        // the colour peaking gets, at the end of its line
     private boolean peakShown;           // the picker put a colour on the camera (put A7HACKS.INI's back without Apply)
     private boolean applied;             // Apply wrote A7HACKS.INI (the service hands its colour to the helper)
@@ -109,6 +114,7 @@ public class SettingsActivity extends Activity {
         for (int i = 0; i < NOW.length; i++) {
             list.addView(box(NOW[i], NOW_LABELS[i], sw), p);
             if (NOW[i] == Switches.NFC) list.addView(nfcRow(sw));
+            if (NOW[i] == Switches.SHUTDOWN) list.addView(shutdownRow(sw));
         }
         list.addView(zoneRow(p));
         for (int i = 0; i < LOOKS.length; i++) {
@@ -330,6 +336,46 @@ public class SettingsActivity extends Activity {
         t.setTextSize(15);
         Fonts.comic(t, false);
         return t;
+    }
+
+    /** below the shutdown screen's checkbox: how long the picture stays, on a slider from 0.5 to 10 s in quarters
+     *  (left and right move it a quarter), "2.75 s" left of it; only while the checkbox is on */
+    private View shutdownRow(Switches sw) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(40, 0, 0, 8);
+        final TextView value = new TextView(this);
+        value.setTextSize(15);
+        Fonts.comic(value, false);
+        value.setMinWidth(64);
+        shutdownMs = sw.shutdownMs();
+        shutdownBar = new SeekBar(this);
+        shutdownBar.setMax((SHUTDOWN_SLIDER_MAX - Switches.SHUTDOWN_MIN) / SHUTDOWN_STEP);
+        shutdownBar.setKeyProgressIncrement(1);
+        shutdownBar.setProgress((Math.min(shutdownMs, SHUTDOWN_SLIDER_MAX) - Switches.SHUTDOWN_MIN + SHUTDOWN_STEP / 2) / SHUTDOWN_STEP);
+        final Runnable show = new Runnable() {
+            public void run() {
+                boolean on = boxes[Switches.SHUTDOWN].isChecked();
+                value.setText(Switches.secs(shutdownMs) + " s");
+                shutdownBar.setEnabled(on);
+                value.setEnabled(on);
+            }
+        };
+        shutdownBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar sb, int pr, boolean user) {
+                if (user) shutdownMs = Switches.SHUTDOWN_MIN + pr * SHUTDOWN_STEP;
+                show.run();
+            }
+            public void onStartTrackingTouch(SeekBar sb) {}
+            public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        boxes[Switches.SHUTDOWN].setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(android.widget.CompoundButton c, boolean on) { show.run(); }
+        });
+        row.addView(value);
+        row.addView(shutdownBar, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        show.run();
+        return row;
     }
 
     /** below the NFC checkbox: the link phones get, in a text field (Sony's soft keyboard); only while the
@@ -598,6 +644,7 @@ public class SettingsActivity extends Activity {
         sw.setPeak(peak);
         sw.setPeakAccent(peakAccent.isChecked());
         sw.setNfcUrl(nfcText.getText().toString());
+        sw.setShutdownMs(shutdownMs);
         if (sw.get(Switches.NFC) && !Switches.validUrl(sw.nfcUrl())) {
             AlertDialog d = new AlertDialog.Builder(this).setTitle("Settings")
                 .setMessage("The NFC tag needs a link such as https://example.org/ (at most " + Switches.NFC_MAX

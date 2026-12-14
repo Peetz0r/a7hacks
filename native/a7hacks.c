@@ -300,8 +300,8 @@ static void exstatus(const char *s) { statusto(EXSTATUS, EXSTATUS ".t", s); }
 /* ---- the switches ----
  * Which groups of changes are wanted: A7HACKS.INI's [config] (font, accentcolor, time24, manuallens, displevel, peaking,
  * filesystem, nfc; the app reads it), as the names of the groups that are on in /android/dev/a7hacks.on (RAM), written
- * by the app, e.g. "font accentcolor=75 time24 manuallens displevel peaking filesystem nfc=https://example.org/ osd"
- * (accentcolor with its hue, nfc with its link). No file: the defaults, all on but font, accentcolor, nfc and osd
+ * by the app, e.g. "font accentcolor=75 time24 manuallens displevel peaking filesystem nfc=https://example.org/ osd
+ * shutdown=2.5" (accentcolor with its hue, nfc with its link, shutdown with its seconds). No file: the defaults, all on but font, accentcolor, nfc and osd
  * (SW_DEFAULT, as the app's
  * Switches.DEFAULT_OFF; so before the app has read A7HACKS.INI, and when a loop is started by hand). Each loop
  * reads it when it starts and puts the camera's own back for a group that is off; the app starts a loop again when
@@ -318,7 +318,9 @@ static void exstatus(const char *s) { statusto(EXSTATUS, EXSTATUS ".t", s); }
  *   filesystem  SD card file names in any case, the files' offset from UTC (--fs-patcher)
  *   nfc         the NFC tag: a link (nfc=URL, nfcbuild) instead of the Wi-Fi details for Sony's PlayMemories
  *               app (pics.c clock24, NFC, NFCD; NFC only works while airplane mode is off)
- *   osd         our own things on Sony's OSD, the clock (--osd-loop; the app starts it only while osd is on) */
+ *   osd         our own things on Sony's OSD, the clock (--osd-loop; the app starts it while osd or shutdown is on)
+ *   shutdown    a picture at a switch-off (shutdown=seconds, 0.5 .. 60, e.g. 2.75; plain "shutdown" is 3; see "the shutdown
+ *               screen"; the OSD loop does it, when the app has made the picture) */
 #define SW_FONT 1u
 #define SW_ACCENT 2u
 #define SW_TIME24 4u
@@ -328,11 +330,13 @@ static void exstatus(const char *s) { statusto(EXSTATUS, EXSTATUS ".t", s); }
 #define SW_FS 64u
 #define SW_NFC 128u
 #define SW_OSD 256u
-#define SW_ALL 511u
+#define SW_SHUTDOWN 512u
+#define SW_ALL 1023u
 #define SW_DEFAULT (SW_ALL & ~(SW_FONT | SW_ACCENT | SW_NFC | SW_OSD))
-static const char *const swnames[] = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem", "nfc", "osd"};
+static const char *const swnames[] = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem", "nfc", "osd", "shutdown"};
 static u32 sw = SW_DEFAULT;
 static int swhue;                         /* accentcolor's hue */
+static u32 swms = 3000;                   /* shutdown's time, ms */
 /* The NFC tag's link as the bytes our code in libInfraNfc.so's page starts with (pics.c, NFCD; at 0x4eb0, one
  * word a place): the code (Thumb: push {r4, lr}; adr r1, rec; movs r2, #N; blx memcpy@plt; movs r0, #N;
  * pop {r4, pc}; nop), then the NDEF record it copies, N bytes: one URI record (MB ME SR, type U), the link's
@@ -365,7 +369,7 @@ static void swread(void) {
     int n = sc(SYS_READ, f, (long)t, sizeof t - 1, 0, 0);
     sc(SYS_CLOSE, f, 0, 0, 0, 0);
     if (n < 0) { sw = SW_DEFAULT; return; }
-    u32 v = 0; swhue = 0;
+    u32 v = 0; swhue = 0; swms = 3000;
     for (int i = 0; i < n; ) {
         while (i < n && (t[i] == ' ' || t[i] == '\n' || t[i] == '\r' || t[i] == '\t')) i++;
         int j = i; while (j < n && t[j] != ' ' && t[j] != '\n' && t[j] != '\r' && t[j] != '\t') j++;
@@ -380,6 +384,12 @@ static void swread(void) {
             }
             else if ((1u << g) == SW_NFC && t[i + k] == '=') {         /* nfc=URL */
                 if (nfcbuild(t + i + k + 1, j - (i + k + 1))) v |= SW_NFC;
+            }
+            else if ((1u << g) == SW_SHUTDOWN && t[i + k] == '=') {    /* shutdown=seconds: 0.5 .. 60, "2.75" */
+                u32 ms = 0, scale = 1000; int m = i + k + 1, any = 0;
+                for (; m < j && t[m] >= '0' && t[m] <= '9' && ms < 100000; m++, any = 1) ms = ms * 10 + (u32)(t[m] - '0') * 1000;
+                if (m < j && t[m] == '.') for (m++; m < j && t[m] >= '0' && t[m] <= '9' && scale > 1; m++) { scale /= 10; ms += (u32)(t[m] - '0') * scale; }
+                if (any && m == j && ms >= 500 && ms <= 60000) { swms = ms; v |= SW_SHUTDOWN; }
             }
         }
         i = j;
@@ -2911,6 +2921,125 @@ done:
     return 0;
 }
 
+/* --off-timing path seconds: the order of things at a switch-off, to ~1 ms, for the shutdown screen: does the display
+ * change before or after the UI logs "setCautionOffFactor() OffFactor : ..." (libObj's M_ROOT power-off action)?
+ * Polls without sleeping (one core busy, `seconds` long): the display registers of --off-watch (noisy ones learned in
+ * the first 3 s), one row of each OSD buffer (how many pixels aren't fully transparent), and Sony's print buffer
+ * (new lines from M_ROOT, INPUTSERVICE, M_POWER and ObjDisplay, with their own kernel timestamps). Times are
+ * CLOCK_MONOTONIC in us, absolute, so they compare with the print buffer's [seconds.us] stamps (also logged: how
+ * late we saw a line). Registers are read only until 1.2 s after the power-off line. Read only. */
+static u8 otpb[2][0x8000];
+static u32 otus(void) { long ts[2] = {0, 0}; sc(SYS_CLOCK_GETTIME, 1, (long)ts, 0, 0, 0); return (u32)ts[0] * 1000000u + (u32)ts[1] / 1000u; }
+static void otsayt(u32 us) { owsayn(us / 1000000u); owsay("."); char b[7]; u32 f = us % 1000000u; for (int i = 5; i >= 0; i--) { b[i] = '0' + f % 10; f /= 10; } b[6] = 0; owsay(b); }
+static int othas(const char *p, const char *e, const char *k) {
+    for (; p < e; p++) { int i = 0; while (k[i] && p + i < e && p[i] == k[i]) i++; if (!k[i]) return 1; }
+    return 0;
+}
+static int offtiming(const char *path, const char *s) {
+    u32 secs_ = 0;
+    if (!dec(s, &secs_) || !secs_ || secs_ > 120) { out("error usage"); return 1; }
+    char ul[2048]; u32 pba = 0, pbn = 0;
+    rdfile("/proc/osal/ulogio", ul, sizeof ul);
+    for (char *p = ul; *p; p++) {
+        u32 *t = 0;
+        if (othas(p, p + 20, "Print Buffer Address")) t = &pba; else if (othas(p, p + 17, "Print Buffer Size")) t = &pbn;
+        if (!t) continue;
+        while (*p && *p != ':') p++;
+        if (*p) p++;
+        while (*p == ' ' || *p == '\t') p++;
+        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) p += 2;
+        u32 v = 0; for (;; p++) { int d = *p >= '0' && *p <= '9' ? *p - '0' : *p >= 'a' && *p <= 'f' ? *p - 'a' + 10 : *p >= 'A' && *p <= 'F' ? *p - 'A' + 10 : -1; if (d < 0) break; v = v << 4 | (u32)d; }
+        *t = v;
+    }
+    if (!pba || pbn != sizeof otpb[0]) { out("error print buffer not found in /proc/osal/ulogio"); return 2; }
+    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);               /* cached: the OSD and the print buffer */
+    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    findprocs(0);
+    if (!np_) { out("noui"); return 1; }
+    nst = 0; wantstream = 1; int r = readmaps(plist[0]); wantstream = 0;
+    if (r < 0) { out("error maps"); return 2; }
+    u32 buf[2]; int nb = 0;
+    for (int k = 0; k < nst; k++) if (stlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = stpa[k]; nb++; }
+    if (nb != 2) { out("error "); outn((u32)nb); out(" OSD buffers"); return 2; }
+    for (int k = 0; k < 2; k++)
+        if ((buf[k] & 4095) || (u32)(buf[k] - RAM_LO) >= RAM_SIZE || RAM_SIZE - (buf[k] - RAM_LO) < OSDLEN) { out("error OSD buffer not in RAM"); return 2; }
+    const volatile u32 *rg[OWNR];
+    int rf = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
+    if (rf < 0) { out("error open /dev/mem for registers"); return 2; }
+    for (u32 k = 0; k < OWNR; k++) {
+        long m = sc6(SYS_MMAP2, 0, 0x1000, 1 /* PROT_READ */, 1 /* MAP_SHARED */, rf, (long)(owrp[k] >> 12));
+        if ((unsigned long)m >= 0xfffff000ul) { sc(SYS_CLOSE, rf, 0, 0, 0, 0); out("error mmap registers"); return 2; }
+        rg[k] = (const volatile u32 *)m;
+        for (u32 i = 0; i < 1024; i++) { owrv[k][i] = rg[k][i]; ownoisy[k][i] = 0; }
+    }
+    sc(SYS_CLOSE, rf, 0, 0, 0, 0);
+    if (pread_(pba, otpb[0], sizeof otpb[0]) < 0) { out("error read print buffer"); return 2; }
+    owlog = sc(SYS_OPEN, (long)path, 01 | 0100 | 01000, 0644, 0, 0);
+    if (owlog < 0) { out("error open output"); return 2; }
+    u32 t0 = otus(), b0 = msclock(7), cur = 0, last[2] = {0xffffffffu, 0xffffffffu}, rounds = 0, prev = t0, maxgap = 0, offat = 0;
+    int regs = 1, learned = 0, lines = 0;
+    owsay("# off-timing: monotonic us; print buffer "); owsayx(pba); owsay(", OSD "); owsayx(buf[0]); owsay(" "); owsayx(buf[1]);
+    owsay("\n# start "); otsayt(t0); owsay("\n");
+    for (;;) {
+        u32 t = otus();
+        if (msclock(7) - b0 > secs_ * 1000u || lines > 2000) break;
+        if (t - prev > maxgap && t - prev < 1000000u) maxgap = t - prev;
+        if (t - prev >= 50000u) { owsay("gap "); otsayt(prev); owsay(" .. "); otsayt(t); owsay("\n"); lines++; }
+        prev = t; rounds++;
+        /* registers */
+        if (regs && offat && t - offat > 1200000u) { regs = 0; owsay("# registers: no more reads (1.2 s after the power-off line)\n"); }
+        if (regs) {
+            int learn = t - t0 < 3000000u;
+            if (!learn && !learned) { learned = 1; u32 nn = 0; for (u32 k = 0; k < OWNR; k++) for (u32 i = 0; i < 1024; i++) nn += ownoisy[k][i];
+                owsay("# registers: "); owsayn(nn); owsay(" noisy ones left out; switch off now\n"); }
+            for (u32 k = 0; k < OWNR; k++) for (u32 i = 0; i < 1024; i++) {
+                u32 x = rg[k][i];
+                if (x == owrv[k][i]) continue;
+                if (learn) ownoisy[k][i] = 1;
+                else if (!ownoisy[k][i]) { otsayt(t); owsay(" R "); owsayx(owrp[k] + i * 4); owsay(" "); owsayx(owrv[k][i]); owsay(" > "); owsayx(x); owsay("\n"); lines++; }
+                owrv[k][i] = x;
+            }
+        }
+        /* OSD: rows 20 and 240 of both buffers */
+        for (int k = 0; k < 2; k++) {
+            u32 n = 0;
+            for (int y = 20; y <= 240; y += 220) {
+                if (pread_(buf[k] + y * OSDW * 2, rowa, OSDW * 2) < 0) { owsay("error read OSD\n"); goto done; }
+                for (int x = 0; x < OSDW * 2; x += 2) if (rowa[x] & 15) n++;
+            }
+            if (n != last[k]) { if (learned) { otsayt(t); owsay(k ? " OSD B " : " OSD A "); owsayn(n); owsay("\n"); lines++; } last[k] = n; }
+        }
+        /* print buffer: lines that changed since the last round, from the tags we care about */
+        u8 *nb_ = otpb[!cur], *ob = otpb[cur];
+        if (pread_(pba, nb_, sizeof otpb[0]) < 0) { owsay("error read print buffer\n"); goto done; }
+        u32 lo = 0, hi = sizeof otpb[0];
+        while (lo < hi && nb_[lo] == ob[lo]) lo++;
+        if (lo < hi) {
+            while (hi > lo && nb_[hi - 1] == ob[hi - 1]) hi--;
+            while (lo > 0 && nb_[lo - 1] != '\n') lo--;
+            while (hi < sizeof otpb[0] && nb_[hi] != '\n') hi++;
+            const char *p = (const char *)nb_ + lo, *e = (const char *)nb_ + hi;
+            while (p < e) {
+                const char *q = p; while (q < e && *q != '\n') q++;
+                if (othas(p, q, "[M_ROOT]") || othas(p, q, "[INPUTSERVICE]") || othas(p, q, "[M_POWER]") || othas(p, q, "[ObjDisplay]")) {
+                    if (!offat && othas(p, q, "OffFactor : ") && !othas(p, q, "OFF_BY_NOTHING")) offat = t;
+                    const char *a = p; while (a < q && *a != '[') a++;      /* skip the colour escape */
+                    otsayt(t); owsay(" P "); sc(SYS_WRITE, owlog, (long)a, q - a, 0, 0); owsay("\n"); lines++;
+                }
+                p = q + 1;
+            }
+            cur = !cur;
+        }
+        sc(158 /* sched_yield */, 0, 0, 0, 0, 0);
+    }
+done:
+    for (u32 k = 0; k < OWNR; k++) sc(SYS_MUNMAP, (long)rg[k], 0x1000, 0, 0, 0);
+    owsay("# end: "); owsayn(rounds); owsay(" rounds, longest gap (not suspended) "); owsayn(maxgap); owsay(" us\n");
+    sc(SYS_CLOSE, owlog, 0, 0, 0, 0);
+    out("logged "); outn((u32)lines); out(" lines to "); out(path);
+    return 0;
+}
+
 /* --osd-mark shown|hidden seconds: a test of the display register 0xf3441320, which holds the OSD buffer the
  * display shows. Paints a 48x48 magenta square in the middle of the shown (or the other) OSD buffer, through our own
  * mapping of /dev/stream, and after `seconds` puts the pixels back (only where our magenta still is). The UI flips
@@ -3244,8 +3373,166 @@ static int tfwidth(const struct tffont *f, const char *text) {
     return x;
 }
 
-/* --osd-loop: our own things on Sony's OSD, while A7HACKS.INI's osd is on (the app starts and stops it; the switch
- * file isn't read here): for now the clock, the camera's time (its udate driver, local) as HH:MM:SS in our box,
+/* ---- the shutdown screen (A7HACKS.INI shutdown; the OSD loop does it) ----
+ * At a switch-off, a picture of the owner's (SHUTDOWN.GIF, animated, or SHUTDOWN.PNG, which the app makes into
+ * SDPIC: ShutdownPicture; an animation loops) for
+ * `shutdown` seconds, then the camera goes off as usual. Sony's UI is held meanwhile, by a cave of ours
+ * (native/shutdown.S, 88 bytes) in the unused tail of libObj.so's code mapping in the UI process (im.elf), called
+ * from M_ROOT's ActionHandleToPowerOffEvent (libObj 0x5b12e0) in place of its call at 0x5b1328 (bl 0x387aec), which
+ * comes before the off reason goes anywhere (the "setCautionOffFactor()" line in Sony's print buffer, the display's
+ * blanking). For factors 7, 8, 9 (OFF_BY_KEY: the power switch; OFF_BY_APO1/2: auto power-off; never a battery,
+ * heat or error one) it sets req (the factor) and ack = 0, two words in libObj's unused .bss tail (0xff33c0), and
+ * looks at ack every 10-20 ms: 1 = we show, wait on (at most ~600 rounds); 2 = go on; still 0 after ~10 rounds =
+ * nobody there (so a switch-off without this loop is ~0.1-0.2 s later). Written through /proc/PID/mem (the UI's own
+ * copy of those pages, not the page cache), and only when the UI's memory holds what we expect (FNV-1a of the
+ * action, the start of the function it calls, and the cave's place: SD_FNV*); the call goes back to Sony's when the
+ * loop ends. Measured 2026-12-14 (test tools, LCD and EVF): during the hold the display runs on and Sony's UI doesn't
+ * draw; after it, Sony's own switch-off turns the display's layers off (0xf3440144 bits 0-1) ~0.3 s later. So the
+ * picture stays until then, and both buffers are cleared to transparent after (nothing left for the next
+ * switch-on). Our clock and toasts go on over the picture (Peter likes the clock there). */
+#define SDPIC "/android/mnt/wv_cache/a7hacks-shutdown.bin"
+#define SD_FUNC 0x5b12e0u                         /* libObj.so 4.01 */
+#define SD_FUNCN 0x134u
+#define SD_SITE 0x5b1328u
+#define SD_ORIG 0x387aecu
+#define SD_CAVE 0xed62a0u
+#define SD_DATA 0xff33c0u                         /* after .bss's end (0xff33b8), in its last page */
+#define SD_FNVFUNC 0xc55facafu                    /* the action with Sony's call in it */
+#define SD_FNVORIG 0x3716a8e8u                    /* 32 bytes at 0x387aec */
+#define SD_FNVCAVE 0xa9f1b3c8u                    /* the cave's 88 bytes as the file has them (a copy of .data's start) */
+static const u8 sdbl[4] = {0xd6, 0xf5, 0xe0, 0xfb}, sdour[4] = {0x24, 0xf1, 0xba, 0xdf};   /* bl 0x387aec, bl cave */
+/* native/shutdown.S, linked at 0xed62a0 (see there) */
+static const u8 sdcave[88] = {
+    0xbf, 0xb5, 0x62, 0x68, 0x12, 0x4b, 0x01, 0x20, 0x90, 0x40, 0x18, 0x42, 0x17, 0xd0, 0x11, 0x4d, 0x7d, 0x44,
+    0x00, 0x21, 0x69, 0x60, 0x2a, 0x60, 0x00, 0x23, 0x0b, 0xa0, 0x00, 0x21, 0xa2, 0x27, 0x00, 0xdf, 0x01, 0x33,
+    0x69, 0x68, 0x02, 0x29, 0x07, 0xd0, 0x00, 0x29, 0x02, 0xd1, 0x0a, 0x2b, 0x03, 0xd2, 0xf2, 0xe7, 0xb3, 0xf5,
+    0x16, 0x7f, 0xef, 0xd3, 0x00, 0x21, 0x29, 0x60, 0xbd, 0xe8, 0xbf, 0x40, 0xb1, 0xf4, 0x03, 0x9c, 0x00, 0xbf,
+    0x00, 0x00, 0x00, 0x00, 0x80, 0x96, 0x98, 0x00, 0x80, 0x03, 0x00, 0x00, 0x0c, 0xd1, 0x11, 0x00};
+/* the picture (SDPIC, mapped): frames of 640 x 480 RGBA4444, two pixels a word; with an animation (SHUTDOWN.GIF)
+ * each frame's time in ms and the whole loop's; sdcur: the frame in the OSD now */
+#define SDMAXFR 100
+static const u32 *sdfr; static u32 sdn, sdms[SDMAXFR], sdloop; static const u32 *sdcur;
+static int sdfd = -1;                             /* the UI's /proc/PID/mem while ours is in */
+static u32 sdbase, sdcode, sdcodeend; static int sddata;
+static u32 fnv32(const u8 *b, u32 n) { u32 h = 0x811c9dc5u; for (u32 i = 0; i < n; i++) h = (h ^ b[i]) * 0x01000193u; return h; }
+static int sameb(const u8 *a, const u8 *b, int n) { for (int i = 0; i < n; i++) if (a[i] != b[i]) return 0; return 1; }
+/* N bytes at A in the UI's memory (sdfd), read or written; 0 done */
+static int sdrw(u32 a, void *b, int n, int wr) {
+    unsigned long long res;
+    if (sc(SYS_LLSEEK, sdfd, 0, (long)a, (long)&res, 0) < 0) return -1;
+    return sc(wr ? SYS_WRITE : SYS_READ, sdfd, (long)b, n, 0, 0) == n ? 0 : -1;
+}
+/* libObj.so's code mapping in the UI (the first executable one) and whether SD_DATA is in a writable one */
+static void sdline(const char *p, const char *end) {
+    u32 s, e;
+    if (!(p = hexp(p, end, &s)) || p >= end || *p++ != '-') return;
+    if (!(p = hexp(p, end, &e)) || p >= end || *p++ != ' ') return;
+    if (end - p < 5 || p[4] != ' ') return;
+    char w = p[1], x = p[2];
+    int n = 0; const char *q = end; while (q > p && q[-1] != ' ') { q--; n++; }
+    if (!sdcode && x == 'x' && n >= 10 && starts(end - 10, 10, "/libObj.so")) { sdcode = s; sdcodeend = e; }
+    if (sdcode && w == 'w' && s <= sdcode + SD_DATA && sdcode + SD_DATA + 8 <= e) sddata = 1;
+}
+static int sdmaps(int pid) {
+    char path[40]; procpath(path, pid, "maps");
+    sdcode = sdcodeend = 0; sddata = 0;
+    int f = sc(SYS_OPEN, (long)path, 0, 0, 0, 0);
+    if (f < 0) return -1;
+    int have = 0;
+    for (;;) {
+        int r = sc(SYS_READ, f, (long)(mbuf + have), (int)sizeof mbuf - have, 0, 0);
+        if (r <= 0) break;
+        have += r;
+        int st = 0;
+        for (int i = 0; i < have; i++) if (mbuf[i] == '\n') { sdline(mbuf + st, mbuf + i); st = i + 1; }
+        for (int i = st; i < have; i++) mbuf[i - st] = mbuf[i];
+        have -= st;
+        if (have == (int)sizeof mbuf) have = 0;
+    }
+    if (have) sdline(mbuf, mbuf + have);
+    sc(SYS_CLOSE, f, 0, 0, 0, 0);
+    return 0;
+}
+/* the picture from SDPIC (ShutdownPicture): "A7SD" and one 640 x 480 RGBA4444 frame, or "A7SA", the frame count,
+ * each frame's time (ms), the frames (32 bits little endian); mapped, read only; 1 there */
+static int sdload(void) {
+    int f = sc(SYS_OPEN, (long)SDPIC, 0, 0, 0, 0);
+    if (f < 0) return 0;
+    u32 h[2 + SDMAXFR]; u32 off = 4, n = 1;
+    int ok = sc(SYS_READ, f, (long)h, 8, 0, 0) == 8;
+    const u8 *m = (const u8 *)h;
+    if (ok && m[0] == 'A' && m[1] == '7' && m[2] == 'S' && m[3] == 'D') sdms[0] = 1000, sdloop = 1000;
+    else if (ok && m[0] == 'A' && m[1] == '7' && m[2] == 'S' && m[3] == 'A' && h[1] >= 1 && h[1] <= SDMAXFR) {
+        n = h[1]; off = 8 + 4 * n; sdloop = 0;
+        ok = sc(SYS_READ, f, (long)sdms, (long)(4 * n), 0, 0) == (long)(4 * n);
+        for (u32 i = 0; ok && i < n; i++) { if (sdms[i] < 10 || sdms[i] > 60000) ok = 0; sdloop += sdms[i]; }
+    } else ok = 0;
+    long mp = ok ? sc6(SYS_MMAP2, 0, (long)(off + n * OSDLEN), 1 /* PROT_READ */, 2 /* MAP_PRIVATE */, f, 0) : -1;
+    sc(SYS_CLOSE, f, 0, 0, 0, 0);
+    if (!ok || (unsigned long)mp >= 0xfffff000ul) return 0;
+    /* every page there (a file cut short would fault later): read through once */
+    u32 sum = 0; const volatile u8 *b = (const volatile u8 *)mp;
+    for (u32 i = 0; i < off + n * OSDLEN; i += 4096) sum += b[i];
+    (void)sum;
+    sdfr = (const u32 *)(mp + off); sdn = n; sdcur = sdfr;
+    return 1;
+}
+/* the frame due MS ms into the picture's time (an animation loops) */
+static const u32 *sdframe(u32 ms) {
+    u32 t = ms - udiv(ms, sdloop) * sdloop, i = 0;                /* (no divide instruction: udiv) */
+    while (i + 1 < sdn && t >= sdms[i]) t -= sdms[i++];
+    return sdfr + i * (OSDW * OSDH / 2);
+}
+/* ours in, in UI process PID: "ready", "nopicture" (nothing written), or "error-WHAT" (nothing written, or only
+ * what was ours already) */
+static const char *sdin(int pid) {
+    if (!sdload()) return "nopicture";
+    if (sdmaps(pid) < 0 || !sdcode || sdcodeend < sdcode + SD_CAVE + sizeof sdcave || !sddata) return "error-maps";
+    char path[40]; procpath(path, pid, "mem");
+    sdfd = sc(SYS_OPEN, (long)path, 2 /* O_RDWR */, 0, 0, 0);
+    if (sdfd < 0) return "error-mem";
+    sdbase = sdcode;
+    static u8 f[SD_FUNCN]; u8 g[32], c[sizeof sdcave];
+    const char *e = 0;
+    int ours = 0, in = 0;
+    if (sdrw(sdbase + SD_FUNC, f, SD_FUNCN, 0) || sdrw(sdbase + SD_ORIG, g, 32, 0) || sdrw(sdbase + SD_CAVE, c, sizeof c, 0)) e = "error-read";
+    if (!e) {
+        u8 *site = f + (SD_SITE - SD_FUNC);
+        ours = sameb(site, sdour, 4);
+        if (!ours && !sameb(site, sdbl, 4)) e = "error-call";
+        for (int i = 0; i < 4; i++) site[i] = sdbl[i];
+        in = sameb(c, sdcave, sizeof c);
+        if (!e && (fnv32(f, SD_FUNCN) != SD_FNVFUNC || fnv32(g, 32) != SD_FNVORIG)) e = "error-libObj";
+        if (!e && !in && (ours || fnv32(c, sizeof c) != SD_FNVCAVE)) e = "error-cave";
+    }
+    u32 z[2] = {0, 0};
+    if (!e && !in && (sdrw(sdbase + SD_CAVE, (void *)sdcave, sizeof sdcave, 1) || sdrw(sdbase + SD_CAVE, c, sizeof c, 0) || !sameb(c, sdcave, sizeof c))) e = "error-write";
+    if (!e && sdrw(sdbase + SD_DATA, z, 8, 1)) e = "error-write";
+    u8 b[4];
+    if (!e && !ours && (sdrw(sdbase + SD_SITE, (void *)sdour, 4, 1) || sdrw(sdbase + SD_SITE, b, 4, 0) || !sameb(b, sdour, 4))) e = "error-write";
+    if (e) { sc(SYS_CLOSE, sdfd, 0, 0, 0, 0); sdfd = -1; return e; }
+    return "ready";
+}
+/* Sony's call back (the cave stays: unused) */
+static void sdout(void) {
+    if (sdfd < 0) return;
+    u8 b[4];
+    if (sdrw(sdbase + SD_SITE, b, 4, 0) == 0 && sameb(b, sdour, 4)) sdrw(sdbase + SD_SITE, (void *)sdbl, 4, 1);
+    sc(SYS_CLOSE, sdfd, 0, 0, 0, 0);
+    sdfd = -1;
+}
+static void sdpaint(volatile u16 *ob, int j);     /* (after the OSD loop's boxes: it paints them in too) */
+/* Sony painted over it? ~64 words, in rows 160..319 only: our clock and toasts are above and below (taking them
+ * for Sony's made the two repaint each other in turn: the clock flickered) */
+static int sddamaged(const volatile u16 *ob) {
+    const volatile u32 *o = (const volatile u32 *)ob;
+    for (u32 i = 160 * OSDW / 2; i < 320 * OSDW / 2; i += 797) if (o[i] != sdcur[i]) return 1;
+    return 0;
+}
+static void sdclear(volatile u16 *ob) { volatile u32 *o = (volatile u32 *)ob; for (u32 i = 0; i < OSDW * OSDH / 2; i++) o[i] = 0; }
+
+/* --osd-loop: our own things on Sony's OSD, while A7HACKS.INI's osd or shutdown is on (the app starts and stops it;
+ * it reads the switches when it starts): the clock (osd), the camera's time (its udate driver, local) as HH:MM:SS in our box,
  * new at each of the clock's seconds, painted again where Sony painted over it (looked for every round: the kernel's
  * timers tick at 100 Hz, so a round lasts at least ~10 ms; 30 ms while the clock has no place). And toasts: a line
  * of text from any of ours (the SSH loop's "WiFi: NAME [ADDRESS]" and "WiFi off") in the same kind of box, bottom
@@ -3253,8 +3540,10 @@ static int tfwidth(const struct tffont *f, const char *text) {
  * SIGINT) is held off for the whole run and looked for every round: Sony's pixels go back, the status says off, and it ends, so
  * a stop never leaves our pixels behind. The font: Comic Relief (toastfont.h) while A7HACKS.INI's font is on, else
  * Univers as the app rendered it (univload), Comic Relief if that can't be read. Status in /android/dev/a7hacks.od:
- * "on LCD|EVF|menu|none comic|univers|comic-nounivers" (where the clock is, in which font), "off", or "error ..."
- * (then it ends; the app starts it again). --clock-test secs: the same for `secs` (at
+ * "on LCD|EVF|menu|none comic|univers|comic-nounivers" (where the clock is, in which font), then while shutdown is
+ * on " shutdown ready|nopicture|error-WHAT" (the shutdown screen, see there: it runs in this loop too, which the app
+ * then starts with osd off as well: no clock and toasts then), "off", or "error ..." (then it ends; the app starts
+ * it again). --clock-test secs: the same for `secs` (at
  * most 600), printing what it did. Where (Peter's places, 2026-12-12):
  *   LCD: right-aligned just under the battery icon;  EVF: in the top bar, right of the battery icon, text only;
  *   menus: bottom left, in the black bar;  the "For viewfinder" info screen: bottom, right of the battery (none in
@@ -3315,6 +3604,32 @@ static int bdamaged(const volatile u16 *o, int j, const struct obox *B) {
     for (int y = 2; y < B->h; y += 8) for (int x = 2; x < B->w; x += 8)
         if (o[(u32)(B->y0 + y) * OSDW + (u32)(B->x0 + x)] != B->ours[j][y * B->w + x]) return 1;
     return 0;
+}
+/* the shutdown screen's frame sdcur into buffer OB (J), a word at a time; where a box of ours (the clock, a toast)
+ * is, the frame goes in under it (as that box's saved background) with the box over it, so the box is never gone for
+ * a moment (an animation's every new frame made the clock flicker, 2026-12-14) */
+static void sdpaint(volatile u16 *ob, int j) {
+    volatile u32 *o = (volatile u32 *)ob;
+    const u16 *f = (const u16 *)sdcur;
+    struct obox *bs[2] = {&clk, &tbox};
+    for (int y = 0; y < OSDH; y++) {
+        int any = 0;
+        for (int k = 0; k < 2; k++) if (bs[k]->on && y >= bs[k]->y0 && y < bs[k]->y0 + bs[k]->h) any = 1;
+        u32 r = (u32)y * OSDW;
+        if (!any) { for (u32 i = r / 2; i < (r + OSDW) / 2; i++) o[i] = sdcur[i]; continue; }
+        for (int x = 0; x < OSDW; x++) {
+            u16 n = f[r + (u32)x];
+            for (int k = 0; k < 2; k++) {
+                struct obox *B = bs[k];
+                if (!B->on || y < B->y0 || y >= B->y0 + B->h || x < B->x0 || x >= B->x0 + B->w) continue;
+                u32 q = (u32)((y - B->y0) * B->w + (x - B->x0));
+                B->save[j][q] = n;
+                n = B->src[q] ? overf(B->src[q], n) : n;
+                B->ours[j][q] = n;
+            }
+            ob[r + (u32)x] = n;
+        }
+    }
 }
 static u16 cksony(const volatile u16 *o, int j, int x, int y);
 /* Sony's menu: opaque and dark just above and below the bottom-left place, in buffer O (J) */
@@ -3427,6 +3742,12 @@ static int odfail(int loop, const char *what, u32 n, int code) {
     if (loop) odstatus(b); else out(b);
     return code;
 }
+/* the loop's status: "on PLACE FONT", then " shutdown WHAT" while the switch is on (sdin's answer) */
+static void odsay(const char *place, const char *font, const char *sd) {
+    char b[80]; int k = scat(b, scat(b, 0, "on "), place); k = scat(b, scat(b, k, " "), font);
+    if (sd) scat(b, scat(b, k, " shutdown "), sd);
+    odstatus(b);
+}
 static int osdrun(u32 secs_, int loop) {
     if (loop) hold(1);                                    /* for good: a stop is looked for every round */
     fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
@@ -3504,32 +3825,63 @@ static int osdrun(u32 secs_, int loop) {
     int synced = 0, syncing = 0;
     long tb = 0, sy = -1;                                 /* the camera's second at b0; the one seen when syncing began */
     u32 b0 = 0, syncat = 0, checkat = 0, sylast = 0, systart = 0;
-    if (loop) { char b[40]; scat(b, scat(b, 0, "on none "), fname); odstatus(b); }
+    /* the shutdown screen (see there), while its switch is on; the clock and toasts only while osd is */
+    int osdon = (sw & SW_OSD) != 0, sdst = 0;      /* sdst: 0 waiting, 1 showing (Sony held), 2 showing (let go) */
+    u32 sdt = 0, sdt0 = 0;
+    const char *sds = sw & SW_SHUTDOWN ? sdin(plist[0]) : 0;
+    if (loop) odsay("none", fname, sds);
     for (;;) {
         u32 now = usnow() - t0;                           /* wraps after 71 min: only differences count */
         if (loop ? stopping() : now >= secs_ * 1000000u) break;
-        /* where: the live view's flips, else a menu */
+        /* the shutdown screen: a request from the cave (Sony's switch-off held) -> the picture, the shown buffer
+         * first; after shutdown's seconds Sony goes on, the picture stays until the display shows neither layer
+         * (or 1.5 s), then both buffers go transparent and our boxes start afresh */
+        if (sdfd >= 0) {
+            u32 w[2], one = 1, two = 2;
+            if (sdrw(sdbase + SD_DATA, w, 8, 0) == 0) {
+                if (!sdst && w[0] && !w[1]) {
+                    sdrw(sdbase + SD_DATA + 4, &one, 4, 1);
+                    int j = *reg == buf[1];
+                    sdcur = sdfr;
+                    sdpaint(o[j], j); sdpaint(o[!j], !j);
+                    sdst = 1; sdt = sdt0 = now;
+                } else if (sdst) {
+                    /* an animation: the next frame when due, but not once Sony goes on: a frame paint (~47 ms) made
+                     * the repaint over Sony's last, empty OSD late, one frame of live view showed (2026-12-14) */
+                    const u32 *f = sdst == 1 ? sdframe((now - sdt0) / 1000) : sdcur;
+                    int j = *reg == buf[1];
+                    if (f != sdcur) { sdcur = f; sdpaint(o[j], j); sdpaint(o[!j], !j); }
+                    else for (int k = 0; k < 2; k++) if (sddamaged(o[k])) sdpaint(o[k], k);
+                    if (sdst == 1 && (!w[0] || now - sdt >= swms * 1000u)) { sdrw(sdbase + SD_DATA + 4, &two, 4, 1); sdst = 2; sdt = now; }
+                    else if (sdst == 2 && (!(*layers & 3) || now - sdt > 1500000u)) {
+                        sdclear(o[0]); sdclear(o[1]);
+                        clk.on = tbox.on = 0; place = 0; tplace = 0; sdst = 0;
+                    }
+                }
+            }
+        }
+        /* where: the live view's flips, else a menu (not while the picture is up: it could look like one) */
         u32 v = *lvreg;
         if (v != lv) { lv = v; lvflip = now; }
         u32 outw = *outsize & 0xffff;
-        if (!(rounds++ & 3)) {                            /* every 4th round: a menu doesn't come that fast */
+        if (!(rounds++ & 3) && !sdst) {                   /* every 4th round: a menu doesn't come that fast */
             int j = *reg == buf[1];
             info = ckinfo(o[j], j);
             menu = ckmenu(o[j], j);
         }
-        int want = !(*layers & 1) ? 0 : info ? (info == 1 ? 4 : 0) : menu ? 3
+        int want = !osdon || !(*layers & 1) ? 0 : info ? (info == 1 ? 4 : 0) : menu ? 3
                  : now - lvflip < 500000 ? (outw == 0x400 ? 2 : outw == 0x280 ? 1 : 0) : 0;
         if (want != place) {
             if (clk.on) back += brestore(o, &clk);
             place = want;
             if (nl < 200) { cklt[nl] = now / 1000; ckll[nl] = (u8)place; nl++; }
-            if (loop) { char b[40]; int k = scat(b, scat(b, 0, "on "), pname[place]); scat(b, scat(b, k, " "), fname); odstatus(b); }
+            if (loop) odsay(pname[place], fname, sds);
             if (place) { clk.x0 = px[place]; clk.y0 = py[place]; bplace(o, &clk); last = -1; }
         }
         u32 ms = msclock(bt);
         /* toasts: new ones looked for every 8th round (~0.1 s); the one due shown where the clock may be (while the
          * screen doesn't allow it, its time runs on) */
-        if (!(rounds & 7)) { int n = ttake(tq); if (n >= 0) { tqn = n; tcur = -1; tnew = 1; } }
+        if (osdon && !(rounds & 7)) { int n = ttake(tq); if (n >= 0) { tqn = n; tcur = -1; tnew = 1; } }
         int cur = -1;
         for (int k = 0; k < tqn && cur < 0; k++) if ((int)(ms - tq[k].start) >= 0 && (int)(tq[k].end - ms) > 0) cur = k;
         if (cur != tcur) { tcur = cur; tnew = 1; }
@@ -3539,7 +3891,11 @@ static int osdrun(u32 secs_, int loop) {
             tplace = twant; tnew = 0;
             if (tplace) { tmake(fbig, tq[tcur].text, tcx[tplace], tl[tplace], tr[tplace], ty[tplace]); bplace(o, &tbox); tfresh = 1; }
         }
-        if (!place) { long ts[2] = {0, 30000000}; sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0); continue; }   /* no clock: only a change of screen to notice */
+        if (!place) {                                     /* no clock: only a change of screen (or a switch-off) to notice */
+            long ts[2] = {0, sdst ? 5000000 : 30000000};
+            sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0);
+            continue;
+        }
         int fresh = 0;
         if (!syncing && (!synced || ms - syncat >= 60000)) { syncing = 1; sy = -1; systart = sylast = ms - 50; }
         if (!syncing && synced && ms - checkat >= 5000) {   /* the check: one read */
@@ -3595,6 +3951,12 @@ static int osdrun(u32 secs_, int loop) {
     }
     if (clk.on) back += brestore(o, &clk);
     if (tbox.on) back += brestore(o, &tbox);
+    if (sdst) {                                       /* stopped while the picture was up: away with it, Sony goes on */
+        u32 two = 2;
+        sdclear(o[0]); sdclear(o[1]);
+        if (sdst == 1) sdrw(sdbase + SD_DATA + 4, &two, 4, 1);
+    }
+    sdout();
     for (int j = 0; j < 2; j++) sc(SYS_MUNMAP, (long)o[j], OSDLEN, 0, 0, 0);
     sc(SYS_MUNMAP, rm, 0x1000, 0, 0, 0); sc(SYS_MUNMAP, om, 0x1000, 0, 0, 0); sc(SYS_CLOSE, sf, 0, 0, 0, 0);
     if (loop) { odstatus("off"); return 0; }
@@ -3931,6 +4293,7 @@ static const char usage[] =
     "  liba7hacks.so --reg-read addr n               n 32-bit hardware registers from addr on (read only)\n"
     "  liba7hacks.so --mem-find hex start len        where a byte string is in physical RAM (read only)\n"
     "  liba7hacks.so --off-watch path seconds        log what changes around a switch-off (read only)\n"
+    "  liba7hacks.so --off-timing path seconds       display vs power-off log line at a switch-off, ~1 ms (read only)\n"
     "  liba7hacks.so --lv-timing ms                  when the live view buffers change and flip (read only)\n"
     "  liba7hacks.so --ram-watch path secs start:len ...\n"
     "                                                which words of physical RAM change, and when (read only)\n"
@@ -3941,7 +4304,8 @@ static const char usage[] =
     "                                                repaint: put it back every ~1 ms where Sony painted over it;\n"
     "                                                cached: the same, reading Sony's pixels through the cache\n"
     "  liba7hacks.so --osd-loop                      the loop for our own things on Sony's OSD (A7HACKS.INI osd): the\n"
-    "                                                clock; status in " ODSTATUS "; SIGTERM: Sony's pixels back, end\n"
+    "                                                clock; and the shutdown screen (A7HACKS.INI shutdown); status in\n"
+    "                                                " ODSTATUS "; SIGTERM: Sony's pixels and call back, end\n"
     "  liba7hacks.so --clock-test secs               test: the same for secs (at most 600), printing what it did\n"
     "  liba7hacks.so --osd-probe                     the live view's and OSD's flips for 1 s, and Sony's pixels where\n"
     "                                                the clock looks for a menu (read only)\n"
@@ -4031,6 +4395,7 @@ static int run(int argc, char **argv) {
     if (eq(o, "--memory-changes") && (argc == 4 || argc == 5)) return memchanges(argv[2], argv[3], argc == 5 ? argv[4] : 0);
     if (argc == 4 && eq(o, "--reg-read")) return regread(argv[2], argv[3]);
     if (argc == 4 && eq(o, "--off-watch")) return offwatch(argv[2], argv[3]);
+    if (argc == 4 && eq(o, "--off-timing")) return offtiming(argv[2], argv[3]);
     if (argc == 3 && eq(o, "--lv-timing")) return lvtiming(argv[2]);
     if (argc >= 5 && eq(o, "--ram-watch")) return ramwatch(argc, argv);
     if (argc == 3 && eq(o, "--arm7-sram")) return arm7sram(argv[2]);

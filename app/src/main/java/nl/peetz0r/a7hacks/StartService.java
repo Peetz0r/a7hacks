@@ -351,6 +351,8 @@ public class StartService extends Service {
         boolean dispLogged = false;
         String osdLogged = null;               // the OSD loop's status kind as last logged (on, off, error ...)
         boolean osdGlyphs = false;             // OsdGlyphs written (or tried) since the app started
+        long shutdownLook = 0;                 // when SHUTDOWN.PNG was last looked for
+        String shutdownLogged = null;          // what ShutdownPicture said last
         String apoSent = null;                 // the auto power-off mode last sent (null: none, or the file gone)
         long apoAt = 0;                        // when it was last sent
         while (true) {
@@ -583,9 +585,25 @@ public class StartService extends Service {
                         labelKind = kind;
                     }
                 }
-                // 1c'. our own things on Sony's OSD (osd): the clock; its loop only while the switch is on. With font
-                //     off its text is in Univers, which only the app can render (OsdGlyphs): done first, once
-                if (sw.get(Switches.OSD) && SystemClock.elapsedRealtime() - lastOsdTry > 30000) {
+                // 1c'. our own things on Sony's OSD (osd): the clock; and the shutdown screen (shutdown): SHUTDOWN.PNG
+                //     at a switch-off, looked for on the card every 10 s (a changed picture starts the loop anew: it
+                //     reads it when it starts). The loop runs while either is on (shutdown only with a picture). With
+                //     font off its text is in Univers, which only the app can render (OsdGlyphs): done first, once
+                if (sw.get(Switches.SHUTDOWN) && (cardBack || SystemClock.elapsedRealtime() - shutdownLook > 10000)) {
+                    shutdownLook = SystemClock.elapsedRealtime();
+                    File sdr = Starter.sdRoot();
+                    if (ShutdownPicture.needed(sdr)) {     // the loop maps the old picture: its room back first
+                        Starter.stopOsd();
+                        lastOsdTry = 0;
+                        try { Thread.sleep(500); } catch (InterruptedException e) { return; }
+                    }
+                    String m = ShutdownPicture.update(sdr);
+                    if (m != null && !m.equals(shutdownLogged)) AppLog.add("Shutdown screen: " + m);
+                    if (m != null) shutdownLogged = m;
+                    if (ShutdownPicture.changed()) { Starter.stopOsd(); lastOsdTry = 0; }
+                } else if (!sw.get(Switches.SHUTDOWN)) shutdownLogged = null;
+                boolean osdWanted = sw.get(Switches.OSD) || sw.get(Switches.SHUTDOWN) && ShutdownPicture.FILE.exists();
+                if (osdWanted && SystemClock.elapsedRealtime() - lastOsdTry > 30000) {
                     lastOsdTry = SystemClock.elapsedRealtime();
                     if (!sw.get(Switches.FONT) && !osdGlyphs) {
                         String e = OsdGlyphs.write();
@@ -598,15 +616,22 @@ public class StartService extends Service {
                         jlog(ctx, "OSD loop start failed: " + t);
                     }
                 }
-                String od = sw.get(Switches.OSD) ? Starter.osdStatus() : null;
+                // its status: "on PLACE FONT [shutdown WHAT]" (see a7hacks.c, --osd-loop)
+                String od = osdWanted ? Starter.osdStatus() : null;
                 String[] odw = od == null ? new String[0] : od.split(" ");
-                String odKind = od == null ? null : od.startsWith("on") && odw.length >= 3 ? "on " + odw[2] : od;
+                String odKind = od == null ? null : od.startsWith("on") && odw.length >= 3
+                    ? "on " + odw[2] + (odw.length >= 5 ? " " + odw[3] + " " + odw[4] : "") : od;
                 if (odKind != null && !odKind.equals(osdLogged)) {
                     osdLogged = odKind;
-                    AppLog.add(odKind.startsWith("on ") ? "On Screen Display: the clock is on ("
-                        + (odw[2].equals("univers") ? "Univers" : odw[2].equals("comic") ? "Comic Relief"
-                        : "Comic Relief: the Univers glyphs couldn't be read") + ")" : "On Screen Display: " + od);
-                } else if (!sw.get(Switches.OSD)) osdLogged = null;
+                    if (!odKind.startsWith("on ")) AppLog.add("On Screen Display: " + od);
+                    else {
+                        if (sw.get(Switches.OSD)) AppLog.add("On Screen Display: the clock is on ("
+                            + (odw[2].equals("univers") ? "Univers" : odw[2].equals("comic") ? "Comic Relief"
+                            : "Comic Relief: the Univers glyphs couldn't be read") + ")");
+                        if (odw.length >= 5) AppLog.add("Shutdown screen: " + (odw[4].equals("ready")
+                            ? "ready (" + Switches.secs(sw.shutdownMs()) + " s)" : odw[4]));
+                    }
+                } else if (!osdWanted) osdLogged = null;
                 // 1d. the font loop: UI font, pictures, accent colour, 24 hour time, F--, DISP Level, peaking colour
                 //     (each by its switch; it runs with all of them off too: it puts Sony's pictures back, and holds
                 //     any of ours it couldn't)

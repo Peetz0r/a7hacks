@@ -18,6 +18,8 @@ public class StartService extends Service {
 
     static long lastStart = 0;
     static Thread supervisor = null;
+    /** The auto power-off mode for Sony (APO/NO while SSH sessions are open, then APO/SPECIAL; the SSH loop's). */
+    static final File APO_FILE = new File("/dev/a7hacks-apo");
     static volatile long lastSamplerTry = 0;
     static volatile long lastExposureTry = 0;
     static volatile long lastLabelTry = 0;
@@ -349,6 +351,8 @@ public class StartService extends Service {
         boolean dispLogged = false;
         String osdLogged = null;               // the OSD loop's status kind as last logged (on, off, error ...)
         boolean osdGlyphs = false;             // OsdGlyphs written (or tried) since the app started
+        String apoSent = null;                 // the auto power-off mode last sent (null: none, or the file gone)
+        long apoAt = 0;                        // when it was last sent
         while (true) {
             try {
                 if (restartRequested) {
@@ -382,6 +386,24 @@ public class StartService extends Service {
                     writer = new LensWriter(setting, lookup, tool, log);
                     loggedStopped = false;
                 }
+                // auto power-off: what the SSH loop wrote (APO/NO while sessions are open, then APO/SPECIAL), sent to
+                // Sony's DAConnectionManagerService as its own apps do (WifiSettings: NO in onResume, SPECIAL in
+                // onPause; the launcher SPECIAL for every app it starts). NO again every 5 s (an app started
+                // meanwhile set SPECIAL; the shortest setting is 10 s), and only while the loop is up (a loop
+                // killed with sessions open leaves NO behind)
+                String apo = Starter.readLine(APO_FILE);
+                String ssh = Starter.readLine(Starter.SSH_STATUS);
+                if ("APO/NO".equals(apo) && (ssh == null || !ssh.startsWith("up"))) apo = "APO/SPECIAL";
+                long now = SystemClock.elapsedRealtime();
+                boolean changed = apo != null && !apo.equals(apoSent);
+                if (changed || "APO/NO".equals(apo) && now - apoAt >= 5000) {
+                    Intent i = new Intent("com.android.server.DAConnectionManagerService.apo");
+                    i.putExtra("apo_info", apo);
+                    ctx.sendBroadcast(i);
+                    apoAt = now;
+                    if (changed) AppLog.add("auto power-off: " + apo);
+                }
+                apoSent = apo;
                 // The SD card is the way out: without one, nothing of ours runs as root. Should the helper ever make
                 // the camera restart, over and over (the app starts with it), take the card out, uninstall the
                 // app, and the card can go back in. So the card first; all the rest waits for it. Then the clock

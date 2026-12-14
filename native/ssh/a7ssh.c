@@ -168,6 +168,7 @@
 #define UDATE "/proc/udm/udate"                    /* the camera's own clock (see ntp) */
 #define TZFILE "/android/mnt/wv_cache/a7hacks-tz"   /* the time zone as a POSIX TZ string, from the app (SummerTime) */
 #define TOAST "/android/dev/a7hacks.tt"            /* a toast for the OSD loop (see toast) */
+#define APO "/android/dev/a7hacks-apo"           /* Sony's auto power-off mode, for the app to send (see apo) */
 #define NTPFILE "/android/dev/a7hacks.nt"          /* the time check's answer, for the app (see ntp) */
 
 /* ---- settings: A7HACKS.INI [ssh] ---- */
@@ -1354,10 +1355,42 @@ static void wpaclose(void) {
     unlink(WORK "/ev");
 }
 
+/* Dropbear's sessions: its processes other than the listener (one per connection, from before the login on) */
+static int sessions(void) {
+    DIR *d = opendir("/proc");
+    if (!d) return 0;
+    struct dirent *e;
+    size_t n = strlen(DROPBEAR);
+    int k = 0;
+    while ((e = readdir(d))) {
+        if (!isdigit((unsigned char)e->d_name[0]) || atoi(e->d_name) == st.sshd) continue;
+        char p[64], c[256];
+        snprintf(p, sizeof p, "/proc/%s/cmdline", e->d_name);
+        int fd = open(p, O_RDONLY);
+        if (fd < 0) continue;
+        ssize_t r = read(fd, c, sizeof c - 1);
+        close(fd);
+        if (r > 0 && (size_t)r > n && !memcmp(c, DROPBEAR, n) && !c[n]) k++;
+    }
+    closedir(d);
+    return k;
+}
+/* the camera stays on while sessions are open: APO/NO, after the last one APO/SPECIAL (what Sony's launcher sends:
+ * the menu setting in shooting mode, 1 minute in menus and apps), into APO for the app, which sends it to Sony's
+ * DAConnectionManagerService (and NO again every 5 s, as an app started meanwhile sends SPECIAL). Dropbear's -I
+ * ends forgotten sessions, so NO doesn't stay */
+static int apono;
+static void apo(int hold) {
+    if (hold == apono) return;
+    apono = hold;
+    if (!writefile(APO ".t", hold ? "APO/NO\n" : "APO/SPECIAL\n", 0644)) rename(APO ".t", APO);
+    if (logfd >= 0) dprintf(logfd, "a7ssh: %s\n", hold ? "sessions open: auto power-off held off" : "no sessions: auto power-off as Sony has it");
+}
 static int gone(void);
 static void forget(void);
 /* FAST: a suspend is coming (some 0.5 s left): no polite stops, no waits (150 ms for the lock at most) */
 static void down2(int fast) {
+    apo(0);
     if (!st.on) return;
     if (st.conn) { st.conn = 0; if (!fast) toast("WiFi off"); }    /* fast: the camera is about to sleep anyway */
     st.addrat = 0; st.assoc = 0; st.ssid[0] = 0;
@@ -1758,7 +1791,9 @@ static void tend(void) {
         if (!strcasecmp(cfg.listen, "any")) snprintf(port, sizeof port, "%d", cfg.port);
         else if (strchr(cfg.listen, ':')) snprintf(port, sizeof port, "[%s]:%d", cfg.listen, cfg.port);
         else snprintf(port, sizeof port, "%s:%d", cfg.listen, cfg.port);
-        char *a[] = {DROPBEAR, "-F", "-R", "-r", HOSTKEY, "-p", port, 0};
+        /* -I 120: a session without traffic for 2 minutes ends (keepalives don't count), so a forgotten shell or
+         * a client that never closes (SFTP-SAF keeps its connection until Android kills it) doesn't stay */
+        char *a[] = {DROPBEAR, "-F", "-R", "-r", HOSTKEY, "-I", "120", "-p", port, 0};
         st.sshd = spawn(a, logfd);
     }
     /* pump in the background (it may wait a long time for DHCP; the loop must keep watching for a suspend) */
@@ -1780,6 +1815,7 @@ static void tend(void) {
         char *a[] = {SELF, "--mdns", st.host, port, 0};
         st.mdns = spawn(a, logfd);
     }
+    apo(sessions() > 0);
     /* the time, once per connection (see the top): once there is DNS (pump's resolv.conf), or with an address */
     int nws;
     if (st.ntp > 0 && waitpid(st.ntp, &nws, WNOHANG) == st.ntp) {
@@ -1863,6 +1899,7 @@ static int loop(void) {
     for (int i = 0; i < 40 && otherloop(); i++) msleep(500);
     st.evfd = -1;                                   /* none yet (see wpaclose) */
     if (otherloop()) { status("error another loop runs"); return 1; }
+    unlink(APO);                                    /* a value from before (a test by hand): not news for the app */
     readcfg();
     if (!cfg.enabled) { status("off"); return 0; }
     struct sigaction sa;

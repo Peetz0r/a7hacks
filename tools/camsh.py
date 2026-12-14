@@ -2,10 +2,14 @@
 """camsh: keeps a service-mode session with the camera open and takes commands over a Unix socket, so that not
 every command costs a mode change (each one sends the camera back through its USB screens to mass storage mode).
 
-  camsh.py serve                 log in (switching the camera to service mode) and wait for commands; up to
-                                 three attempts (pmca gives the switch only 5 s), each printed with its time
-  camsh.py serve --updater       the same in updater mode (pmca's updatershell: a small system of its own, no
-                                 Android, /android/data not mounted); quit ends it and the camera starts anew
+  camsh.py serve                 keep a session: wait for the camera on USB, switch it to service mode and log
+                                 in (up to three attempts per plug-in: pmca gives the switch only 5 s), take
+                                 commands; a lost session (unplugged, switched off, a battery swap, a USB error)
+                                 is noticed within a second and started again once the camera is back. Commands
+                                 meanwhile wait up to 60 s. Every change of state printed with its time
+  camsh.py serve --updater       a session in updater mode (pmca's updatershell: a small system of its own, no
+                                 Android, /android/data not mounted), once (no waiting, no reconnecting); quit
+                                 ends it and the camera starts anew
   camsh.py sh 'COMMAND'          run COMMAND in the camera's shell (as root), print its output
   camsh.py pull REMOTE LOCAL     copy a file from the camera
   camsh.py push LOCAL REMOTE     copy a file to the camera (big ones to the SD card: /android/dev is RAM, ~4 MB free)
@@ -17,7 +21,8 @@ every command costs a mode change (each one sends the camera back through its US
   camsh.py shot --android OUT.png
                                  Android's own frame instead (screencap into RAM), in full colour: the panel (and
                                  so shot without --android) gets it cut to 4 bits per channel (v >> 4, RGBA4444)
-  camsh.py quit                  end the session properly (before an install, say)
+  camsh.py status                what serve is doing (ready, waiting for the camera, connecting ...) and since when
+  camsh.py quit                  end the session properly and serve with it (before an install, say)
 
 shot re-encodes the PNGs it copied (lossless; the camera writes them uncompressed): with optipng when that's
 installed, else with Python's zlib.
@@ -140,88 +145,219 @@ def serve_updater():
     updaterShellCommand(complete=run)
 
 
+MODES = {'07e1': 'mass storage', '0336': 'service', '06a8': 'app install'}
+WAIT = 60                                    # how long a command waits for a session (s)
+
+
+def sony_usb():
+    """the Sony device on USB, from sysfs: (product id, 'bus-devnum'; a new number after every replug or mode
+    switch), or None without one"""
+    for d in sorted(os.listdir('/sys/bus/usb/devices')):
+        f = os.path.join('/sys/bus/usb/devices', d)
+        try:
+            if open(os.path.join(f, 'idVendor')).read().strip() != '054c':
+                continue
+            r = lambda n: open(os.path.join(f, n)).read().strip()
+            return r('idProduct'), '%s-%s' % (r('busnum'), r('devnum'))
+        except OSError:
+            continue
+    return None
+
+
+class Lost(Exception):
+    """the camera's session is gone (unplugged, switched off, back in mass storage mode, a USB error)"""
+
+
 def serve():
     sys.path.insert(0, pmca_path())
     from pmca.commands.usb import senserShellCommand
     from pmca.platform.backend.senser import SenserPlatformBackend
 
-    connected = []
+    def log(msg):
+        print('%s %s' % (time.strftime('%H:%M:%S'), msg), flush=True)
+
+    # one serve at a time: a socket that answers belongs to a running one
+    if os.path.lexists(SOCK):
+        t = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            t.connect(SOCK)
+            sys.exit('camsh serve already runs (%s)' % SOCK)
+        except OSError:
+            os.remove(SOCK)
+        finally:
+            t.close()
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(SOCK)
+    srv.listen(8)
+    srv.settimeout(1)
+    state = {'text': 'waiting for the camera', 'since': time.time()}
+    pending = []                                 # commands waiting for a session: (conn, request, arrived)
+
+    def set_state(text):
+        if text != state['text']:
+            state['text'], state['since'] = text, time.time()
+            log(text)
+
+    def answer(conn, res):
+        try:
+            conn.sendall((json.dumps(res) + '\n').encode())
+        except OSError:
+            pass                                 # the client left before the answer
+        conn.close()
+
+    def take():
+        """one client's request, or None after a second"""
+        try:
+            conn, _ = srv.accept()
+        except socket.timeout:
+            return None
+        try:
+            conn.settimeout(5)
+            req = json.loads(conn.makefile().readline())
+            conn.settimeout(None)
+            return conn, req
+        except (OSError, ValueError):
+            conn.close()
+            return None
+
+    def status():
+        return {'ok': '%s since %s' % (state['text'], time.strftime('%H:%M:%S', time.localtime(state['since'])))}
 
     def run(cam):
-        connected.append(True)
+        key = sony_usb()
         b = SenserPlatformBackend(cam)
         b.start()
         cam.setTerminalEnable(False)
         cam.setTerminalEnable(True)
         try:
             time.sleep(1)
-            while cam.dev.readTerminal(): pass       # the banner
+            while cam.dev.readTerminal(): pass   # the banner
             sh(cam, 'cd /')
-            if os.path.lexists(SOCK): os.remove(SOCK)
-            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            srv.bind(SOCK)
-            srv.listen(1)
-            print('%s ready on %s' % (time.strftime('%H:%M:%S'), SOCK), flush=True)
+            set_state('ready on %s' % SOCK)
             while True:
-                conn, _ = srv.accept()
-                with conn:
-                    req = json.loads(conn.makefile().readline())
-                    try:
-                        if req[0] == 'quit':
-                            conn.sendall(b'{"ok": "session ended"}\n')
-                            return
-                        if req[0] == 'sh':
-                            out, rc = sh(cam, req[1])
-                            res = {'out': out, 'rc': rc}
-                        elif req[0] == 'pull':
-                            with open(req[2], 'wb') as f: b.readFile(req[1], f)
-                            res = {'ok': '%d bytes to %s' % (os.path.getsize(req[2]), req[2])}
-                        elif req[0] == 'push':
-                            with open(req[1], 'rb') as f: b.writeFile(req[2], f)
-                            res = {'ok': '%d bytes to %s' % (os.path.getsize(req[1]), req[2])}
-                        elif req[0] == 'shot' and req[1] == '--android':
-                            out, rc = sh(cam, 'rm -f %s; %s' % (SHOT_REMOTE, SHOT))
-                            if rc: raise Exception('screencap: rc %d %s' % (rc, out))
-                            with open(req[2], 'wb') as f: b.readFile(SHOT_REMOTE, f)
-                            sh(cam, 'rm -f ' + SHOT_REMOTE)
-                            res = {'ok': '%d bytes to %s' % (os.path.getsize(req[2]), req[2])}
-                        elif req[0] == 'shot':
-                            local = req[1:]
-                            remote = SHOT3_REMOTE if len(local) == 3 else [SHOT_REMOTE]
-                            out, rc = sh(cam, 'rm -f %s; %s %s' % (' '.join(remote), HELPER, ' '.join(remote)))
-                            try:
-                                if rc or 'written' not in out: raise Exception('screenshot: rc %d %s' % (rc, out.strip()))
-                                for r, l in zip(remote, local):
-                                    with open(l, 'wb') as f: b.readFile(r, f)
-                            finally:
-                                sh(cam, 'rm -f ' + ' '.join(remote))
-                            res = {'ok': out.strip().replace('\n', ' ') + '\n' +
-                                   ', '.join('%d bytes to %s' % (os.path.getsize(l), l) for l in local)}
-                        else:
-                            res = {'error': 'unknown command'}
-                    except Exception as e:
-                        res = {'error': repr(e)}
-                    try:
-                        conn.sendall((json.dumps(res) + '\n').encode())
-                    except OSError:
-                        pass                                 # the client left before the answer: keep serving
+                if pending:
+                    conn, req, _ = pending.pop(0)
+                else:
+                    c = take()
+                    if not c:                    # idle: still the same device (a replug or a mode switch: another)
+                        if sony_usb() != key:
+                            raise Lost('the camera left service mode (%s)' % (sony_usb() or 'unplugged'))
+                        continue
+                    conn, req = c
+                if req[0] == 'quit':
+                    answer(conn, {'ok': 'session ended'})
+                    return
+                if req[0] == 'status':
+                    answer(conn, status())
+                    continue
+                try:
+                    res = command(cam, b, req)
+                except Exception as e:
+                    # a USB error, or the shell no longer answering: the session is gone, start a new one
+                    gone = sony_usb() != key
+                    if not gone:
+                        try: sh(cam, 'true', 5)
+                        except Exception: gone = True
+                    if gone:
+                        answer(conn, {'error': '%r; the session was lost, camsh serve connects again' % e})
+                        raise Lost(repr(e))
+                    res = {'error': repr(e)}
+                answer(conn, res)
         finally:
-            cam.setTerminalEnable(False)
-            if os.path.lexists(SOCK): os.remove(SOCK)
+            try: cam.setTerminalEnable(False)
+            except Exception: pass
 
-    # pmca waits only 5 s for the camera to come back in service mode after the switch; through a VM's USB
-    # passthrough that is sometimes too short ("Operation timed out"), while the camera does get there: then the
-    # next attempt finds it in service mode right away. Each attempt is printed with its time.
-    for attempt in range(1, 4):
-        print('%s connect attempt %d of 3' % (time.strftime('%H:%M:%S'), attempt), flush=True)
-        senserShellCommand(complete=run)
-        if connected:
-            return
-        if attempt < 3:
-            print('%s no session (see above): trying again in 2 s' % time.strftime('%H:%M:%S'), flush=True)
-            time.sleep(2)
-    print('%s no session after 3 attempts' % time.strftime('%H:%M:%S'), flush=True)
-    sys.exit(1)
+    tried = {}                                   # device -> failed connect attempts on it
+    seen = {}                                    # device -> when it was first seen
+    try:
+        while True:
+            # no session: answer status and quit, keep commands waiting (up to WAIT), connect when the camera is there
+            c = take()
+            if c:
+                conn, req = c
+                if req[0] == 'quit':
+                    answer(conn, {'ok': 'serve ended (there was no session)'})
+                    return
+                if req[0] == 'status':
+                    answer(conn, status())
+                else:
+                    pending.append((conn, req, time.time()))
+            for p in [p for p in pending if time.time() - p[2] > WAIT]:
+                pending.remove(p)
+                answer(p[0], {'error': 'no camera session within %d s: %s' % (WAIT, status()['ok'])})
+            dev = sony_usb()
+            if not dev:
+                set_state('waiting for the camera')
+                continue
+            mode = MODES.get(dev[0], dev[0])
+            seen.setdefault(dev[1], time.time())
+            if dev[0] not in ('07e1', '0336'):
+                set_state('waiting: the camera is in %s mode' % mode)
+                continue
+            if tried.get(dev[1], 0) >= 3:
+                set_state('no session after 3 attempts: replug the camera or switch it off and on')
+                continue
+            if dev[0] == '07e1' and time.time() - seen[dev[1]] < 3:
+                continue                         # just arrived: give it a moment
+            tried[dev[1]] = tried.get(dev[1], 0) + 1
+            set_state('connecting (attempt %d of 3, %s mode)' % (tried[dev[1]], mode))
+            up = [False]
+            def session(cam):
+                up[0] = True
+                run(cam)
+            try:
+                # pmca waits only 5 s for the camera to come back in service mode after the switch; through a VM's
+                # USB passthrough that is sometimes too short, while the camera does get there: then the next
+                # attempt finds it in service mode right away
+                senserShellCommand(complete=session)
+                if up[0]:
+                    return                       # quit
+            except Exception as e:               # a lost session (pmca's own clean-up may fail too, then)
+                if up[0]:
+                    tried.clear()
+                    seen.clear()
+                    set_state('session lost: %s' % e)
+                else:
+                    log('connect failed: %r' % e)
+            if not up[0]:
+                time.sleep(2)
+    finally:
+        for conn, _, _ in pending:
+            answer(conn, {'error': 'camsh serve ended'})
+        srv.close()
+        if os.path.lexists(SOCK): os.remove(SOCK)
+
+
+def command(cam, b, req):
+    """one client's request in a session; the answer"""
+    if req[0] == 'sh':
+        out, rc = sh(cam, req[1])
+        return {'out': out, 'rc': rc}
+    if req[0] == 'pull':
+        with open(req[2], 'wb') as f: b.readFile(req[1], f)
+        return {'ok': '%d bytes to %s' % (os.path.getsize(req[2]), req[2])}
+    if req[0] == 'push':
+        with open(req[1], 'rb') as f: b.writeFile(req[2], f)
+        return {'ok': '%d bytes to %s' % (os.path.getsize(req[1]), req[2])}
+    if req[0] == 'shot' and req[1] == '--android':
+        out, rc = sh(cam, 'rm -f %s; %s' % (SHOT_REMOTE, SHOT))
+        if rc: raise Exception('screencap: rc %d %s' % (rc, out))
+        with open(req[2], 'wb') as f: b.readFile(SHOT_REMOTE, f)
+        sh(cam, 'rm -f ' + SHOT_REMOTE)
+        return {'ok': '%d bytes to %s' % (os.path.getsize(req[2]), req[2])}
+    if req[0] == 'shot':
+        local = req[1:]
+        remote = SHOT3_REMOTE if len(local) == 3 else [SHOT_REMOTE]
+        out, rc = sh(cam, 'rm -f %s; %s %s' % (' '.join(remote), HELPER, ' '.join(remote)))
+        try:
+            if rc or 'written' not in out: raise Exception('screenshot: rc %d %s' % (rc, out.strip()))
+            for r, l in zip(remote, local):
+                with open(l, 'wb') as f: b.readFile(r, f)
+        finally:
+            sh(cam, 'rm -f ' + ' '.join(remote))
+        return {'ok': out.strip().replace('\n', ' ') + '\n' +
+                ', '.join('%d bytes to %s' % (os.path.getsize(l), l) for l in local)}
+    return {'error': 'unknown command'}
 
 
 def _chunk(t, d):
@@ -302,7 +438,10 @@ def client(args):
     if args[0] == 'push':
         args = [args[0], os.path.abspath(args[1]), args[2]]
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.connect(SOCK)
+    try:
+        s.connect(SOCK)
+    except OSError:
+        sys.exit('no camsh serve running (%s)' % SOCK)
     s.sendall((json.dumps(args) + '\n').encode())
     res = json.loads(s.makefile().readline())
     if 'out' in res:
@@ -321,7 +460,7 @@ if __name__ == '__main__':
     if a in (['--help'], ['-h']):
         print(__doc__)
         sys.exit(0)
-    usage = {'serve': 0, 'sh': 1, 'pull': 2, 'push': 2, 'shot': 1, 'quit': 0}
+    usage = {'serve': 0, 'sh': 1, 'pull': 2, 'push': 2, 'shot': 1, 'quit': 0, 'status': 0}
     shot = a[:1] == ['shot'] and (len(a) in (2, 4) and '--android' not in a or len(a) == 3 and a[1] == '--android')
     if not a or a[0] not in usage or (len(a) != usage[a[0]] + 1 and a != ['serve', '--updater'] and not shot) \
             or (a[0] == 'shot' and not shot):

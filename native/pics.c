@@ -692,7 +692,8 @@ static const struct h24p { int f; u32 off; u8 n, kind, old[4], nw[4]; } h24ps[] 
      *    the list's, which it goes on reading later) and makes the stat from that with Sony's own code; the list
      *    takes a long name as "" instead of writing a stray zero up to ~255 bytes past its 13-byte field (Sony's,
      *    with long names on the card); rename takes a long new name, and a new path in another directory gets
-     *    EXDEV (mv then copies and deletes; Sony's renamed the file in its own directory under the new name).
+     *    EXDEV (mv then copies and deletes; Sony's renamed the file in its own directory under the new name);
+     *    mkdir says a path over Fsys_Mkdir's 60 characters is too long (Sony's: "no such file").
      *    Code in longnames-fufsys.S, in the zeros past the end of the file in its last code page (0x7d2c).
      * Creating, renaming and removing long names works as well (PrFILE2 underneath knows them). Our code first,
      * then the calls to it, then the tables (the bound before what it bounds); Sony's back the other way round.
@@ -754,7 +755,7 @@ static const struct h24p { int f; u32 off; u8 n, kind, old[4], nw[4]; } h24ps[] 
     {25, 0x7d54u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0xfc, 0xf7, 0x50, 0xf8}},
     {25, 0x7d58u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x10, 0xb1, 0x05, 0x46}},
     {25, 0x7d5cu, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0xfd, 0xf7, 0x70, 0xbc}},
-    {25, 0x7d60u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x2e, 0x4c, 0x7c, 0x44}},
+    {25, 0x7d60u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x3b, 0x4c, 0x7c, 0x44}},
     {25, 0x7d64u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x08, 0x22, 0x1d, 0xf8}},
     {25, 0x7d68u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x02, 0x00, 0xa0, 0x54}},
     {25, 0x7d6cu, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x01, 0x32, 0x27, 0x2a}},
@@ -801,7 +802,20 @@ static const struct h24p { int f; u32 off; u8 n, kind, old[4], nw[4]; } h24ps[] 
     {25, 0x7e10u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0xff, 0xf7, 0xed, 0xff}},
     {25, 0x7e14u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x07, 0xf1, 0xdc, 0x01}},
     {25, 0x7e18u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x01, 0x44, 0x01, 0xbd}},
-    {25, 0x7e1cu, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0xb2, 0x32, 0x01, 0x00}},
+    {25, 0x7e1cu, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x10, 0xb5, 0xfb, 0xf7}},
+    {25, 0x7e20u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0xec, 0xeb, 0x40, 0xf2}},
+    {25, 0x7e24u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x41, 0x01, 0xc8, 0xf2}},
+    {25, 0x7e28u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x00, 0x01, 0x88, 0x42}},
+    {25, 0x7e2cu, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x0e, 0xd1, 0x04, 0x46}},
+    {25, 0x7e30u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x07, 0xf1, 0x4c, 0x00}},
+    {25, 0x7e34u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0xfb, 0xf7, 0x28, 0xeb}},
+    {25, 0x7e38u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x3c, 0x28, 0x20, 0x46}},
+    {25, 0x7e3cu, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x06, 0xd9, 0x6f, 0xf0}},
+    {25, 0x7e40u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x23, 0x00, 0xbd, 0xe8}},
+    {25, 0x7e44u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x10, 0x40, 0x1e, 0xf1}},
+    {25, 0x7e48u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x04, 0x0e, 0x70, 0x47}},
+    {25, 0x7e4cu, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0x10, 0xbd, 0x00, 0xbf}},
+    {25, 0x7e50u, 4, LFN, {0x00, 0x00, 0x00, 0x00}, {0xb2, 0x32, 0x01, 0x00}},
     /* FuFsys: the converter bound */
     {23, 0x3e80u, 4, LFN, {0x41, 0x28, 0x8c, 0xbf}, {0x41, 0x28, 0x88, 0xbf}},
     {23, 0x3e84u, 4, LFN, {0x6f, 0xf0, 0x23, 0x05}, {0x00, 0xf0, 0xf9, 0xb8}},
@@ -823,6 +837,8 @@ static const struct h24p { int f; u32 off; u8 n, kind, old[4], nw[4]; } h24ps[] 
     {18, 0x4cb8u, 4, LFN, {0xff, 0xf7, 0xb3, 0xf9}, {0x03, 0xf0, 0x75, 0xf8}},
     /* FuFsys: 4d20 */
     {18, 0x4d20u, 4, LFN, {0x07, 0xf5, 0xa0, 0x71}, {0x03, 0xf0, 0x73, 0xf8}},
+    /* FuFsys: 4ebc */
+    {18, 0x4ebcu, 4, LFN, {0xfe, 0xf7, 0x9c, 0xeb}, {0x02, 0xf0, 0xae, 0xff}},
     /* FuFsys: 504c */
     {19, 0x504cu, 4, LFN, {0xfe, 0xf7, 0xe9, 0xff}, {0x02, 0xf0, 0x6e, 0xfe}},
     /* The NFC tag: a link (A7HACKS.INI's nfc = URL). The camera's NFC chip (Sony's NFC Dynamic Tag, "FeliCa
@@ -860,6 +876,11 @@ static int h24fsgrp;
 /* is q (n bytes) ours for place P: its new bytes, for PKL any colour word (top byte 0: Sony's is a backup id,
  * 0x01......), for TZL any offset word (low half 1), for FUL any word but Sony's, or for IRIS_S 1..4 digits
  * padded with NULs */
+/* the feature a kind belongs to (its places go in together, see clock24) */
+static int h24grp(int k) {
+    return k == H24 ? 0 : k == LAY ? 1 : (k == IRIS_T || k == IRIS_S || k == IRIS_W) ? 2 : (k == PKC || k == PKL) ? 3
+         : (k == TZC || k == TZL) ? 4 : (k == NFC || k == NFCD) ? 5 : (k == FUC || k == FUL) ? 6 : 7;
+}
 static int h24ours(const struct h24p *P, const u8 *q) {
     if (P->kind == PKL) return q[3] == 0;
     if (P->kind == TZL) return q[0] == 1 && q[1] == 0;
@@ -922,6 +943,14 @@ static int clock24(int on) {
         }
         ok[f] = good && pfnv(b, 4096) == F->hash;
     }
+    /* A feature's words go in only if every page it touches is one we know: a call in one page may lead to code in
+     * another (a cave), and a page left alone (bytes we don't know: an older build's code, say) must not leave a
+     * call to code that isn't there (2026-12-16: the mkdir call went in while the cave page was refused). Else
+     * all of that feature's words are Sony's (where their page is one we know). */
+    int gok[8];
+    for (int g = 0; g < 8; g++) gok[g] = 1;
+    for (int k = 0; k < NH24P; k++)
+        if (FSKIND(h24ps[k].kind) == h24fsgrp && !ok[h24ps[k].f]) gok[h24grp(h24ps[k].kind)] = 0;
     /* what each place should hold */
     int n = 0, bad = 0; u32 h24c = 0, layc = 0;
     /* Sony's back first, last place first (the template before its string); then ours, in order (the string
@@ -940,6 +969,7 @@ static int clock24(int on) {
                      : FSKIND(P->kind) ? (on && tzon && (sw & SW_FS))
                      : (P->kind == NFC || P->kind == NFCD) ? (on && (sw & SW_NFC))
                      : (on && (sw & SW_LENS) && irison);
+            if (mine && !gok[h24grp(P->kind)]) { mine = 0; bad = -2; }   /* a page of its feature isn't one we know */
             if (mine != pass) continue;
             if (!ok[P->f]) { bad = -2; continue; }        /* not the library we know: leave it */
             const u8 *want = !mine ? P->old : P->kind == PKL ? pkw : P->kind == TZL ? tzw : P->kind == FUL ? fuw

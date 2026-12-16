@@ -140,6 +140,31 @@ rnew:					@ bl from 0x4d20 (add.w r1, r7, #0x140): r1 = the new name
 	add.w	r1, r7, #0xdc
 	add	r1, r0
 	pop	{r0, pc}
+@ ---- mkdir (0x4e62): "too long" said as such ----
+@ Fsys_Mkdir refuses a path over 62 characters as written for Fsys ("A:\..."; seen from Linux: a new directory's
+@ path over 60), as "invalid path" (0x80000041), which FuFsys says as ENOENT, as for a character that can't be in
+@ a name. Ours: that answer for a path over 60 characters (the converted one, r7+0x4c) is -36 (ENAMETOOLONG),
+@ returned past Sony's mapping of Fsys's answers (bl 0x3df8 at 0x4ec0).
+	.globl mkd
+	.thumb_func
+mkd:					@ bl from 0x4ebc (blx Fsys_Mkdir): r0 = the whole path
+	push	{r4, lr}
+	blx	Fsys_Mkdir
+	movw	r1, #0x41
+	movt	r1, #0x8000
+	cmp	r0, r1
+	bne	9f
+	mov	r4, r0
+	add.w	r0, r7, #0x4c
+	blx	strlen
+	cmp	r0, #60
+	mov	r0, r4
+	bls	9f
+	mvn	r0, #35			@ -36
+	pop	{r4, lr}
+	adds	lr, lr, #4
+	bx	lr
+9:	pop	{r4, pc}
 	.p2align 2
 foundoff: .word	found - (gpc + 4)
 
@@ -160,6 +185,8 @@ foundoff: .word	found - (gpc + 4)
 	bl	rname
 	.section .s4d20,"ax"
 	bl	rnew
+	.section .s4ebc,"ax"
+	bl	mkd
 
 @ ---- Sony's (not written) ----
 	.section .t3274,"ax"
@@ -171,6 +198,9 @@ strlen:	nop
 	.section .t3574,"ax"
 	.arm
 Fsys_FindFirst: nop
+	.section .t35f8,"ax"
+	.arm
+Fsys_Mkdir: nop
 	.thumb
 	.section .t3df8,"ax"
 	.thumb_func

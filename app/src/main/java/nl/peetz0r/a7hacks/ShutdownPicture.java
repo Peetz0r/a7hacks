@@ -15,10 +15,10 @@ import java.io.OutputStream;
  * The shutdown screen's picture (A7HACKS.INI shutdown): SHUTDOWN.PNG in the root of the SD card, made into what the
  * OSD loop (liba7hacks.so --osd-loop) paints into Sony's OSD at a switch-off: 640 x 480 RGBA4444, the OSD's own
  * format. A picture of another size is scaled to fit, centred, black around it; its own transparency stays (the
- * live view shows through there). Written to /mnt/wv_cache (RAM, see OsdGlyphs; /android/mnt/wv_cache to the
+ * helper blends it over Sony's OSD as it was at the switch-off; under both, the live view). Written to /mnt/wv_cache (RAM, see OsdGlyphs; /android/mnt/wv_cache to the
  * helper): "A7SD", then 640 x 480 pixels, 16 bits each, little endian, R G B A from the top nibble down, rows top
- * down. SHUTDOWN.GIF (animated) goes before SHUTDOWN.PNG: "A7SA", the frame count and each frame's time, then
- * the frames (see gif). Without either the file goes, and the loop has nothing to show.
+ * down. SHUTDOWN.GIF (animated) goes before SHUTDOWN.PNG: "A7SG" and the GIF as it is, decoded by the helper
+ * (see gif). Without either the file goes, and the loop has nothing to show.
  */
 final class ShutdownPicture {
     private ShutdownPicture() {}
@@ -33,10 +33,11 @@ final class ShutdownPicture {
     /** The card's picture (sd: its root) isn't what FILE was made from: update() would write it anew. The OSD loop
      *  has FILE mapped, so its room only comes back when the loop ends: stop it first. */
     static boolean needed(File sd) {
+        if (!FILE.exists()) return false;  // nothing mapped (and a picture that couldn't be read doesn't restart it)
         String name = find(sd);
-        if (name == null) return made != null || FILE.exists();
+        if (name == null) return true;
         File f = new File(sd, name);
-        return !(name + " " + f.length() + " " + f.lastModified()).equals(made) || !FILE.exists();
+        return !(name + " " + f.length() + " " + f.lastModified()).equals(made);
     }
 
     /** SHUTDOWN.GIF's name as it is on the card, else SHUTDOWN.PNG's, else null */
@@ -47,13 +48,18 @@ final class ShutdownPicture {
         return null;
     }
 
-    /** the room FILE may take: what /mnt/wv_cache has free (counting FILE as gone), less a quarter of it, at least 4 MB,
-     *  kept free (it is the WebView scratch of Sony's Wi-Fi apps too, and has the Univers glyphs) */
+    /** the room FILE may take: at most MAX_BYTES (it is RAM that nothing else can use: /mnt/wv_cache is a tmpfs, and
+     *  the camera has no swap; 24 MB of frames left too little for the camera's code and made its UI slow,
+     *  2026-12-16), and no more than /mnt/wv_cache has free (counting FILE as gone) less a quarter of it (it is the
+     *  WebView scratch of Sony's Wi-Fi apps too, and has the Univers glyphs) */
     private static long budget(long old) {
         android.os.StatFs st = new android.os.StatFs(FILE.getParent());
         long bs = st.getBlockSize(), total = (long) st.getBlockCount() * bs, free = (long) st.getAvailableBlocks() * bs + old;
-        return free - Math.max(4L << 20, total / 4);
+        return Math.min(MAX_BYTES, free - Math.max(4L << 20, total / 4));
     }
+
+    /** the most FILE may take (a GIF as it is, see gif) */
+    static final long MAX_BYTES = 4L << 20;
 
     /** The file from the card's SHUTDOWN.GIF, else SHUTDOWN.PNG (sd: the card's root). Returns a line for the log
      *  when something changed ("SHUTDOWN.PNG, 640x480", "no SHUTDOWN.PNG or SHUTDOWN.GIF on the SD card", or what
@@ -132,95 +138,39 @@ final class ShutdownPicture {
         return done(name + ", " + w + "x" + h);
     }
 
-    /** an animation: "A7SA", the number of frames and each one's time (32 bits, little endian, ms), then the frames'
-     *  pixels; at most MAX_FRAMES, and only what fits in ROOM bytes: then every k-th frame (the time stays). Android's Movie draws the frames, at the times the GIF's
-     *  own frame delays say (GifDelays). */
+    /** an animation: "A7SG", then SHUTDOWN.GIF as it is: the OSD loop decodes each frame when it is due (as GifDecoder
+     *  does; it was checked with that here first). At most MAX_PIXELS (the helper's picture buffers) and MAX_FRAMES. */
     private static String gif(File f, String name, long room) throws IOException {
+        if (f.length() + 4 > room) return name + ": too big (" + f.length() / 1024 + " KB; at most " + (room - 4) / 1024 + " KB)";
         byte[] data = readAll(f);
-        int[] all = gifDelays(data);
-        // as many frames as there is room for: every k-th, each taking the time of the ones left out
-        int fit = (int) Math.min(MAX_FRAMES, (room - 8) / (W * H * 2 + 4));
-        if (fit < 1) return name + ": not enough room in " + FILE.getParent();
-        int k = (all.length + fit - 1) / fit;
-        int[] delays = new int[(all.length + k - 1) / k];
-        for (int i = 0; i < all.length; i++) delays[i / k] += all[i];
-        android.graphics.Movie m = android.graphics.Movie.decodeByteArray(data, 0, data.length);
-        if (m == null || m.width() <= 0 || m.height() <= 0 || delays.length == 0) { FILE.delete(); return name + ": can't read it"; }
-        int n = delays.length;
-        Bitmap dst = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(dst);
-        float s = Math.min((float) W / m.width(), (float) H / m.height());
-        float dx = (W - m.width() * s) / 2, dy = (H - m.height() * s) / 2;
-        byte[] buf = new byte[W * H * 2];
-        int[] px = new int[W * H];
-        OutputStream out = open();
-        int t = 0, total = 0;
+        int[] sz = GifDecoder.size(data);
+        if (sz == null || sz[0] <= 0 || sz[1] <= 0) { FILE.delete(); return name + ": not a GIF"; }
+        if ((long) sz[0] * sz[1] > MAX_PIXELS || sz[0] > 4096 || sz[1] > 4096)
+            return name + ": " + sz[0] + "x" + sz[1] + " is too big (at most " + MAX_PIXELS + " pixels, e.g. 640x480)";
+        final int[] total = {0};
+        int n;
         try {
-            out.write(new byte[] {'A', '7', 'S', 'A'});
-            le32(out, n);
-            for (int i = 0; i < n; i++) { le32(out, delays[i]); total += delays[i]; }
-            for (int i = 0; i < n; i++) {
-                c.drawColor(0xff000000, android.graphics.PorterDuff.Mode.SRC);
-                m.setTime(t);
-                c.save();
-                c.translate(dx, dy);
-                c.scale(s, s);
-                m.draw(c, 0, 0);
-                c.restore();
-                frame(out, dst, buf, px);
-                t += delays[i];               // (frame i*k of the GIF's: the time of the ones before it)
-            }
+            n = GifDecoder.decode(data, new GifDecoder.Sink() {
+                public void frame(int i, int[] argb, int w, int h, int delay) { total[0] += delay; }
+            });
+        } catch (IOException e) {
+            return name + ": can't read it (" + e.getMessage() + ")";
+        }
+        if (n > MAX_FRAMES) return name + ": " + n + " frames, at most " + MAX_FRAMES;
+        OutputStream out = open();
+        try {
+            out.write(new byte[] {'A', '7', 'S', 'G'});
+            out.write(data);
         } finally {
             out.close();
         }
-        dst.recycle();
-        return done(name + ", " + m.width() + "x" + m.height() + ", " + all.length + " frames, " + total / 1000.0 + " s"
-            + (k > 1 ? " (every " + k + (k == 2 ? "nd" : k == 3 ? "rd" : "th") + " frame: room for " + fit + ")" : ""));
-    }
-
-    /** the GIF's frame delays in ms, one per image (its Graphic Control Extensions; 0 or 10 ms count as 100, as in
-     *  browsers) */
-    static int[] gifDelays(byte[] d) {
-        java.util.ArrayList<Integer> l = new java.util.ArrayList<Integer>();
-        if (d.length < 13 || d[0] != 'G' || d[1] != 'I' || d[2] != 'F') return new int[0];
-        int i = 13, delay = 100;
-        if ((d[10] & 0x80) != 0) i += 3 << ((d[10] & 7) + 1);
-        while (i < d.length) {
-            int b = d[i++] & 255;
-            if (b == 0x21 && i < d.length) {                  // an extension: a Graphic Control one has the delay
-                int label = d[i++] & 255;
-                if (label == 0xf9 && i + 4 < d.length && (d[i] & 255) >= 4) {
-                    int cs = (d[i + 2] & 255) | (d[i + 3] & 255) << 8;
-                    delay = cs <= 1 ? 100 : cs * 10;
-                }
-                i = skipBlocks(d, i);
-            } else if (b == 0x2c) {                           // an image: its descriptor, colour table, data
-                if (i + 9 > d.length) break;
-                int flags = d[i + 8] & 255;
-                i += 9;
-                if ((flags & 0x80) != 0) i += 3 << ((flags & 7) + 1);
-                i = skipBlocks(d, i + 1);
-                l.add(delay);
-                delay = 100;
-            } else break;                                     // 0x3b: the end (or something broken)
-        }
-        int[] r = new int[l.size()];
-        for (int k = 0; k < r.length; k++) r[k] = l.get(k);
-        return r;
-    }
-
-    private static int skipBlocks(byte[] d, int i) {
-        while (i < d.length) {
-            int n = d[i++] & 255;
-            if (n == 0) break;
-            i += n;
-        }
-        return i;
+        return done(name + ", " + sz[0] + "x" + sz[1] + ", " + n + " frames, " + total[0] / 1000.0 + " s, "
+            + data.length / 1024 + " KB");
     }
 
     static final String GIF = "SHUTDOWN.GIF";
-    /** the most frames kept (600 KB each, in RAM) */
-    static final int MAX_FRAMES = 100;
+    /** the most frames, the most pixels in a GIF (what the helper has room for: SDMAXFR, SDMAXPX) */
+    static final int MAX_FRAMES = 4096, MAX_PIXELS = 640 * 480 * 2;
 
     private static OutputStream open() throws IOException {
         return new java.io.BufferedOutputStream(new FileOutputStream(new File(FILE.getPath() + ".t")), 65536);
@@ -246,9 +196,6 @@ final class ShutdownPicture {
         out.write(buf);
     }
 
-    private static void le32(OutputStream o, int v) throws IOException {
-        o.write(v & 255); o.write(v >> 8 & 255); o.write(v >> 16 & 255); o.write(v >>> 24);
-    }
 
     private static byte[] readAll(File f) throws IOException {
         java.io.InputStream in = new java.io.FileInputStream(f);

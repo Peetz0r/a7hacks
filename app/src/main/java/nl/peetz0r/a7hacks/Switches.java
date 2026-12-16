@@ -17,7 +17,7 @@ import java.util.Map;
  *   peaking     focus peaking: the colour "Custom" instead of Yellow: off, the colour as RRGGBB (hex, as
  *               the settings' picker shows it; FFFF00 is Sony's Yellow itself), or accent (the default): the
  *               accent colour (accentcolor's hue; Sony's orange while accentcolor is off)
- *   filesystem  SD card: file names in any case, the files' offset from UTC
+ *   filesystem  SD card: file names in any case, long file names, the files' offset from UTC
  *   nfc         the NFC tag: off, or a link (https://example.org/, tel:..., mailto:..., at most 250 characters,
  *               no spaces) that phones open, instead of the Wi-Fi details for Sony's PlayMemories app (NFC only
  *               works while airplane mode is off)

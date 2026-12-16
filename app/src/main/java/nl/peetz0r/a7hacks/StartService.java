@@ -229,19 +229,22 @@ public class StartService extends Service {
         return true;
     }
 
-    /** The file system loop's status, for the log: "SD card: file names in any case; files' times with their
-     *  offset from UTC (+60 min)". */
+    /** The file system loop's status, for the log: "SD card: file names in any case; long file names; files'
+     *  times with their offset from UTC (+60 min)". */
     static String fsText(String s) {
         if (!s.startsWith("on")) return "SD card file system: " + s;
-        String names = "file names in capitals only", times = "files' times without their offset from UTC";
+        String names = "file names in capitals only", times = "files' times without their offset from UTC",
+            lfn = "8.3 file names only";
         for (String w : s.split(" ")) {
             if (w.equals("l")) names = "file names in any case";
             else if (w.startsWith("lerr")) names += " (" + w + ")";
+            else if (w.equals("n")) lfn = "long file names";
+            else if (w.startsWith("nerr")) lfn += " (" + w + ")";
             else if (w.equals("znone")) times += " (the camera's clock isn't set)";
             else if (w.startsWith("zerr")) times += " (" + w + ")";
             else if (w.startsWith("z")) times = "files' times with their offset from UTC (" + w.substring(1) + " min)";
         }
-        return "SD card: " + names + "; " + times;
+        return "SD card: " + names + "; " + lfn + "; " + times;
     }
 
     /** Summer time on a thread of its own: reading the tzdata takes the camera some 17 s, and nothing else needs to

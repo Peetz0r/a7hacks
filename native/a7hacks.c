@@ -69,8 +69,8 @@
  * the patcher writes, so nothing is left half written.
  *
  * File system: --fs-patcher runs forever as well, on its own and first (the app reads A7HACKS.INI after its first
- * pass): the SD card's file names are found in any case, and files on an exFAT card get the camera's offset from
- * UTC in their times. Status in /android/dev/a7hacks.fs; --fs-restore puts the camera's own back (see "the file
+ * pass): the SD card's file names are found in any case, long file names work, and files on an exFAT card get the
+ * camera's offset from UTC in their times. Status in /android/dev/a7hacks.fs; --fs-restore puts the camera's own back (see "the file
  * system patches" below).
  *
  * Static, no libc; the app's Gradle build makes it (task buildHelper, into app/build/helper/armeabi) with
@@ -315,7 +315,7 @@ static void exstatus(const char *s) { statusto(EXSTATUS, EXSTATUS ".t", s); }
  *               the menu label "Manual Focal Length" (--label-patcher); the app: the lens info for the EXIF
  *   displevel   DISP's Level with the histogram (LAY)
  *   peaking     focus peaking's Custom colour (PKC, PKL, the label "Custom")
- *   filesystem  SD card file names in any case, the files' offset from UTC (--fs-patcher)
+ *   filesystem  SD card file names in any case, long file names, the files' offset from UTC (--fs-patcher)
  *   nfc         the NFC tag: a link (nfc=URL, nfcbuild) instead of the Wi-Fi details for Sony's PlayMemories
  *               app (pics.c clock24, NFC, NFCD; NFC only works while airplane mode is off)
  *   osd         our own things on Sony's OSD, the clock (--osd-loop; the app starts it while osd or shutdown is on)
@@ -2256,7 +2256,8 @@ static void tzupdate(void) {
 #define FU_SLOT_STRCMP 0xf5ecu          /* FuFsys vaddr of the slot */
 #define LIBC_STRCMP 0x5c1d5u            /* libc-2.11.2.so, Thumb */
 #define LIBC_STRCASECMP 0x5e269u
-static int filepage(const char *path, u32 size, u32 page, u32 hash) {
+/* the first n bytes of page PAGE of file PATH (SIZE bytes) hash to HASH (n: 4096, or less where ours may follow) */
+static int filepage(const char *path, u32 size, u32 page, u32 n, u32 hash) {
     int h = sc(SYS_OPEN, (long)path, 0, 0, 0, 0);
     if (h < 0) return 0;
     unsigned long long end = 0;
@@ -2264,17 +2265,17 @@ static int filepage(const char *path, u32 size, u32 page, u32 hash) {
     long a = ok ? sc6(SYS_MMAP2, 0, 4096, 1 /* PROT_READ */, 1 /* MAP_SHARED */, h, (long)(page >> 12)) : -1;
     sc(SYS_CLOSE, h, 0, 0, 0, 0);
     if (!ok || (unsigned long)a >= (unsigned long)-4095L) return 0;
-    ok = pfnv((const u8 *)a, 4096) == hash;
+    ok = pfnv((const u8 *)a, n) == hash;
     sc(SYS_MUNMAP, a, 4096, 0, 0, 0);
     return ok;
 }
 static int fucase(int on) {
     static int known = -1;              /* the files are on the camera's read-only root: checked once */
     fuin = 0;
-    if (known < 0) known = filepage("/usr/lib/libInfraFuFsys.so", 32044u, 0x3000u, 0xebcef20au)
-                        && filepage("/usr/lib/libInfraFuFsys.so", 32044u, 0x7000u, 0x0b11fa97u)   /* past the end: zeros */
-                        && filepage("/lib/libc-2.11.2.so", 976084u, 0x5c000u, 0x9e9a051eu)
-                        && filepage("/lib/libc-2.11.2.so", 976084u, 0x5e000u, 0x2835875eu);
+    if (known < 0) known = filepage("/usr/lib/libInfraFuFsys.so", 32044u, 0x3000u, 0x0e80u, 0xe73430a3u)  /* up to the long names' words */
+                        && filepage("/usr/lib/libInfraFuFsys.so", 32044u, 0x7000u, 0x0d2cu, 0xcc679267u)  /* up to the end of the file */
+                        && filepage("/lib/libc-2.11.2.so", 976084u, 0x5c000u, 4096u, 0x9e9a051eu)
+                        && filepage("/lib/libc-2.11.2.so", 976084u, 0x5e000u, 4096u, 0x2835875eu);
     if (!known) return -2;
     findprocs(0);
     if (!np_) return -1;
@@ -2474,11 +2475,12 @@ static int font(int on) {
  *  - file names in any case (fucase: FuFsys's strcmp slot -> strcasecmp);
  *  - files' times on an exFAT card with the camera's offset from UTC (pics.c, kinds TZC and TZL, the offset word
  *    from udate: time zone plus summer time, so a summer time switch is followed within ~10 s), and FuFsys
- *    turning the card's local times into Linux's UTC and back with that same offset (kinds FUC, FUL; any card).
+ *    turning the card's local times into Linux's UTC and back with that same offset (kinds FUC, FUL; any card);
+ *  - long file names (pics.c, kind LFN: both 8.3 path parsers, bounded, and FuFsys's lookup).
  * Light, at normal priority for its first pass (everything else at start-up waits for it), then every 10 s at
  * nice 19: the offset, and that both are still in (once a second until both are). Status (after each pass, to
- * /android/dev/a7hacks.fs): on [l | lerrN] [z+M | z-M | znone | zerrN] (l: names in any case; z: the files'
- * offset in minutes east of UTC; znone: the camera's clock isn't set, so Sony's "offset unknown" stays; N: why
+ * /android/dev/a7hacks.fs): on [l | lerrN] [z+M | z-M | znone | zerrN] [n | nerrN] (l: names in any case; z: the
+ * files' offset in minutes east of UTC; n: long names; znone: the camera's clock isn't set, so Sony's "offset unknown" stays; N: why
  * not: 1 the UI process not found, 2 a file isn't the one we know, 3 memory, 4 the place holds something else) | off [partly] | error ...; --fs-restore puts Sony's back. A stop (SIGTERM) is held off while it
  * writes. */
 static void fsstatus(const char *s) { statusto(FSSTATUS, FSSTATUS ".t", s); }
@@ -2489,7 +2491,9 @@ static int fsreport(char *st, int t, int c) {
     if (tzinon) { k = scat(st, k, tzin < 0 ? " z-" : " z+"); k = scatn(st, k, (u32)(tzin < 0 ? -tzin : tzin)); }
     else if (!tzon) k = scat(st, k, " znone");
     else { k = scat(st, k, " zerr"); k = scatn(st, k, (u32)(t < 0 ? -t : 1)); }
-    return fuin && (tzinon || !tzon);
+    if (lfnin) k = scat(st, k, " n");
+    else { k = scat(st, k, " nerr"); k = scatn(st, k, (u32)(t < 0 ? -t : 1)); }
+    return fuin && (tzinon || !tzon) && lfnin;
 }
 static int fspatch(int on) {
     swread();
@@ -4660,8 +4664,9 @@ static const char usage[] =
     "                                                next start of the camera)\n"
     "  liba7hacks.so --android-font [--off]          test: Comic in Android's fonts only (Univers, Roboto Bold, the\n"
     "                                                icons), held until stopped (--off: Sony's back, from flash)\n"
-    "  liba7hacks.so --fs-patcher                   run forever: SD card file names in any case, files' UTC offset\n"
-    "  liba7hacks.so --fs-restore                    those two: put the camera's own back\n"
+    "  liba7hacks.so --fs-patcher                   run forever: SD card file names in any case, long file names,\n"
+    "                                                files' UTC offset\n"
+    "  liba7hacks.so --fs-restore                    those three: put the camera's own back\n"
     "  liba7hacks.so --set-clock                     Linux's clock: set it from the camera's own (see the source)\n"
     "  liba7hacks.so --version                       when this helper was built (UTC)\n"
     "  liba7hacks.so --help                          this text\n"

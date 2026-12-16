@@ -203,9 +203,10 @@ public class Starter {
 
     /**
      * File system: "liba7hacks.so --fs-patcher" runs as a root loop of its own, started before A7HACKS.INI is read:
-     * the SD card's file names are found in any case (so a7hacks.ini, as a PC may save it, is found), and files on
-     * an exFAT card get the camera's offset from UTC in their times. Its status, in /dev/a7hacks.fs after each pass:
-     * "on l z+60" (names in any case; offset +60 minutes), with "lerrN" / "zerrN" / "znone" for what isn't in.
+     * the SD card's file names are found in any case (so a7hacks.ini, as a PC may save it, is found), long file
+     * names work, and files on an exFAT card get the camera's offset from UTC in their times. Its status, in
+     * /dev/a7hacks.fs after each pass: "on l z+60 n" (names in any case; offset +60 minutes; long names), with
+     * "lerrN" / "zerrN" / "znone" / "nerrN" for what isn't in.
      */
     static final File FS_STATUS = new File("/dev/a7hacks.fs");
 

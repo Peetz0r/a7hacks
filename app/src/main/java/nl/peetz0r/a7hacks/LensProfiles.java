@@ -31,7 +31,7 @@ import java.util.TreeMap;
  *   manuallens = on     # manual lens: EXIF lens info, ISO AUTO, the focal length for F--, "Manual Focal Length"
  *   displevel = on      # DISP's Level with the histogram
  *   peaking = accent    # focus peaking's "Custom" colour instead of Yellow: the accent colour, or RRGGBB
- *   filesystem = on     # SD card: file names in any case, files' offset from UTC
+ *   filesystem = on     # SD card: file names in any case, long names, files' offset from UTC
  *   nfc = https://example.org/   # the NFC tag: this link instead of Sony's Wi-Fi details (airplane mode off)
  *
  * A change takes effect when the card goes back in (or at Restart); the pictures (font, accentcolor) only fully once the

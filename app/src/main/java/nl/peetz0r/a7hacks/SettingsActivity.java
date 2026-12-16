@@ -540,6 +540,8 @@ public class SettingsActivity extends Activity {
     /** A list to choose from, looking like a Holo spinner. Not a Spinner: its drop-down list is a window of its own
      *  that no key of ours reaches, so MENU wouldn't close it, and its highlight is drawn unevenly on the camera.
      *  This one opens a drop-down list of our own (ListPopupWindow) which MENU and the half-press close. */
+    private final List<Picker> pickers = new ArrayList<Picker>();    // every Picker (for wheel 2)
+
     private final class Picker {
         final Button button = new Button(SettingsActivity.this, null, android.R.attr.spinnerStyle);
         List<String> items = new ArrayList<String>();
@@ -548,6 +550,7 @@ public class SettingsActivity extends Activity {
         CheckBox owner;                      // the checkbox it can only be used with, if any
 
         Picker() {
+            pickers.add(this);
             Fonts.comic(button, false);
             button.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
             button.setSingleLine(true);
@@ -771,6 +774,17 @@ public class SettingsActivity extends Activity {
      *  down, they would otherwise move the focus to whatever lies that way once the slider can't go further. */
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        // the control wheels and C1 (Navigation.wheel): wheel 1 moves between the settings and Save, round (step:
+        // never a change), wheel 2 changes the one there is (a slider, a drop-down list; never moves), wheel 3 does
+        // nothing for now; C1 goes to Save (without saving). Clockwise is down and on.
+        int w = Navigation.wheel(e.getScanCode());
+        if (w != 0 || e.getScanCode() == Navigation.C1) {
+            if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
+            if (e.getScanCode() == Navigation.C1) apply.requestFocus();
+            else if (Math.abs(w) == 1) step(w > 0 ? 1 : -1);
+            else if (Math.abs(w) == 2) change(getCurrentFocus(), w > 0 ? 1 : -1);
+            return true;
+        }
         if (e.getAction() == KeyEvent.ACTION_DOWN) {
             int k = e.getKeyCode();
             View cur = getCurrentFocus();
@@ -787,6 +801,41 @@ public class SettingsActivity extends Activity {
             }
         }
         return super.dispatchKeyEvent(e);
+    }
+
+    /** wheel 1: the next setting (DIR 1) or the one before (-1), in a ring: every one on the page that can take the
+     *  focus now, in order (top down, left to right in a row), then Save, then the first again (from Cancel: as from
+     *  Save). Never changes anything. */
+    private void step(int dir) {
+        ArrayList<View> ring = new ArrayList<View>();
+        for (View v : content.getFocusables(View.FOCUS_FORWARD)) if (v.isEnabled() && v.isShown()) ring.add(v);
+        ring.add(apply);
+        View cur = getCurrentFocus();
+        int i = ring.indexOf(cur == cancel ? apply : cur);
+        int n = ring.size();
+        int to = i < 0 ? (dir > 0 ? 0 : n - 1) : ((i + dir) % n + n) % n;
+        View v = ring.get(to);
+        if (v.requestFocus() && v != apply) v.requestRectangleOnScreen(new android.graphics.Rect(0, 0, v.getWidth(), v.getHeight()));
+    }
+
+    /** wheel 2 on view V: a slider a step (as left and right do, but at its end it stays: never on to another
+     *  setting), a drop-down list the next or previous item (without opening it); anything else: nothing */
+    private void change(View v, int dir) {
+        if (v == null || !v.isEnabled()) return;
+        if (v instanceof SeekBar) {
+            int k = dir > 0 ? KeyEvent.KEYCODE_DPAD_RIGHT : KeyEvent.KEYCODE_DPAD_LEFT;
+            v.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, k));
+            v.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, k));
+            return;
+        }
+        for (Picker p : pickers)
+            if (p.button == v) {
+                int i = p.sel + dir;
+                if (i < 0 || i >= p.items.size()) return;
+                p.set(p.items, i);
+                if (p.changed != null) p.changed.run();
+                return;
+            }
     }
 
     /** the last view in v (depth first, from the end) that can take the focus now, or null */

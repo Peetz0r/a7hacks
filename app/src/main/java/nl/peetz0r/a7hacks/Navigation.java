@@ -18,6 +18,25 @@ public class Navigation {
         return keyCode == KeyEvent.KEYCODE_MENU;
     }
 
+    /** The camera's control wheels and C1 button: Android has no key codes for them (Sony's Generic.kl), so they come
+     *  as key 0 with these scan codes (ScalarInput's ISV_DIAL_1/2/3, ISV_KEY_CUSTOM1; seen with getevent 2026-12-16).
+     *  Each click of a wheel is a down and an up. */
+    static final int WHEEL1_CW = 525, WHEEL1_CCW = 526, WHEEL2_CW = 528, WHEEL2_CCW = 529, WHEEL3_CW = 635,
+        WHEEL3_CCW = 634, C1 = 622;
+
+    /** which wheel a scan code is (1, 2, 3), and which way: +1 clockwise, -1 the other; 0 for any other key */
+    static int wheel(int scan) {
+        switch (scan) {
+            case WHEEL1_CW: return 1;
+            case WHEEL1_CCW: return -1;
+            case WHEEL2_CW: return 2;
+            case WHEEL2_CCW: return -2;
+            case WHEEL3_CW: return 3;
+            case WHEEL3_CCW: return -3;
+            default: return 0;
+        }
+    }
+
     /** the shutter half-press: the camera reports it as key 0 with scan code 517 */
     static boolean isHalfPress(int keyCode, KeyEvent event) {
         return event.getScanCode() == 517 || keyCode == KeyEvent.KEYCODE_FOCUS;

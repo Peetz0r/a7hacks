@@ -80,13 +80,14 @@ make -j"$jobs" PROGRAMS=dropbear > make.log 2>&1 || { tail -20 make.log >&2; exi
 
 # BusyBox: every applet (native/ssh/busybox.config: Fedora's busybox-musl-static.config), for SSH shells and the
 # loop (ntpd). Built in a copy, as OpenSSH: busybox's out-of-tree build trips over itself, and the copy gets
-# Fedora's busybox-no-cbq.patch (Linux 6.x headers have no CBQ for tc). A changed source, config or patch: afresh.
-bbstamp=$(cat "$src/busybox/Makefile" "$here/busybox.config" "$here/busybox-no-cbq.patch" | cksum)
+# Fedora's busybox-no-cbq.patch (Linux 6.x headers have no CBQ for tc) and busybox-read-signal.patch (upstream's
+# 538499b65, not yet released: ^C at the prompt hung ash). A changed source, config or patch: afresh.
+bbstamp=$(cat "$src/busybox/Makefile" "$here/busybox.config" "$here"/busybox-*.patch | cksum)
 [ "$(cat "$work/busybox.stamp" 2>/dev/null)" = "$bbstamp" ] || rm -rf "$work/busybox"
 if [ ! -d "$work/busybox" ]; then
 	cp -R "$src/busybox" "$work/busybox"
 	rm -rf "$work/busybox/.git"
-	patch -s -d "$work/busybox" -p1 < "$here/busybox-no-cbq.patch"
+	for p in "$here"/busybox-*.patch; do patch -s -d "$work/busybox" -p1 < "$p"; done
 	cp "$here/busybox.config" "$work/busybox/.config"
 	echo "$bbstamp" > "$work/busybox.stamp"
 fi

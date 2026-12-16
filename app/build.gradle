@@ -165,7 +165,7 @@ def buildSsh = tasks.register('buildSsh', Exec) {
     def out = sshDir.get().dir('armeabi').asFile
     inputs.files(script, rootProject.file('native/ssh/localoptions.h'), rootProject.file('native/ssh/a7ssh.c'),
                 rootProject.file('native/ssh/devname.c'), rootProject.file('native/ssh/busybox.config'),
-                rootProject.file('native/ssh/busybox-no-cbq.patch'))
+                fileTree(rootProject.file('native/ssh')) { include 'busybox-*.patch' })
     inputs.files(fileTree(rootProject.file('native/dropbear')) { exclude '.git' })
     inputs.files(fileTree(rootProject.file('native/busybox')) { exclude '.git' })
     inputs.files(fileTree(rootProject.file('native/openssh-portable')) { exclude '.git' })

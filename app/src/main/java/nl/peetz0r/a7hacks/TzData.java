@@ -20,6 +20,9 @@ import java.util.zip.GZIPInputStream;
  * Android build un-gzips a .gz asset, so the APK holds tzdataYYYYx.tar) or one zic input file,
  * such as the tzdata.zi a tz build makes (Linux distributions ship it as /usr/share/zoneinfo/tzdata.zi).
  * Keywords may be shortened as zic allows ("R", "Ja", "lastSu"), which is how tzdata.zi is written.
+ * Read lazily: at first only an index (where each Zone and each rule set's lines are, every Link), straight from the
+ * bytes; a zone and its rules are parsed the first time they are asked for. Parsing all of it took 11 s on the
+ * camera, and its garbage made the app's screens stall (2026-12-16).
  */
 final class TzData {
     /** The files of a tzdata tarball that zic reads by default (not backzone, which only changes the past). */
@@ -34,9 +37,17 @@ final class TzData {
 
     /** "2026f", or "unknown" for a zic input file that doesn't say. */
     final String version;
+    /** the source files' bytes; where a line is: file index << 32 | offset */
+    private final List<byte[]> files = new ArrayList<byte[]>();
+    private final List<String> fileNames = new ArrayList<String>();
+    private final Map<String, Long> zoneAt = new HashMap<String, Long>();
+    private final Map<String, List<Long>> rulesAt = new HashMap<String, List<Long>>();
+    private final Map<String, String> links = new HashMap<String, String>();
+    /** zones and rule sets parsed so far */
     private final Map<String, List<Rule>> rules = new HashMap<String, List<Rule>>();
     private final Map<String, List<Era>> zones = new HashMap<String, List<Era>>();
-    private final Map<String, String> links = new HashMap<String, String>();
+    /** why the last zone asked for couldn't be read (resolve gave null), or null */
+    String error;
 
     /** One Rule line. ON: kind 0 = day d, 1 = the last weekday w, 2 = the first w on or after d, 3 = the last w on
      *  or before d. AT in seconds, with zic's suffix: 'w' wall clock, 's' standard time, 'u' UTC. */
@@ -85,7 +96,7 @@ final class TzData {
             if (l.startsWith("# version ")) { v = l.substring(10).trim(); break; }
         }
         TzData t = new TzData(v);
-        t.parse("zic input", text);
+        t.index("zic input", text.getBytes("UTF-8"));
         t.check();
         return t;
     }
@@ -153,14 +164,15 @@ final class TzData {
     }
 
     private static TzData readTarball(InputStream in) throws IOException {
-        Map<String, String> files = untar(in, false);
-        String v = files.get("version");
-        if (v == null || v.trim().length() == 0) throw new IOException("no version file: not a tzdata tarball?");
-        TzData t = new TzData(v.trim());
+        Map<String, byte[]> files = untarBytes(in, false);
+        byte[] vb = files.get("version");
+        String v = vb == null ? null : new String(vb, "UTF-8").trim();
+        if (v == null || v.length() == 0) throw new IOException("no version file: not a tzdata tarball?");
+        TzData t = new TzData(v);
         for (String p : PARTS) {
-            String text = files.get(p);
-            if (text == null) throw new IOException("no " + p + " in the tarball");
-            t.parse(p, text);
+            byte[] d = files.get(p);
+            if (d == null) throw new IOException("no " + p + " in the tarball");
+            t.index(p, d);
         }
         t.check();
         return t;
@@ -250,60 +262,163 @@ final class TzData {
 
     // ---- parsing ----
 
-    private void parse(String file, String text) throws IOException {
-        String[] lines = text.split("\n");
-        List<Era> cont = null;         // the zone whose last line had an UNTIL: the next line continues it
-        for (int i = 0; i < lines.length; i++) {
-            String l = lines[i];
-            int hash = l.indexOf('#');
-            if (hash >= 0) l = l.substring(0, hash);
-            l = l.trim();
-            if (l.length() == 0) continue;
-            String[] f = l.split("[ \\t\\r\\f]+");
-            try {
-                if (cont != null) {
-                    Era e = era(f, 0);
-                    cont.add(e);
-                    if (!e.hasUntil) cont = null;
-                    continue;
+    /** One file's index: the first field of each line decides (a letter: a keyword, Rule, Zone or Link, shortened
+     *  as zic allows; anything else continues a zone, and is read with it). Strings only for names. */
+    private void index(String file, byte[] d) throws IOException {
+        int fi = files.size();
+        files.add(d);
+        fileNames.add(file);
+        int line = 0;
+        for (int i = 0; i < d.length; ) {
+            int e = i;
+            while (e < d.length && d[e] != '\n') e++;
+            line++;
+            int p = i;
+            while (p < e && blank(d[p])) p++;
+            if (p < e && d[p] != '#' && (d[p] >= 'A' && d[p] <= 'Z' || d[p] >= 'a' && d[p] <= 'z')) {
+                try {
+                    int kw = keyword(d, p, e);
+                    String[] f = fields(d, p, e, kw == 2 ? 4 : 2);      /* (only the names become Strings) */
+                    long at = (long) fi << 32 | i;
+                    if (kw == 0) {
+                        if (f[1] == null) throw new IOException("a Rule line has 10 fields");
+                        List<Long> l = rulesAt.get(f[1]);
+                        if (l == null) rulesAt.put(f[1], l = new ArrayList<Long>());
+                        l.add(at);
+                    } else if (kw == 1) {
+                        if (f[1] == null) throw new IOException("a Zone line has at least 5 fields");
+                        if (zoneAt.containsKey(f[1]) || links.containsKey(f[1])) throw new IOException("zone " + f[1] + " twice");
+                        zoneAt.put(f[1], at);
+                    } else {
+                        if (f[2] == null || f[3] != null) throw new IOException("a Link line has 3 fields");
+                        if (zoneAt.containsKey(f[2]) || links.containsKey(f[2])) throw new IOException("zone " + f[2] + " twice");
+                        links.put(f[2], f[1]);
+                    }
+                } catch (IOException x) {
+                    throw new IOException(file + " line " + line + ": " + x.getMessage());
                 }
-                int kw = word(f[0], new String[] {"Rule", "Zone", "Link"});
-                if (kw == 0) {
-                    if (f.length != 10) throw new IOException("a Rule line has 10 fields");
-                    Rule r = rule(f);
-                    List<Rule> list = rules.get(f[1]);
-                    if (list == null) rules.put(f[1], list = new ArrayList<Rule>());
-                    list.add(r);
-                } else if (kw == 1) {
-                    if (f.length < 5) throw new IOException("a Zone line has at least 5 fields");
-                    if (zones.containsKey(f[1]) || links.containsKey(f[1])) throw new IOException("zone " + f[1] + " twice");
-                    List<Era> list = new ArrayList<Era>();
-                    Era e = era(f, 2);
-                    list.add(e);
-                    zones.put(f[1], list);
-                    if (e.hasUntil) cont = list;
-                } else {
-                    if (f.length != 3) throw new IOException("a Link line has 3 fields");
-                    if (zones.containsKey(f[2]) || links.containsKey(f[2])) throw new IOException("zone " + f[2] + " twice");
-                    links.put(f[2], f[1]);
-                }
-            } catch (IOException e) {
-                throw new IOException(file + " line " + (i + 1) + ": " + e.getMessage());
-            } catch (RuntimeException e) {
-                throw new IOException(file + " line " + (i + 1) + ": " + e);
             }
+            i = e + 1;
         }
-        if (cont != null) throw new IOException(file + ": the last zone isn't finished");
     }
 
-    /** Every link leads to a zone, every zone's rules exist. */
+    /** the keyword line p..e starts with, as zic matches them (any case, shortened: "R", "Zo"): 0 Rule, 1 Zone,
+     *  2 Link; straight from the bytes */
+    private static int keyword(byte[] d, int p, int e) throws IOException {
+        int q = p;
+        while (q < e && !blank(d[q]) && d[q] != '#') q++;
+        String[] words = {"Rule", "Zone", "Link"};
+        for (int k = 0; k < 3; k++) {
+            String w = words[k];
+            if (q - p > w.length()) continue;
+            boolean ok = true;
+            for (int i = p; i < q && ok; i++) ok = Character.toLowerCase((char) d[i]) == Character.toLowerCase(w.charAt(i - p));
+            if (ok) return k;
+        }
+        throw new IOException("unknown word " + new String(d, p, q - p, "UTF-8"));
+    }
+
+    /** the first N fields of line p..e (up to a '#'), null where there are fewer (the first, the keyword: not made) */
+    private static String[] fields(byte[] d, int p, int e, int n) throws IOException {
+        String[] f = new String[n];
+        for (int k = 0; k < n; k++) {
+            while (p < e && blank(d[p])) p++;
+            if (p >= e || d[p] == '#') break;
+            int q = p;
+            while (q < e && !blank(d[q]) && d[q] != '#') q++;
+            f[k] = k == 0 ? "" : new String(d, p, q - p, "UTF-8");
+            p = q;
+        }
+        return f;
+    }
+
+    /** the line at AT (file << 32 | offset), split into its fields (comment and blanks gone); also its end */
+    private String[] line(long at, int[] end) throws IOException {
+        byte[] d = files.get((int) (at >>> 32));
+        int i = (int) at, e = i;
+        while (e < d.length && d[e] != '\n') e++;
+        end[0] = e;
+        String l = new String(d, i, e - i, "UTF-8");
+        int hash = l.indexOf('#');
+        if (hash >= 0) l = l.substring(0, hash);
+        l = l.trim();
+        return l.length() == 0 ? new String[0] : l.split("[ \\t\\r\\f]+");
+    }
+
+    private String where(long at) {
+        byte[] d = files.get((int) (at >>> 32));
+        int n = 1;
+        for (int i = 0; i < (int) at; i++) if (d[i] == '\n') n++;
+        return fileNames.get((int) (at >>> 32)) + " line " + n;
+    }
+
+    /** a zone's lines, parsed (once), with the rule sets they name */
+    private List<Era> eras(String zone) throws IOException {
+        List<Era> list = zones.get(zone);
+        if (list != null) return list;
+        Long at0 = zoneAt.get(zone);
+        if (at0 == null) throw new IOException("no zone " + zone);
+        list = new ArrayList<Era>();
+        long at = at0;
+        int[] end = new int[1];
+        boolean first = true;
+        while (true) {
+            String[] f;
+            try {
+                f = line(at, end);
+            } catch (RuntimeException x) {
+                throw new IOException(where(at) + ": " + x);
+            }
+            byte[] d = files.get((int) (at >>> 32));
+            if (f.length > 0) {
+                Era e;
+                try {
+                    if (first && f.length < 5) throw new IOException("a Zone line has at least 5 fields");
+                    e = era(f, first ? 2 : 0);
+                } catch (IOException x) {
+                    throw new IOException(where(at) + ": " + x.getMessage());
+                } catch (RuntimeException x) {
+                    throw new IOException(where(at) + ": " + x);
+                }
+                first = false;
+                list.add(e);
+                if (!e.hasUntil) break;
+            }
+            if (end[0] >= d.length) throw new IOException(where(at0) + ": the zone isn't finished");
+            at = (at & 0xffffffff00000000L) | (end[0] + 1);
+        }
+        for (Era e : list) if (e.rules != null) ruleSet(e.rules, zone);
+        zones.put(zone, list);
+        return list;
+    }
+
+    /** a rule set's lines, parsed (once) */
+    private List<Rule> ruleSet(String name, String zone) throws IOException {
+        List<Rule> list = rules.get(name);
+        if (list != null) return list;
+        List<Long> ats = rulesAt.get(name);
+        if (ats == null) throw new IOException("zone " + zone + ": no rules " + name);
+        list = new ArrayList<Rule>();
+        int[] end = new int[1];
+        for (long at : ats) {
+            try {
+                String[] f = line(at, end);
+                if (f.length != 10) throw new IOException("a Rule line has 10 fields");
+                list.add(rule(f));
+            } catch (IOException x) {
+                throw new IOException(where(at) + ": " + x.getMessage());
+            } catch (RuntimeException x) {
+                throw new IOException(where(at) + ": " + x);
+            }
+        }
+        rules.put(name, list);
+        return list;
+    }
+
+    /** Every link leads to a zone (the zones themselves are checked when first asked for: resolve). */
     private void check() throws IOException {
-        if (zones.isEmpty()) throw new IOException("no zones");
-        for (String n : links.keySet()) if (resolve(n) == null) throw new IOException("link " + n + " leads nowhere");
-        for (Map.Entry<String, List<Era>> z : zones.entrySet())
-            for (Era e : z.getValue())
-                if (e.rules != null && !rules.containsKey(e.rules))
-                    throw new IOException("zone " + z.getKey() + ": no rules " + e.rules);
+        if (zoneAt.isEmpty()) throw new IOException("no zones");
+        for (String n : links.keySet()) if (chain(n) == null) throw new IOException("link " + n + " leads nowhere");
     }
 
     private static Rule rule(String[] f) throws IOException {
@@ -423,22 +538,37 @@ final class TzData {
 
     // ---- answering ----
 
-    /** The zone a name (or a link, followed) stands for, matched without regard to case if need be; null if none. */
+    /** The zone a name (or a link, followed) stands for, matched without regard to case if need be; null if none,
+     *  or if that zone or its rules can't be read (error says why). */
     String resolve(String name) {
+        String z = chain(name);
+        if (z == null) {
+            for (String k : zoneAt.keySet()) if (k.equalsIgnoreCase(name)) { z = k; break; }
+            if (z == null) for (String k : links.keySet()) if (k.equalsIgnoreCase(name)) { z = chain(k); break; }
+        }
+        if (z == null) return null;
+        try {
+            eras(z);
+        } catch (IOException e) {
+            error = e.getMessage();
+            return null;
+        }
+        return z;
+    }
+
+    /** a name followed through links to a zone, exactly as written; null if it leads nowhere */
+    private String chain(String name) {
         String n = name;
         for (int i = 0; i < 10 && n != null; i++) {
-            if (zones.containsKey(n)) return n;
+            if (zoneAt.containsKey(n)) return n;
             n = links.get(n);
         }
-        if (n != null) return null;
-        for (String z : zones.keySet()) if (z.equalsIgnoreCase(name)) return z;
-        for (String z : links.keySet()) if (z.equalsIgnoreCase(name)) return resolve(z);
         return null;
     }
 
     /** Every zone and link name. */
     List<String> names() {
-        List<String> n = new ArrayList<String>(zones.keySet());
+        List<String> n = new ArrayList<String>(zoneAt.keySet());
         n.addAll(links.keySet());
         Collections.sort(n);
         return n;
@@ -446,8 +576,9 @@ final class TzData {
 
     /** How far the zone is ahead of UTC at t (seconds since 1970, UTC), in seconds: standard time plus summer time. */
     int offset(String zone, long t) {
-        List<Era> eras = zones.get(resolve(zone));
-        if (eras == null) throw new IllegalArgumentException("no zone " + zone);
+        String rz = resolve(zone);
+        List<Era> eras = rz == null ? null : zones.get(rz);
+        if (eras == null) throw new IllegalArgumentException("no zone " + zone + (error != null ? " (" + error + ")" : ""));
         long start = Long.MIN_VALUE;          // when the era began, as written (local), for save()
         for (Era e : eras) {
             if (e.hasUntil && t >= until(e)) {
@@ -470,8 +601,9 @@ final class TzData {
      * string) for every zone of tzdata 2026f, every 6 hours until 2031 (2026-12-13).
      */
     String posix(String zone, long t) {
-        List<Era> eras = zones.get(resolve(zone));
-        if (eras == null) throw new IllegalArgumentException("no zone " + zone);
+        String rz = resolve(zone);
+        List<Era> eras = rz == null ? null : zones.get(rz);
+        if (eras == null) throw new IllegalArgumentException("no zone " + zone + (error != null ? " (" + error + ")" : ""));
         Era e = eras.get(eras.size() - 1);
         int now = offset(zone, t);
         if (e.rules == null) return name(e.format, "", false, e.stdoff + e.save) + posixOff(e.stdoff + e.save);

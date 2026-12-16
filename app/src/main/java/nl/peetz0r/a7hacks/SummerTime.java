@@ -150,8 +150,9 @@ final class SummerTime {
         if (!readTzdata()) return false;
         String z = tz.resolve(zone);
         if (z == null) {
-            AppLog.add("summer time: there is no time zone \"" + zone + "\" in tzdata " + tz.version
-                + " (a name like Europe/Amsterdam)");
+            AppLog.add(tz.error != null ? "summer time: time zone \"" + zone + "\" in tzdata " + tz.version
+                + " can't be read: " + tz.error : "summer time: there is no time zone \"" + zone + "\" in tzdata "
+                + tz.version + " (a name like Europe/Amsterdam)");
             posixTz(null);
             stopped = true;
             return false;

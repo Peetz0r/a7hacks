@@ -1,4 +1,6 @@
-/* ---- the pictures' colours, and making a picture (part of pics.c; no system calls, so it builds on a PC too) ----
+#include "a7hacks.h"
+#include "picpatch.h"                   /* (PIC_MAXRAW, PIC_MAXRUNS) */
+/* ---- the pictures' colours, and making a picture (for pics.c; no system calls, so it builds on a PC too) ----
  * Sony's orange accent turned around the colour wheel by the hue chosen in the app (A7HACKS.INI's accentcolor,
  * -999 .. 999 degrees, any whole turn being the same; 0: Sony's colours): only the warm colours (red through orange to amber), so greys, blues
  * and shading stay. Two kinds of picture follow rules of their own (generate/pics/hue.py, which does exactly the
@@ -49,8 +51,8 @@ static int hnorm(int h) { h %= 360; if (h < 0) h += 360; return h > 180 ? h - 36
 /* the tables RGB444 -> RGB444: the accent's, the warnings', the level's; ptabon[t] 0: that one changes nothing */
 static u16 ptab[3][4096];
 static u8 ptabon[3];
-static int pichue;                               /* the accent's hue the tables are for (0: Sony's colours) */
-static void pictabs(int hue) {
+int pichue;                               /* the accent's hue the tables are for (0: Sony's colours) */
+void pictabs(int hue) {
     pichue = hnorm(hue);
     int kind[3] = {0, 0, 0}, deg[3] = {0, 0, 0};
     if (pichue) {
@@ -71,7 +73,7 @@ static void pictabs(int hue) {
     }
 }
 /* an RGBA colour (bytes R, G, B, A as a little endian u32) turned like the accent: the text colours */
-static u32 hturn8(u32 v) {
+u32 hturn8(u32 v) {
     if (!pichue) return v;
     int r = v & 255, g = v >> 8 & 255, b = v >> 16 & 255;
     hturn(&r, &g, &b, 1, pichue);
@@ -83,9 +85,6 @@ static u32 hturn8(u32 v) {
 #define PF_WARNING (1u << 30)                    /* ... and is a warning */
 #define PF_LEVEL (1u << 29)                      /* ... or the level */
 #define PF_LETTERED (1u << 28)                   /* it has our lettering (its runs) */
-#define PF_SIZE ((1u << 28) - 1)
-#define PW_FONT 1                                /* a way of doing the pictures: our lettering, the accent colour */
-#define PW_ACCENT 2
 /* its table this way, or 0 */
 static const u16 *pictab(u32 R, int way) {
     if (!(way & PW_ACCENT) || !(R & PF_ACCENT)) return 0;
@@ -93,19 +92,20 @@ static const u16 *pictab(u32 R, int way) {
     return ptabon[t] ? ptab[t] : 0;
 }
 /* does it change at all this way? */
-static int picchanges(u32 R, int way) { return ((way & PW_FONT) && (R & PF_LETTERED)) || pictab(R, way); }
+int picchanges(u32 R, int way) { return ((way & PW_FONT) && (R & PF_LETTERED)) || pictab(R, way); }
 
-static u8 pbuf[PIC_MAXRAW + 16], pout[PIC_MAXRAW + PIC_MAXRAW / 8 + 4096], prunb[PIC_MAXRUNS + 16];
-#define PIC_MERGE_MAX 16384u                     /* pictures bigger than this (unpacked) get no shades merged */
-static u8 pmrg[PIC_MERGE_MAX];
-static u16 mcol[256]; static u32 mcnt[256]; static u8 mto[256], cidx[65536];
+u8 pbuf[PIC_MAXRAW + 16];
+u8 pout[PIC_MAXRAW + PIC_MAXRAW / 8 + 4096];
+static u8 prunb[PIC_MAXRUNS + 16];
+u8 pmrg[PIC_MERGE_MAX];
+static u16 mcol[256];
+static u32 mcnt[256];
+static u8 mto[256];
+static u8 cidx[65536];
 static u8 mor[64][2];                            /* the order of the pixels in an 8x8 tile (Morton): x, y */
 /* how it was made (picbuild's *what) */
 #define PB_FONTONLY 1                            /* our lettering in Sony's colours: known here, length and hash */
 #define PB_EXACT 2                               /* in the chosen colours */
-#define PB_MERGED 3                              /* ... with the least used shades merged into others, to fit */
-#define PB_PADDING 4                             /* ... with black outside the picture (inside its tiles), to fit */
-#define PB_KEPTFONT 5                            /* the colours didn't fit at all: our lettering in Sony's colours */
 
 /* puts our pixels (runs, packed: u16 skip, u16 count, the pixels; ending with 0, 0) into pbuf: 0, or -1 */
 static int picruns(const u8 *rz, u32 rl, u32 raw) {
@@ -121,7 +121,7 @@ static int picruns(const u8 *rz, u32 rl, u32 raw) {
         for (u32 j = 0; j < cnt; j++, pos++, q += 2) { pbuf[2 * pos] = q[0]; pbuf[2 * pos + 1] = q[1]; }
     }
 }
-static u32 pfnv(const u8 *p, u32 n) { u32 h = 0x811c9dc5u; for (u32 i = 0; i < n; i++) h = (h ^ p[i]) * 0x01000193u; return h; }
+u32 pfnv(const u8 *p, u32 n) { u32 h = 0x811c9dc5u; for (u32 i = 0; i < n; i++) h = (h ^ p[i]) * 0x01000193u; return h; }
 /* the least used shades merged, one more each time, until it fits room (packed into pout): the length, or 0.
  * The colours in order of use (most first, then by value); each one dropped goes to the nearest kept one (the
  * sum of the squared differences of R, G, B and alpha), on a tie the one used most. */
@@ -183,7 +183,7 @@ static int picpad(u32 raw, u32 wh, u32 room) {
  * wh its size, rz/rl our pixels, fnlen/fnew its font only way. Returns the packed length (*what: how it was made,
  * PB_*), 0 if it stays Sony's this way (nothing to change, or the colours don't fit and there is no lettering),
  * -1 if something isn't as expected. pbuf holds it unpacked (pmrg if merged or padded). */
-static int picbuild(const u8 *orig, u32 room, u32 R, u32 wh, const u8 *rz, u32 rl, u32 fnlen, u32 fnew, int way, int *what) {
+int picbuild(const u8 *orig, u32 room, u32 R, u32 wh, const u8 *rz, u32 rl, u32 fnlen, u32 fnew, int way, int *what) {
     u32 raw = R & PF_SIZE;
     const u16 *tab = pictab(R, way);
     int font = (way & PW_FONT) && (R & PF_LETTERED);

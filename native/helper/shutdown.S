@@ -1,11 +1,11 @@
-@ The shutdown screen's cave (see "the shutdown screen" in native/a7hacks.c): Thumb, linked at libObj.so's own
+@ The shutdown screen's cave (see "the shutdown screen" in native/helper/shutdown.c): Thumb, linked at libObj.so's own
 @ addresses (4.01). It sits in the unused tail of libObj's code mapping (0xed62a0); the call at 0x5b1328 in M_ROOT's
 @ ActionHandleToPowerOffEvent (0x5b12e0; bl 0x387aec, before the off reason goes anywhere) is turned into a bl here.
 @ r4 = the power-off event (+4: the raw off factor; 7 = OFF_BY_KEY, 8/9 = OFF_BY_APO1/2).
 @ For a factor in `mask`: req = factor, ack = 0 (two words in libObj's unused .bss tail, 0xff33c0), then every
 @ 10 ms (kernel timers: 10-20 ms) looks at ack: 2 = done; still 0 after 10 rounds = nobody there; 1 = showing,
 @ wait on, at most 600 rounds. Then req = 0 and on to 0x387aec.
-@ Built into native/a7hacks.c as bytes (sdcave):
+@ Built into native/helper/shutdown.c as bytes (sdcave):
 @   llvm-mc -triple=thumbv7-linux-gnueabi -filetype=obj shutdown.S -o shutdown.o
 @   ld.lld -Ttext=0xed62a0 --defsym=orig=0x387aec --defsym=data=0xff33c0 -o shutdown.elf shutdown.o
 @   llvm-objcopy -O binary --only-section=.text shutdown.elf shutdown.bin

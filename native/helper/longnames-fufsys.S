@@ -1,7 +1,7 @@
 @ Long file names on the SD card, FuFsys's part (libInfraFuFsys.so 4.01, 32044 bytes, linked at its own addresses;
-@ see "long file names" in native/pics.c). The cave sits in the zeros past the end of the file in its last code
+@ see "long file names" in native/helper/codepatch.c). The cave sits in the zeros past the end of the file in its last code
 @ page (0x7d2c..0x7fff); the other sections are the call sites, each one aligned word. The stub sections only name
-@ Sony's functions for the linker (not written). Built into native/pics.c as words (old and new, against the file):
+@ Sony's functions for the linker (not written). Built into native/helper/codepatch.c as words (old and new, against the file):
 @   llvm-mc -triple=thumbv7-linux-gnueabi -filetype=obj longnames-fufsys.S -o lnfu.o
 @   ld.lld -T longnames.ld -o lnfu.elf lnfu.o
 	.syntax unified

@@ -1,0 +1,411 @@
+/* a7hacks.h: what the helper's files share (see a7hacks.c for the whole). Each part is the file it comes from:
+ * its constants and types, then its functions and variables that other files use; everything else stays in its
+ * file (static). */
+#ifndef A7HACKS_H
+#define A7HACKS_H
+
+typedef unsigned int u32;
+typedef unsigned char u8;
+typedef unsigned short u16;
+
+/* ---- sys.c ---- */
+#define STATUS "/android/dev/a7hacks.st"
+#define EXSTATUS "/android/dev/a7hacks.ex"
+#define UISTATUS "/android/dev/a7hacks.ui"
+#define ODSTATUS "/android/dev/a7hacks.od"
+#define TTFILE "/android/dev/a7hacks.tt"
+#define FTSTATUS "/android/dev/a7hacks.ft"
+#define FSSTATUS "/android/dev/a7hacks.fs"
+#define FONTFILE "/usr/share/app/UniversOTS-SJ_wIcon.ltt"
+#define ICONFILE "/usr/share/app/Sony_DI_Icons.ttf"
+#define AFONTFILE "/android/system/fonts/UniversOTS-SJ.ttf"
+#define ABOLDFILE "/android/system/fonts/Roboto-Bold.ttf"
+#define AICONFILE "/android/system/fonts/Sony_DI_Icons.ttf"
+#define AFONTMNT "/android/system"
+#define PICDIR "/usr/share/app/"
+#define DROPCACHES "/proc/sys/vm/drop_caches"
+#define SSFILE "/android/dev/a7hacks.ss"
+#define PKFILE "/android/dev/a7hacks.pk"
+#define CKSTATUS "/android/dev/a7hacks.ck"
+#define SWFILE "/android/dev/a7hacks.on"
+#define PWFILE "/android/dev/a7hacks.pw"
+#define UDATE "/proc/udm/udate"
+#define ALARMDEV "/dev/alarm"
+#define RAM_LO 0x80000000u     /* physical RAM: 1 GB from 0x80000000 */
+#define RAM_SIZE 0x40000000u
+#define SYS_EXIT 1
+#define SYS_READ 3
+#define SYS_WRITE 4
+#define SYS_OPEN 5
+#define SYS_CLOSE 6
+#define SYS_GETPID 20
+#define SYS_KILL 37
+#define SYS_RENAME 38
+#define SYS_LLSEEK 140
+#define SYS_NANOSLEEP 162
+#define SYS_GETDENTS64 217
+#define SYS_READLINK 85
+#define SYS_MLOCK 150
+#define SYS_MUNMAP 91
+#define SYS_MMAP2 192
+#define SYS_NICE 34
+#define SYS_RT_SIGPENDING 176
+#define SYS_IOCTL 54
+#define SYS_GETTIMEOFDAY 78
+#define SYS_CLOCK_GETTIME 263
+#define SYS_SETTIMEOFDAY 79
+long sc(long n, long a, long b, long c, long d, long e);
+long sc6(long n, long a, long b, long c, long d, long e, long f);
+extern char msg[2048];
+extern int mlen;
+void out(const char *s);
+void outb(const u8 *s, int n);
+void outn(u32 v);
+int dec(const char *s, u32 *v);
+int hexv(char c);
+int same(const u8 *a, const u8 *b, int n);
+void statusto(const char *path, const char *tmp, const char *s);
+void outx(u32 v);
+void hold(int on);
+void say(const char *s);
+void sayn(u32 v);
+void sayx(u32 v);
+u32 usnow(void);
+u32 msclock(int id);
+
+/* ---- mem.c ---- */
+/* the mappings of one process worth looking through, from /proc/PID/maps */
+#define MAXRNG 4000
+#define MAXSTREAM 64
+/* the processes to look in: the camera UI (the one running libObj.so), or with all every process but us */
+#define MAXP 512
+extern int fd;
+int pread_(u32 a, u8 *buf, int n);
+int pwrite_(u32 a, const u8 *buf, int n);
+u32 rd32(const u8 *p);
+void wr32(u8 *p, u32 v);
+void procpath(char *b, int pid, const char *name);
+int pm_open(int pid);
+u32 pm_phys(const u8 *e, u32 va);
+int v2p(int pid, u32 va, u32 *pa);
+int vrw(int pid, u32 va, u8 *b, int n, int wr);
+extern u32 rs[MAXRNG];
+extern int nrng;
+extern int heaponly;
+extern u32 stpa[MAXSTREAM];
+extern int nst;
+const char *hexp(const char *p, const char *end, u32 *v);
+int starts(const char *p, int n, const char *s);
+extern u32 futext;
+extern int fuin;
+extern char mbuf[8192];
+int readmaps(int pid);
+extern u8 pg[32 + 4096 + 32];
+extern u8 pme[8 * 512];
+extern u32 scanned;
+extern int plist[MAXP];
+extern char dbuf[4096];
+void findprocs(int all);
+extern int np_;
+extern u32 libctext;
+extern u32 rend[MAXRNG];
+extern int isui;
+extern int wantstream;
+extern u32 stlen[MAXSTREAM];
+extern int heapk;
+
+/* ---- switches.c ---- */
+#define SW_FONT 1u
+#define SW_ACCENT 2u
+#define SW_TIME24 4u
+#define SW_LENS 8u
+#define SW_DISP 16u
+#define SW_PEAKING 32u
+#define SW_FS 64u
+#define SW_NFC 128u
+#define SW_OSD 256u
+#define SW_SHUTDOWN 512u
+#define NFCW 272
+extern u32 sw;
+extern int swhue;
+extern u32 swms;
+extern u8 nfcw[NFCW];
+void swread(void);
+
+/* ---- avcam.c ---- */
+/* exposure focal length (mode D) */
+#define MOUNT 0x83f110a8u      /* lens mount type: 0 = no electronic lens (FE 50: 4) */
+int checksigs(void);
+u32 steadyshot(void);
+int exposure(int keep);
+int lens(int argc, char **argv, char m);
+
+/* ---- labels.c ---- */
+int scat(char *b, int k, const char *s);
+int scatn(char *b, int k, u32 v);
+int label(void);
+int labshow(int all);
+
+/* ---- uicache.c ---- */
+#define FS_HASH 1021
+#define SRV_BUCKETS 0x1c
+#define SRV_HEAP 0x1010
+#define SRV_USED 0x1014
+#define SRV_SIZE 0x1064
+#define CE_SIZE 0x34
+#define CE_TYPE 4
+#define CE_FLAGS 8
+#define CE_DATA 12
+#define CE_NEXT 0x2c
+#define MAXSRV 4
+#define TC_USED 0x48
+#define TC_SIZE 0x58
+#define MAXCAND 64
+extern u32 srv[MAXSRV];
+extern int nsrv;
+extern u8 sbuf[SRV_SIZE];
+int inrng(u32 a);
+void findservers(int pid);
+int walkcache(int pid, u32 s, int mark, u32 *cnt, u32 *stale, u32 *marked);
+int flushcache(void);
+extern u32 tcm;
+extern int nold;
+extern u8 tbuf[TC_SIZE];
+extern u32 tctaken;
+extern u32 cm[MAXCAND];
+extern int tcnc;
+void findlabels(int pid);
+int tcwalk(int pid, int fresh, u32 *txt, u32 *taken);
+int labelflush(int fresh);
+extern u32 tcpages;
+extern u32 tcmatch;
+extern u32 cn[MAXCAND];
+
+/* ---- font.c ---- */
+#define AF 2                      /* Android's Univers: its place in pfs */
+#define NPF 5                         /* pfs has one entry per font file */
+struct pf {
+    const char *path; u32 size; const u8 *head; int count;
+    const u32 *off; const u16 *len, *dlen; const u32 *oldhash; const u8 *data;
+    u32 *src;                     /* where each range's new bytes start in data */
+    const u8 *map;                /* the file, mapped shared and read-only (and locked in RAM while the font patcher runs) */
+};
+extern int mypid;
+void ftstatus(const char *s);
+int font(int on);
+int fontmap(int f, int lock);
+int frange(int f, int i);
+extern const u8 zeros[1024];
+int fset(int f, int i);
+int funset(int f, int i);
+u32 secs(void);
+extern u32 tookf;
+extern u32 tookp;
+extern struct pf pfs[];
+
+#include "uxclz.h"
+
+/* ---- picbuild.c ---- */
+#define PF_SIZE ((1u << 28) - 1)
+#define PW_FONT 1                                /* a way of doing the pictures: our lettering, the accent colour */
+#define PW_ACCENT 2
+#define PIC_MERGE_MAX 16384u                     /* pictures bigger than this (unpacked) get no shades merged */
+#define PB_MERGED 3                              /* ... with the least used shades merged into others, to fit */
+#define PB_PADDING 4                             /* ... with black outside the picture (inside its tiles), to fit */
+#define PB_KEPTFONT 5                            /* the colours didn't fit at all: our lettering in Sony's colours */
+extern int pichue;
+void pictabs(int hue);
+u32 hturn8(u32 v);
+int picchanges(u32 R, int way);
+extern u8 pbuf[];
+extern u8 pmrg[PIC_MERGE_MAX];
+u32 pfnv(const u8 *p, u32 n);
+int picbuild(const u8 *orig, u32 room, u32 R, u32 wh, const u8 *rz, u32 rl, u32 fnlen, u32 fnew, int way, int *what);
+extern u8 pout[];
+
+/* ---- pics.c ---- */
+#define MAXTEX 1024
+#define FIBMAP 1
+#define FIGETBSZ 2
+#define NPP 4                         /* pps has one entry per picture file */
+struct pp {
+    const char *path; u32 size; const u8 *head; int count;
+    const u32 *off, *len, *old, *ohash, *raw, *wh, *run, *rlen, *fnlen, *fnew; const u8 *runs;
+    const u32 *rid; int nrid; const u32 *rix;
+    const u8 *map; u8 on;
+};
+struct ct {
+    const char *path; u32 size, hash; int n; const u32 *off, *old; u32 *nw; const u8 *map;
+};
+extern int texd;
+extern u32 txpa[MAXTEX];
+extern int ntx;
+extern u8 tpg[4096];
+int texpass(void);
+extern int picway;
+extern u32 picwh;
+extern u32 picother;
+extern u32 picnoroom;
+extern u32 picmerged;
+extern int picflush;
+u32 pwhcode(int way, int hue);
+void picunmap(int k);
+int picmap(int k, int lock);
+extern int pbdev;
+extern u32 pbsz;
+const u8 *picorig(int k, int i);
+int picsopen(void);
+extern int picfirstin;
+u32 picsdo(int budget, int *left);
+int picsnew(int restore);
+int picfind(u32 id);
+int ispic(u32 id);
+int picpaint(int pid, u32 entry, u32 id);
+void colsnew(void);
+int colours(int on);
+extern u8 pblk[4096];
+extern int texe;
+extern int texa;
+extern struct pp pps[];
+
+/* ---- codepatch.c ---- */
+struct h24f { const char *path; u32 size, page, hash; const u8 *map; };
+u32 manualfl(void);
+extern u32 pkin;
+extern u8 pkw[4];
+extern int pkon;
+extern u8 tzw[4];
+extern int tzon;
+extern int h24fsgrp;
+extern u32 irisfl;
+extern int irison;
+extern int nfcin;
+extern int tzin;
+extern int lfnin;
+extern u32 h24in;
+extern u32 pkold;
+int clock24(int on);
+extern u8 fuw[4];
+extern int tzinon;
+extern u32 layin;
+extern u32 irisin;
+
+/* ---- peaking.c ---- */
+extern int pkav;
+void pkupdate(void);
+void ftreport(char *st, char *last, int left, int done, int total, int cache, int labels, int pics,
+                     u32 pdone, int pleft, int acc, int noicons, int noandroid);
+void pkgone(void);
+
+/* ---- fs.c ---- */
+int fspatch(int on);
+
+/* ---- clock.c ---- */
+int udread(long *t, int *off);
+int setclock(void);
+
+/* ---- text.c ---- */
+struct tffont { const struct tfglyph *g; int n; const u8 *px; int digadv, digtop, digbottom; };
+u16 overf(u16 s, u16 d);
+extern const struct tffont tfbig;
+extern struct tffont univ[2];
+int univload(void);
+int tftext(const struct tffont *f, u16 *src, int w, int h, int x, int y, u32 a, const char *text);
+int tfwidth(const struct tffont *f, const char *text);
+extern const struct tffont tfsmall;
+
+/* ---- gif.c ---- */
+#define SDMAXPX (640u * 480u * 2u)
+extern const u8 *gd;
+extern u32 gn;
+extern u32 gw;
+extern u32 sdcvw[SDMAXPX / 2];
+extern int gdirect;
+extern u32 sdraw[];
+int gstep(void);
+void greset(void);
+void grender(void);
+int gscan(void);
+extern u32 gh;
+
+/* ---- shutdown.c ---- */
+#define SDPIC "/android/mnt/wv_cache/a7hacks-shutdown.bin"
+#define SD_DATA 0xff33c0u                         /* after .bss's end (0xff33b8), in its last page */
+#define SDMAXFR 4096
+extern u32 sdn;
+extern const u32 *sdcur;
+extern int sdcuri;
+extern int sdgif;
+extern int sdfd;
+extern u32 sdbase;
+int sdrw(u32 a, void *b, int n, int wr);
+int sdload(void);
+void sdgo(int i);
+const char *sdin(int pid);
+void sdout(void);
+extern u32 sdsnap[];
+void sdcompose(void);
+void cpw(volatile u32 *d, const volatile u32 *s, u32 n);
+void cpb(volatile u32 *d, const volatile u32 *s, u32 n);
+int sddamaged(const volatile u16 *ob);
+void sdclear(volatile u16 *ob);
+extern u32 sdslot[];
+void sdpoke(void);
+int sdspawn(void);
+int sdready(void);
+void sdtaken(void);
+void sdstop(void);
+extern u32 sdloop;
+extern u32 sdms[];
+extern u32 sdcomp[];
+extern volatile int sdthr;
+extern volatile u32 sdgen;
+
+/* ---- osd.c ---- */
+#define CKW 112
+int inround(int x, int y, int w, int h, int r);
+u32 udiv(u32 n, u32 d);
+u16 over4(u16 s, u16 d);
+int osdrun(u32 secs_, int loop);
+int clocktest(const char *s);
+
+/* ---- screenshot.c ---- */
+#define OSDW 640
+#define OSDH 480
+#define OSDLEN (OSDW * OSDH * 2)
+#define LVW 640
+#define LVH 426
+#define LVLEN (LVW * LVH * 2)
+#define LVA 0x93022000u
+#define LVB 0x930ed800u
+extern u8 rowa[];
+int screenshot(int argc, char **argv);
+
+/* ---- research.c ---- */
+int memdump(const char *path, int dev);
+extern int cacheall;
+int cacheshow(int mark);
+int census(void);
+int bench(int hue);
+int memchanges(const char *s, const char *l, const char *m);
+int uifind(const char *h);
+int memfind(const char *h, const char *s0, const char *l0);
+int regread(const char *s, const char *l);
+int offwatch(const char *path, const char *s);
+int offtiming(const char *path, const char *s);
+int osdmark(const char *which, const char *s);
+int toasttest(const char *s, const char *mode);
+int gifbench(void);
+int membench(void);
+int osdprobe(void);
+int osdtrace(const char *s);
+int lvtiming(const char *s);
+int ramwatch(int argc, char **argv);
+int arm7sram(const char *path);
+int afont(int on);
+int picflash(void);
+
+/* ---- a7hacks.c ---- */
+int eq(const char *a, const char *b);
+
+#endif

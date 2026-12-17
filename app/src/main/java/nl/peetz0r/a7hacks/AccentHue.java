@@ -4,7 +4,7 @@ package nl.peetz0r.a7hacks;
  * The accent colour's hue: how far Sony's orange accent is turned around the colour wheel, in degrees (-180 .. 180
  * in the settings; A7HACKS.INI takes any whole number -999 .. 999, a whole turn being the same; 0 is Sony's own
  * colours, which A7HACKS.INI says as accentcolor = off). The helper makes the camera's colours from
- * it (native/picbuild.c: only the warm colours, red through orange to amber, are turned, so greys, blues and
+ * it (native/helper/picbuild.c: only the warm colours, red through orange to amber, are turned, so greys, blues and
  * shading stay). Two kinds of picture follow rules of their own, the same here as there:
  *
  *   the warnings (the empty battery, ERROR, ...)  the accent for a hue of -60 .. 0 (around Sony's orange and red),
@@ -45,7 +45,7 @@ final class AccentHue {
     }
 
     /** an RGB colour with its hue changed if it is warm: kind 1 turned deg degrees, kind 2 pulled deg (negative)
-     *  towards red but not past it. The helper's hturn (native/picbuild.c), integers only. */
+     *  towards red but not past it. The helper's hturn (native/helper/picbuild.c), integers only. */
     static int turn(int rgb, int kind, int deg) {
         int r = rgb >> 16 & 255, g = rgb >> 8 & 255, b = rgb & 255;
         int mx = Math.max(r, Math.max(g, b)), mn = Math.min(r, Math.min(g, b)), d = mx - mn;

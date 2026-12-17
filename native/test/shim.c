@@ -308,8 +308,8 @@ static long sh_mapfile(long addr, long len, long prot, long flags, int f, long p
     return base;
 }
 
-static long sc6(long n, long a, long b, long c, long d, long e, long f);
-static long sc(long n, long a, long b, long c, long d, long e) {
+long sc6(long n, long a, long b, long c, long d, long e, long f);
+long sc(long n, long a, long b, long c, long d, long e) {
     if (!sh_init) sh_start();
     switch (n) {
     case 5: {                                   /* open */
@@ -387,7 +387,7 @@ static long sc(long n, long a, long b, long c, long d, long e) {
     }
     return sc_real(n, a, b, c, d, e);
 }
-static long sc6(long n, long a, long b, long c, long d, long e, long f) {
+long sc6(long n, long a, long b, long c, long d, long e, long f) {
     if (!sh_init) sh_start();
     if (n == 192 && (d & 0x0f) == 1 /* MAP_SHARED */ && e >= 0 && e < SH_FD && !sh_kind[e]) return sh_mapfile(a, b, c, d, e, f);
     return sc6_real(n, a, b, c, d, e, f);

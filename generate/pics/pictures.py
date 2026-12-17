@@ -2,7 +2,7 @@
 accent colour. What goes in is only what we drew: the pixels that differ from the original (after the one change
 made everywhere, fully transparent pixels getting colour 0), in the camera's order, drawn in Sony's colours. The
 camera unpacks the original from the file, puts our pixels in (the font switch), turns the colours (the accent
-colour, any hue: hue.py) and packs it again with the same encoder (native/uxclz.c). With Sony's colours the
+colour, any hue: hue.py) and packs it again with the same encoder (native/helper/uxclz.c). With Sony's colours the
 result is known here (its length and hash are checked before writing); in another colour it is only checked to
 fit the room the original had, and if it doesn't, the camera merges the least used shades (camera() below is
 what it does, step by step)."""
@@ -97,7 +97,7 @@ def patches(cat, want):
         stats['colour only'] += bool(e[4] & ACCENT) and not e[4] & LETTERED
     return out, stats
 
-# ---- what the camera does with a picture (native/pics.c picbuild, step by step the same) ----
+# ---- what the camera does with a picture (native/helper/picbuild.c picbuild, step by step the same) ----
 def _tiled(raw): return np.frombuffer(raw, '<u2').copy()
 def _apply_runs(px, rn):
     pos = 0; i = 0

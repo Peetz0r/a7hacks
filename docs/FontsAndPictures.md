@@ -18,7 +18,7 @@ Everything below follows from one fact: the camera draws its lettering in three 
 | How many | 1406 characters; 376 outlines replaced (the accented letters are built from those, and follow) | 1366 icons; 789 with new lettering | 8971 pictures in the four files; lettering redrawn in 3636, and 5301 changed in all (with the colour) |
 | How the letters are found | not needed: every character *is* a letter | the outlines are split into shapes, and the shapes that look like letters (and stand in a row) count | from the pixels: shapes compared with fonts, read again by Tesseract, checked by hand; the result is a list |
 | How they are changed | each character's outline replaced by Comic Relief Regular's | the letter shapes inside an icon replaced by Comic Relief Bold's, the rest of the icon kept | the old letters erased and new ones drawn in Comic Relief Bold (the text box's character sheets in Regular), in pixels, and the accent colour turned |
-| Goes into | `native/fontpatch.h` | `native/fontpatch.h` | `native/picpatch.h` |
+| Goes into | `native/helper/fontpatch.h` | `native/helper/fontpatch.h` | `native/helper/picpatch.h` |
 
 Icons and pictures can look alike on screen (both are small symbols with letters in them), but on the inside
 they have nothing in common:
@@ -140,7 +140,7 @@ the interface), `image_EVF.uxc` (the viewfinder's own versions), `image_DSLR_Onl
   it: 16 bits per pixel, RGBA4444 (4 bits each for red, green, blue and opacity), width and height rounded up to
   a multiple of 8, in 8×8 tiles, the pixels in each tile in Morton order (a zigzag that keeps neighbours close).
 
-`generate/pics/uxc.py`, `lz.py` and `tile.py` read all this; `native/uxclz.c` is the packer, the same code in
+`generate/pics/uxc.py`, `lz.py` and `tile.py` read all this; `native/helper/uxclz.c` is the packer, the same code in
 the helper and in the generator, so both produce the same bytes.
 
 ### Finding the lettering
@@ -194,7 +194,7 @@ gold auto-mode icons), and which of those are warnings or the level.
 
 From the hue the helper makes one table from every 12-bit colour to its new one, in which the warm colours (red
 through orange to amber) are turned around the colour wheel by that many degrees and all others stay. It is
-integer arithmetic only, the same in the helper (`native/picbuild.c`), the app's preview (`AccentHue.java`) and
+integer arithmetic only, the same in the helper (`native/helper/picbuild.c`), the app's preview (`AccentHue.java`) and
 the generator's sheets (`generate/pics/hue.py`): with *d* the difference between a colour's largest and smallest
 channel, its hue is a whole number of 1/(60·*d*) of a sector, so a turn by whole degrees is exact and only the
 new channel values are rounded.
@@ -227,13 +227,13 @@ again, or puts Sony's back, from Sony's originals, which it reads from flash (se
 
 The headers hold only what is ours, and hashes to recognise what is Sony's.
 
-**`native/fontpatch.h`**: for the UI font (`FP`), the icon font (`IP`), Android's Roboto Bold (`RP`) and
+**`native/helper/fontpatch.h`**: for the UI font (`FP`), the icon font (`IP`), Android's Roboto Bold (`RP`) and
 Android's icon font (`AIP`): the file's size and first 16 bytes, and for every byte range that changes: where it
 is, how long, a hash of the original bytes (FNV-1a, 32 bits), and the new bytes (without the zeros at the end).
 `AIP` has no new bytes of its own: for each range, the number of the `IP` range with the same new bytes. Android's
 Univers uses `FP` (53808 bytes earlier), so it has no part of its own.
 
-**`native/picpatch.h`**, for each of the four picture files (`PC`, `PE`, `PD`, `PS`) and each picture changed:
+**`native/helper/picpatch.h`**, for each of the four picture files (`PC`, `PE`, `PD`, `PS`) and each picture changed:
 
 * where its data is in the file and how long it is, a hash of the original data, and a hash of the original
   picture unpacked,
@@ -249,7 +249,7 @@ orange entries of `color_cmn.uxc` and `style_cmn.uxc` are. No colours: the camer
 
 ## On the camera
 
-The helper (`liba7hacks.so --font-patcher`, see `native/a7hacks.c` and `native/pics.c`) does this at every
+The helper (`liba7hacks.so --font-patcher`, see `native/helper/font.c` and `native/helper/pics.c`) does this at every
 start:
 
 * **Fonts:** it maps each font file and locks it in memory, so the kernel can't drop its pages and read them
@@ -285,7 +285,7 @@ Nothing reaches the flash: a reboot brings everything back as Sony made it, and 
 
 ## The code
 
-Everything that makes the headers is in `generate/`. `native/` holds only what goes into the helper.
+Everything that makes the headers is in `generate/`. `native/helper/` holds only what goes into the helper.
 
 | File | What it does |
 |---|---|
@@ -297,7 +297,7 @@ Everything that makes the headers is in `generate/`. `native/` holds only what g
 | `pics/uxc.py`, `lz.py`, `tile.py` | reading the picture files |
 | `pics/lettering.json`, `lettering.py` | the list of lettering, and reading and writing it |
 | `pics/render.py` | erasing and drawing lettering |
-| `pics/hue.py` | the colour turn and its rules (the same as `native/picbuild.c`), and which pictures take the accent |
+| `pics/hue.py` | the colour turn and its rules (the same as `native/helper/picbuild.c`), and which pictures take the accent |
 | `pics/pictures.py` | the patches for each picture, `picpatch.h`, and `camera()`: step by step what the camera does with a picture |
 | `pics/order.txt` | the order the camera does the pictures in |
 | `pics/find.py`, `ocr.py`, `badges.py` | finding lettering anew |

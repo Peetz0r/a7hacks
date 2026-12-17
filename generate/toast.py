@@ -1,4 +1,4 @@
-"""toastfont.h: the glyphs of the helper's own on-screen text (the clock, messages; ../native/a7hacks.c), from a TTF
+"""toastfont.h: the glyphs of the helper's own on-screen text (the clock, messages; ../native/helper/text.c), from a TTF
 (Comic Relief Bold by default): printable ASCII plus a few signs, each as 4-bit coverage (0..15) per pixel, in two
 sizes: tf_ (22 px: digits ~18 px high, like Sony's text on the LCD) and ts_ (18 px: digits 15 px, like Sony's
 battery percentage in the EVF's top bar). No kerning: the texts are short. Pure PIL (FreeType)."""

@@ -32,7 +32,7 @@ import java.util.Map;
  * SummerTime.)
  *
  * The helper gets them as the names of the ones on, in /android/dev/a7hacks.on, accentcolor with its hue
- * ("accentcolor=75"; see "the switches" in native/a7hacks.c), nfc with its link ("nfc=https://example.org/"), shutdown
+ * ("accentcolor=75"; see native/helper/switches.c), nfc with its link ("nfc=https://example.org/"), shutdown
  * with its seconds ("shutdown=2.5"); peaking's colour goes in a file of its own
  * (PeakingColor), which the settings' picker also changes as it moves. Pure Java, so it can be tested on a PC.
  */

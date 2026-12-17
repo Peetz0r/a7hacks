@@ -61,7 +61,7 @@ def uxclz():
     global _uxclz
     if _uxclz is None:
         _uxclz = os.path.join(tmpdir(), 'uxclz')
-        subprocess.run(['cc', '-O2', '-DUXCLZ_MAIN', '-x', 'c', '-o', _uxclz, os.path.join(REPO, 'native/uxclz.c')], check=True)
+        subprocess.run(['cc', '-O2', '-DUXCLZ_MAIN', '-x', 'c', '-o', _uxclz, os.path.join(REPO, 'native/helper/uxclz.c')], check=True)
     return _uxclz
 
 def credit(*paths):

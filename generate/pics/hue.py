@@ -1,7 +1,7 @@
 """The accent colour. Sony's orange accent is turned around the colour wheel by the hue the user chooses (on the
 camera: A7HACKS.INI's accentcolor; here: gen.py sheets --hue), in degrees: only the warm colours (red through
 orange to amber), so greys, blues and shading stay as they were. The camera makes the tables itself
-(native/pics.c, the same integer arithmetic as here), so picpatch.h holds no colours: only which pictures take
+(native/helper/picbuild.c, the same integer arithmetic as here), so picpatch.h holds no colours: only which pictures take
 the accent (wants), and which of those are warnings or the level, which follow rules of their own:
 
   warnings (the empty battery, ERROR, ...)  the accent for a hue of -60 .. 0 (around Sony's orange and red),
@@ -25,7 +25,7 @@ def norm(h):
 
 def turn(r, g, b, m, how):
     """one colour (channels 0..m) with its hue changed, if it is warm: how = ('turn', degrees) or ('pull', degrees
-    towards red). Integers only, the same as native/pics.c: with d = max - min, a hue is a whole number of
+    towards red). Integers only, the same as native/helper/picbuild.c: with d = max - min, a hue is a whole number of
     1/(60 d) of a sector, so a turn by whole degrees is exact; only the final channel is rounded (half up)."""
     mx, mn = max(r, g, b), min(r, g, b); d = mx - mn
     if d == 0: return r, g, b

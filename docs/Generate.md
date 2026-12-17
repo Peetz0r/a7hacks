@@ -5,8 +5,8 @@ through making the two generated files the helper is built from:
 
 | File | What's in it | Made by |
 |---|---|---|
-| `native/fontpatch.h` | The new letter shapes for the camera's UI font (Univers) and for the lettering inside its icon font, and the same for Android's fonts (the launcher and its menus) | `gen.py fonts` |
-| `native/picpatch.h` | The lettering redrawn in about 3600 of the camera's pictures, which pictures take the accent colour, and where the text colours are | `gen.py pictures` |
+| `native/helper/fontpatch.h` | The new letter shapes for the camera's UI font (Univers) and for the lettering inside its icon font, and the same for Android's fonts (the launcher and its menus) | `gen.py fonts` |
+| `native/helper/picpatch.h` | The lettering redrawn in about 3600 of the camera's pictures, which pictures take the accent colour, and where the text colours are | `gen.py pictures` |
 
 Both are made by one script, `generate/gen.py`. How they work is explained in
 [FontsAndPictures.md](FontsAndPictures.md).
@@ -126,8 +126,8 @@ python3 $REPO/generate/gen.py pictures
 They must be the same, byte for byte, as the ones in the repository:
 
 ```sh
-cmp fontpatch.h $REPO/native/fontpatch.h && echo "fontpatch.h: same"
-cmp picpatch.h  $REPO/native/picpatch.h  && echo "picpatch.h: same"
+cmp fontpatch.h $REPO/native/helper/fontpatch.h && echo "fontpatch.h: same"
+cmp picpatch.h  $REPO/native/helper/picpatch.h  && echo "picpatch.h: same"
 ```
 
 If they're the same, your camera files and tools are right, and any difference after this comes from your own
@@ -191,8 +191,8 @@ change the colour or the font; see the end of this guide if you want to improve 
 Copy your new header(s) into the repository:
 
 ```sh
-cp fontpatch.h $REPO/native/fontpatch.h     # if you made it
-cp picpatch.h  $REPO/native/picpatch.h      # if you made it
+cp fontpatch.h $REPO/native/helper/fontpatch.h     # if you made it
+cp picpatch.h  $REPO/native/helper/picpatch.h      # if you made it
 ```
 
 Build the app (this also builds the helper with your headers) and install it, as described in the Readme:

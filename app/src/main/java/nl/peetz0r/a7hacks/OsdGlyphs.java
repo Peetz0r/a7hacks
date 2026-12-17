@@ -14,7 +14,7 @@ import java.io.IOException;
 /**
  * The glyphs of our own on-screen text (the OSD loop's clock, liba7hacks.so --osd-loop) in the camera's own font,
  * for when A7HACKS.INI's font is off: Sony's text is in Univers then, and ours should be too. Univers is Sony's,
- * so it can't ship with the app (the Comic Relief glyphs do, in the helper: native/toastfont.h); this renders
+ * so it can't ship with the app (the Comic Relief glyphs do, in the helper: native/helper/toastfont.h); this renders
  * them on the camera from Android's copy (/system/fonts/UniversOTS-SJ.ttf, the same Univers as the camera UI's)
  * with Android's own text rendering, into a file in RAM that the helper reads: /mnt/wv_cache (a tmpfs anyone may
  * write, for Android's DRM cache; /android/mnt/wv_cache to the helper). Nothing goes to flash.

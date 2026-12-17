@@ -7,12 +7,11 @@
  * is used wherever that fits too, or else the same with a longer search (medium: most of the rest fit that way).
  * Used by a7hacks (--font-patcher) and, built on its own with
  * -DUXCLZ_MAIN, by generate/gen.py, so both produce the same bytes. */
-#ifndef UXCLZ_C
-#define UXCLZ_C
+#include "uxclz.h"
 static const unsigned char lz_lens[16] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 32, 64};
 
 /* unpacks src (n bytes) into dst (room cap): bytes written, or -1 if src isn't that format */
-static int lz_decode(const unsigned char *src, int n, unsigned char *dst, int cap) {
+int lz_decode(const unsigned char *src, int n, unsigned char *dst, int cap) {
     int i = 0, o = 0;
     while (i < n && o < cap) {
         if (src[i] != 0xf0) return o ? o : -1;       /* past the last block (padding) */
@@ -40,9 +39,12 @@ next:   ;
 }
 
 #define LZ_CHAIN 96
-static unsigned short lz_head[4096], lz_prev[4096], lz_start[4096];
+static unsigned short lz_head[4096];
+static unsigned short lz_prev[4096];
+static unsigned short lz_start[4096];
 static unsigned int lz_cost[4097];
-static unsigned short lz_len[4096], lz_dist[4096];
+static unsigned short lz_len[4096];
+static unsigned short lz_dist[4096];
 /* packs one block (n <= 4096) at dst: bytes written */
 static int lz_block(const unsigned char *s, int n, unsigned char *dst) {
     for (int h = 0; h < 4096; h++) lz_head[h] = 0xffff;
@@ -94,7 +96,9 @@ static int lz_block(const unsigned char *s, int n, unsigned char *dst) {
 #define LZ_MCHAIN 256
 /* its table isn't cleared for every block (that cost more than packing a small picture): an entry counts only
  * if it carries this block's number (above the position's 12 bits) */
-static unsigned int lz_qhead[4096], lz_qprev[4096], lz_qgen;
+static unsigned int lz_qhead[4096];
+static unsigned int lz_qprev[4096];
+static unsigned int lz_qgen;
 static int lz_block_quick(const unsigned char *s, int n, unsigned char *dst, int chain) {
     if (++lz_qgen >= 1u << 20) { for (int h = 0; h < 4096; h++) lz_qhead[h] = 0; lz_qgen = 1; }
     unsigned int g = lz_qgen << 12;
@@ -132,10 +136,7 @@ static int lz_block_quick(const unsigned char *s, int n, unsigned char *dst, int
 }
 /* packs n bytes at dst (room: n + n / 8 + 16 per block is plenty): how LZ_CHEAPEST, LZ_QUICK or LZ_MEDIUM;
  * bytes written */
-#define LZ_CHEAPEST 0
-#define LZ_QUICK 1
-#define LZ_MEDIUM 2
-static int lz_encode(const unsigned char *s, int n, unsigned char *dst, int how) {
+int lz_encode(const unsigned char *s, int n, unsigned char *dst, int how) {
     int o = 0;
     for (int i = 0; i < n; i += 4096) {
         int b = n - i < 4096 ? n - i : 4096;
@@ -157,7 +158,7 @@ static const char uxclz_help[] =
     "  m  pack, the medium way (a longer search than q)\n"
     "  d  unpack\n"
     "Reads stdin (at most 4 MB), writes stdout; exit status 1 if the data doesn't unpack or doesn't fit.\n"
-    "Build: cc -O2 -DUXCLZ_MAIN -x c -o uxclz native/uxclz.c (generate/gen.py builds and runs it by itself).\n"
+    "Build: cc -O2 -DUXCLZ_MAIN -x c -o uxclz native/helper/uxclz.c (generate/gen.py builds and runs it by itself).\n"
     "\n"
     "This help text was written by an LLM\n";
 int main(int argc, char **argv) {
@@ -173,5 +174,4 @@ int main(int argc, char **argv) {
     fwrite(out, 1, (size_t)m, stdout);
     return 0;
 }
-#endif
 #endif

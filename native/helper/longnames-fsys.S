@@ -1,15 +1,15 @@
 @ Long file names on the SD card, Sony Fsys's part (libInfraFsys.so 4.01, 374316 bytes, linked at its own addresses;
-@ see "long file names" in native/pics.c): its path parser, fsys_CreatePathInfo (0x19250). The cave sits at
+@ see "long file names" in native/helper/codepatch.c): its path parser, fsys_CreatePathInfo (0x19250). The cave sits at
 @ 0x59198, past the end of the code in the last code page: there the code mapping holds a copy of the start of the
 @ data segment that nothing reads (the data mapping of that page is a copy of its own, written by the relocations:
 @ checked on the camera, 2026-12-16). The other sections are the call sites, each one aligned word; the stub
-@ sections only name Sony's places for the linker (not written). Built into native/pics.c as words:
+@ sections only name Sony's places for the linker (not written). Built into native/helper/codepatch.c as words:
 @   llvm-mc -triple=thumbv7-linux-gnueabi -filetype=obj longnames-fsys.S -o lnfs.o
 @   ld.lld -T longnames-fsys.ld -o lnfs.elf lnfs.o
 @ The parser copies the path into PathInfo + 8 (every caller has 0x54 bytes), one component at a time, with a
 @ position (r3) into a table of what may come where: 8 name characters, '.', 3 more. Past the 12th it started a
 @ component anew without a separator and without any bound (the table stopped it before). Ours: the table lets
-@ any character come anywhere (pics.c), the position stays at 12 for a long name, and the copy stops (path not
+@ any character come anywhere (codepatch.c), the position stays at 12 for a long name, and the copy stops (path not
 @ valid) once it reaches PathInfo + 0x50 (at most 3 bytes go in between two checks: '.', and a two-byte
 @ Shift-JIS character). r6: where the next byte goes, r11: the PathInfo, r10 free here (loaded anew before use).
 	.syntax unified

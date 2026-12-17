@@ -66,25 +66,27 @@ def ndkClang = {
     new File(ndks.last(), rel).absolutePath
 }
 def buildHelper = tasks.register('buildHelper', Exec) {
-    description = 'Builds the root helper liba7hacks.so from native/'
-    def src = rootProject.file('native')
+    description = 'Builds the root helper liba7hacks.so from native/helper/'
+    def src = rootProject.file('native/helper')
     def out = helperDir.get().file('armeabi/liba7hacks.so').asFile
+    def sources = fileTree(src) { include '*.c' }
     inputs.files(fileTree(src) { include '*.c', '*.h' })
     outputs.file(out)
     workingDir src
-    // musleabi: floating point in software, no VFP or NEON instructions (see the top of native/a7hacks.c)
+    // musleabi: floating point in software, no VFP or NEON instructions (see the top of native/helper/a7hacks.c)
     executable localZig
     args 'cc', '-target', 'arm-linux-musleabi', '-mcpu=cortex_a5-neon', '-Os', '-static', '-s',
-        '-o', out.absolutePath, 'a7hacks.c'
+        '-o', out.absolutePath
     // zig keeps its caches in build/, not in the home directory
     environment 'ZIG_GLOBAL_CACHE_DIR', layout.buildDirectory.dir('zig-cache').get().asFile.absolutePath
     environment 'ZIG_LOCAL_CACHE_DIR', layout.buildDirectory.dir('zig-cache').get().asFile.absolutePath
     doFirst {
         out.parentFile.mkdirs()
         // its build time (UTC), set here and not with the other arguments, so that it doesn't count as an input:
-        // the helper is only rebuilt (and gets a new time) when native/ changes. No shell in between: the
+        // the helper is only rebuilt (and gets a new time) when native/helper changes. No shell in between: the
         // quotes reach clang, which makes the macro a string literal.
         args '-DA7_BUILT="' + utcNow() + '"'
+        args sources.files.collect { it.name }.sort()     // every file in native/helper, each compiled on its own
         logger.lifecycle("liba7hacks.so with $localZig")
     }
     // A new helper: the APKs built so far go. The Android plugin packs debug APKs incrementally, and a changed

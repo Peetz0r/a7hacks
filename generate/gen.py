@@ -1,4 +1,4 @@
-"""Makes the two headers the font patcher (../native/a7hacks.c) is built from, from a copy of the camera's
+"""Makes the two headers the font patcher (../native/helper/font.c, pics.c) is built from, from a copy of the camera's
 /usr/share/app. See docs/Generate.md."""
 import argparse, os, sys, shutil, time, logging
 logging.getLogger("fontTools").setLevel(logging.ERROR)    # its warnings about Sony's font headers

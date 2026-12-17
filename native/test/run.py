@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Before/after tests for the root helper (native/a7hacks.c): runs two builds of it on the same fake camera and
+"""Before/after tests for the root helper (native/helper/): runs two builds of it on the same fake camera and
 says where they do something different. See --help."""
 import argparse
 import hashlib
@@ -15,7 +15,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 PROJECT = os.path.dirname(REPO)
 
 HELP = """\
-Runs two test builds of the helper (-DA7TEST: native/test/shim.c in front of its syscalls) in the same fake camera
+Runs two test builds of the helper (-DA7TEST: native/test/shim.c in front of its syscalls, sys.c) in the same fake camera
 and compares everything each one does: exit status, stdout, stderr, the files it leaves, every physical memory page
 it changes (the fake /dev/mem), and the shim's log of memory writes (in order), kills, ioctls and clock settings.
 The reference is a commit (--ref, default HEAD), the other build is the working tree (or --new COMMIT); "-" for
@@ -110,19 +110,26 @@ def localprop(name):
 # ---- builds ----
 def build(src, out, work):
     """the test helper from a native/ folder"""
-    c = open(os.path.join(src, "a7hacks.c"), encoding="utf-8", errors="replace").read()
+    helper = os.path.join(src, "helper")
+    if os.path.isdir(helper):                   # since the split: native/helper/*.c, each compiled on its own
+        files = sorted(f for f in os.listdir(helper) if f.endswith(".c"))
+        c = open(os.path.join(helper, "sys.c"), encoding="utf-8", errors="replace").read()
+        src = helper
+    else:                                       # before: one native/a7hacks.c
+        files = ["a7hacks.c"]
+        c = open(os.path.join(src, "a7hacks.c"), encoding="utf-8", errors="replace").read()
     if "A7TEST" not in c:
-        die(src + ": this a7hacks.c has no test hook (A7TEST): too old for these tests")
+        die(src + ": no test hook (A7TEST): too old for these tests")
     defs = ["-DA7TEST", '-DA7_BUILT="test"']
     if "_start_c" in c:
         cc = localprop("a7hacks.clang") or "clang"
         cmd = [cc, "--target=arm-linux-gnueabi", "-march=armv7-a", "-mfpu=none", "-mfloat-abi=soft", "-static",
-               "-nostdlib", "-ffreestanding", "-Os", "-fuse-ld=lld"] + defs + ["-o", out, "a7hacks.c"]
+               "-nostdlib", "-ffreestanding", "-Os", "-fuse-ld=lld"] + defs + ["-o", out] + files
         env = None
     else:
         zig = localprop("a7hacks.zig") or os.environ.get("ZIG") or "zig"
         cmd = [zig, "cc", "-target", "arm-linux-musleabi", "-mcpu=cortex_a5-neon", "-Os", "-static", "-s"] + defs + \
-              ["-o", out, "a7hacks.c"]
+              ["-o", out] + files
         env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=os.path.join(work, "zig-cache"),
                    ZIG_LOCAL_CACHE_DIR=os.path.join(work, "zig-cache"))
     r = subprocess.run(cmd, cwd=src, env=env, capture_output=True, text=True)

@@ -1,5 +1,6 @@
-#include "a7hacks.h"
-/* ---- the UI's pictures with lettering in them (part of --font-patcher, font.c) ----
+/* pics.c: the UI's pictures with lettering in them, and the text accent colour: the pictures' part of the UI patcher
+ * (patcher.c, --font-patcher).
+ * ---- the UI's pictures with lettering in them ----
  * Many things the camera shows as text are pictures Sony drew in Univers: the focal lengths in the SteadyShot
  * list, the menu page numbers, AWB, MF, ISO, ... They live in /usr/share/app/image_*.uxc, which the UI maps.
  * A picture's record gives where its data is (its own data area, a fixed number of bytes); the data is Sony's
@@ -17,6 +18,7 @@
  * change, the main file is 30 MB); a reboot brings back the original, and so does the patcher itself, from flash
  * (picorig), when the switches or the hue change. What was written, and which way, is kept in PWFILE (RAM): a
  * patcher started again knows its pictures by it. */
+#include "a7hacks.h"
 #include "picpatch.h"
 struct pp pps[] = {
     {PICDIR "image_cmn_43.uxc", PC_SIZE, pc_head, PC_COUNT, pc_off, pc_len, pc_old, pc_ohash, pc_raw, pc_wh, pc_run, pc_rlen, pc_fnlen, pc_fnew, pc_runs, pc_rid, PC_NRID, pc_rix, 0, 0},
@@ -31,18 +33,14 @@ _Static_assert(sizeof pps / sizeof pps[0] == NPP, "NPP: the number of picture fi
  * made again from Sony's original, read from flash (picorig), and one this way leaves alone gets the original
  * back. picwh: the way and the hue, as the record has them per picture. */
 int picway;
-u32 picwh;
-u32 picother;                     /* pictures left as they are: neither Sony's nor ours, and the original not
-                                            to be had from flash (status qN) */
-u32 picnoroom;                    /* pictures that didn't fit the room in this colour and stay Sony's (status rN) */
-u32 picmerged;                    /* pictures with shades merged (or black around them, or only our lettering)
-                                            to fit (status mN) */
+static u32 picwh;
+struct picst pic;
 static u8 pbad[NPP][PIC_MAXCOUNT];       /* pictures that didn't come out as expected: left alone (2: no original to be
                                             had, 3: stays Sony's, no room) */
 static u8 pok[NPP][PIC_MAXCOUNT];        /* pictures found as this way wants them (their pages are locked, so they
                                             stay): not hashed again while the rest are being done */
 int picflush;                     /* the label store also gives up its copies of the pictures we change */
-u32 pwhcode(int way, int hue) { return (u32)way | (u32)((way & PW_ACCENT ? hue : 0) + 512) << 8; }
+static u32 pwhcode(int way, int hue) { return (u32)way | (u32)((way & PW_ACCENT ? hue : 0) + 512) << 8; }
 
 /* ---- what the font patcher wrote: PWFILE, in RAM (gone at a cold start, as are the pictures) ----
  * u32 "A7P2", PIC_ID (only good for this picpatch.h), NPP; per file its count, then per picture u32 length (0: not
@@ -209,7 +207,7 @@ static int picset(int k, int i, int st) {
         return 1;
     }
     if (n < 0 || (u32)n > P->len[i]) return -1;
-    if (what == PB_MERGED || what == PB_PADDING || what == PB_KEPTFONT) picmerged++;
+    if (what == PB_MERGED || what == PB_PADDING || what == PB_KEPTFONT) pic.merged++;
     u32 raw = P->raw[i] & PF_SIZE;
     u32 uh = fnv(what == PB_MERGED || what == PB_PADDING ? pmrg : pbuf, raw);
     hold(1);                                   /* a stop waits until the picture is written whole */
@@ -224,7 +222,7 @@ static int picset(int k, int i, int st) {
     return picstate(k, i) == 1 ? 0 : -2;
 }
 /* maps and locks the picture files that are exactly the ones we know: how many */
-int picsopen(void) {
+static int picsopen(void) {
     int n = 0;
     picrecload();
     for (int k = 0; k < NPP; k++) {
@@ -244,9 +242,9 @@ int picsopen(void) {
  * of a second of the CPU every 10 s; their pages are locked in RAM, so only a write of the UI's could undo one:
  * each is looked at every few minutes). */
 #define PIC_SLICES 30
-int picfirstin;                   /* the first PIC_NFIRST of pic_ord (the ones seen most) are all in */
+static int picfirstin;            /* the first PIC_NFIRST of pic_ord (the ones seen most) are all in */
 static int picslice;                     /* the slice the next budget-0 call looks at */
-u32 picsdo(int budget, int *left) {
+static u32 picsdo(int budget, int *left) {
     u32 done = 0, other = 0, noroom = 0; *left = 0; int check = budget == 0, firstleft = 0, slice = picslice;
     if (check) picslice = (picslice + 1) % PIC_SLICES;
     for (int t = 0; t < PIC_NORD; t++) {            /* in the order of order.txt: the ones seen most first */
@@ -275,8 +273,8 @@ u32 picsdo(int budget, int *left) {
     }
     picrecsave();
     picfirstin = !firstleft;
-    picother = other;
-    picnoroom = noroom;
+    pic.other = other;
+    pic.noroom = noroom;
     return done;
 }
 /* how many pictures in RAM aren't Sony's; restore (--font-restore, with /dev/mem open): Sony's back first, from
@@ -386,7 +384,7 @@ static struct ct cts[] = {
     {PICDIR "style_cmn.uxc", STY_SIZE, STY_HASH, STY_N, sty_off, sty_old, sty_new, 0},
 };
 /* the text colours' new values, once the hue is chosen (pictabs) */
-void colsnew(void) {
+static void colsnew(void) {
     for (unsigned c = 0; c < sizeof cts / sizeof cts[0]; c++)
         for (int k = 0; k < cts[c].n; k++) cts[c].nw[k] = hturn8(cts[c].old[k]);
 }
@@ -432,10 +430,6 @@ int colours(int on) {
  * width | height << 16 (whole tiles), 1, 0, its physical address, its resource id 0x02xxxxxx. Walks the UI's
  * [heap] and anonymous memory for such headers of our pictures, whose texture lies wholly inside one of the
  * UI's /dev/stream mappings. Returns how many textures changed, or <0 (can't). */
-int texd;
-int texe;
-int texa;     /* textures brought up to date: at the end, once the first pictures were in, and
-                                    after the first batch (the accent's backgrounds and highlights: order.txt) */
 u32 txpa[MAXTEX];
 int ntx;
 u8 tpg[4096];
@@ -450,7 +444,7 @@ static int texpaint(u32 res, u32 tpa, u32 dim) {
     if (ntx < MAXTEX) txpa[ntx++] = tpa;
     return texwrite(ki, tpa, dim & 0xffff, dim >> 16);
 }
-int texpass(void) {
+static int texpass(void) {
     findprocs(0);
     if (!npids) return -1;
     int pid = pids[0];
@@ -470,4 +464,53 @@ int texpass(void) {
             }
         }
     return changed;
+}
+
+/* ---- the pictures' part of the UI patcher (patcher.c) ----
+ * Before the font: the picture files mapped and locked, whatever the switches (a page read again from flash next to
+ * one of ours: a broken picture), the colour tables and the text colours for the hue, and the way the pictures are
+ * done: our lettering, the accent, both, or (both off) none, whatever they were (one ours another way is made
+ * again from Sony's original, from flash: picorig). */
+void picsetup(void) {
+    pic.on = picsopen();
+    pictabs(sw & SW_ACCENT ? swhue : 0);           /* the colour tables, and the text colours, for this hue */
+    colsnew();
+    picway = (sw & SW_FONT ? PW_FONT : 0) | (sw & SW_ACCENT && pichue ? PW_ACCENT : 0);
+    picwh = pwhcode(picway, pichue);
+}
+/* after the font: the text colours Sony's without the accent, and none of ours in yet */
+static u32 texd2;                     /* the next look at the textures (picrecheck) */
+void picbegin(void) {
+    if (!(sw & SW_ACCENT)) colours(0);                          /* the text colours: Sony's */
+    picflush = 0;                     /* the label store gives up its copies of our pictures once all are in */
+    pic.state = 0;
+    pic.texd = -2; texd2 = 0;         /* textures brought up to date (-2: not looked yet, -1: can't), next look */
+    pic.texe = pic.texa = -1;         /* -1: the first pictures (the first batch) aren't all in yet */
+}
+/* the text accent colour (status a) */
+void colstep(void) { pic.acc = (sw & SW_ACCENT) ? colours(1) : 0; }
+#define PIC_BATCH 100                   /* pictures per pass of the UI patcher (passes 10 ms apart while there are more) */
+/* a batch of pictures; once all are in, a look at a slice of them. 1: they have just all come in (the label
+ * store's copies go: picflush) */
+int picstep(void) {
+    pic.done = 0; pic.left = 0;
+    if (pic.on && pic.state != 2) {         /* a batch at a time; once all are in, the label store's copies go */
+        pic.done = picsdo(PIC_BATCH, &pic.left);
+        if (pic.texa < 0 && pic.left) {                 /* the first batch is in: the menus' highlights on screen at once */
+            int r = texpass(); pic.texa = r > 0 ? r : 0;
+        }
+        if (pic.texe < 0 && picfirstin && pic.left) {   /* the ones seen most are in: those already on screen too, now */
+            int r = texpass(); pic.texe = r > 0 ? r : 0;
+        }
+        if (!pic.left) { pic.state = 2; picflush = 1; return 1; }
+    } else if (pic.on) { int z; pic.done = picsdo(0, &z); }
+    return 0;
+}
+/* once all are in: the pictures the UI unpacked before ours came (texpass), then once more ten minutes later */
+void picrecheck(void) {
+    if (pic.state == 2 && (pic.texd == -2 || (texd2 && secs() >= texd2))) {
+        int r = texpass();
+        if (r >= 0) pic.texd = (pic.texd > 0 ? pic.texd : 0) + r; else if (pic.texd == -2) pic.texd = r;
+        texd2 = texd2 ? 0 : secs() + 600;        /* once more ten minutes later, then no more */
+    }
 }

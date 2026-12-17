@@ -2,16 +2,6 @@
  * files' offset from UTC. */
 #include "a7hacks.h"
 
-/* the offset word for the files' times (codepatch.c, tzw): the camera's minutes east of UTC from udate, when it
- * knows them (its time is set), else none (Sony's "not valid" stays) */
-static void tzupdate(void) {
-    long t; int off;
-    tzon = udread(&t, &off) == 1;
-    if (!tzon) return;
-    tzw[0] = 1; tzw[1] = 0; tzw[2] = (u8)off; tzw[3] = (u8)((u32)off >> 8);
-    u32 secs = (u32)(off * 60);
-    fuw[0] = (u8)secs; fuw[1] = (u8)(secs >> 8); fuw[2] = (u8)(secs >> 16); fuw[3] = (u8)(secs >> 24);
-}
 /* File names on the SD card in any case. FuFsys (libInfraFuFsys.so, the card's FUSE layer inside im.elf) answers a
  * lookup (getattr) from a list of the directory's names, read with Fsys_FindFirst/FindNext as they are on the
  * card, which it compares with the name asked for, upper-cased on the way (g_fufsysCharConv), using strcmp: so
@@ -38,6 +28,7 @@ static int filepage(const char *path, u32 size, u32 page, u32 n, u32 hash) {
     sc(SYS_MUNMAP, a, 4096, 0, 0, 0);
     return ok;
 }
+static int fuin;                 /* fucase: ours is in (status l) */
 static int fucase(int on) {
     static int known = -1;              /* the files are on the camera's read-only root: checked once */
     fuin = 0;
@@ -82,12 +73,12 @@ static int fsreport(char *st, int t, int c) {
     int k = scat(st, 0, "on");
     if (c >= 0 && fuin) k = scat(st, k, " l");
     else { k = scat(st, k, " lerr"); k = scatn(st, k, (u32)(c < 0 ? -c : 1)); }
-    if (tzinon) { k = scat(st, k, tzin < 0 ? " z-" : " z+"); k = scatn(st, k, (u32)(tzin < 0 ? -tzin : tzin)); }
-    else if (!tzon) k = scat(st, k, " znone");
+    if (cp.tzin) { k = scat(st, k, cp.tz < 0 ? " z-" : " z+"); k = scatn(st, k, (u32)(cp.tz < 0 ? -cp.tz : cp.tz)); }
+    else if (!cp.tzon) k = scat(st, k, " znone");
     else { k = scat(st, k, " zerr"); k = scatn(st, k, (u32)(t < 0 ? -t : 1)); }
-    if (lfnin) k = scat(st, k, " n");
+    if (cp.lfn) k = scat(st, k, " n");
     else { k = scat(st, k, " nerr"); k = scatn(st, k, (u32)(t < 0 ? -t : 1)); }
-    return fuin && (tzinon || !tzon) && lfnin;
+    return fuin && (cp.tzin || !cp.tzon) && cp.lfn;
 }
 int fspatch(int on) {
     swread();
@@ -95,17 +86,17 @@ int fspatch(int on) {
     mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
     memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
     if (memfd < 0) { fsstatus("error open /dev/mem"); out("error open /dev/mem"); return 2; }
-    h24fsgrp = 1;                                  /* clock24: only the file system's places */
+    cpfsloop();                                    /* cpapply: only the file system's places */
     if (!on) {
-        tzon = 0;
-        int t = clock24(0), c = fucase(0);
+        cp.tzon = 0;
+        int t = cpapply(0), c = fucase(0);
         const char *e = t < 0 || c < 0 ? "off partly" : "off";
         fsstatus(e); out(e); return t < 0 || c < 0 ? 2 : 0;
     }
     char last[80]; last[0] = 0;
     for (u32 pass = 0; ; pass++) {
-        tzupdate();
-        int t = clock24(1), c = fucase(1);
+        cptz();
+        int t = cpapply(1), c = fucase(1);
         char st[80];
         int all = fsreport(st, t, c);
         int changed = 0;

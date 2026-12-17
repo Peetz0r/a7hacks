@@ -80,6 +80,8 @@ void sayn(u32 v);
 void sayx(u32 v);
 u32 usnow(void);
 u32 msclock(int id);
+u32 secs(void);
+extern int mypid;                 /* our own pid (set by the modes that write through /proc/PID/pagemap) */
 
 /* ---- mem.c ---- */
 /* physical memory: /dev/mem, opened read-write by the modes that need it */
@@ -95,7 +97,6 @@ int vrw(int pid, u32 va, u8 *b, int n, int wr);
 /* one line of /proc/PID/maps: start, end, offset, permissions, the path (n characters, not 0-terminated) */
 struct mapline { u32 s, e, off; char r, w, x; const char *path; int n; };
 int eachmap(int pid, void (*line)(const struct mapline *));
-const char *hexp(const char *p, const char *end, u32 *v);
 int starts(const char *p, int n, const char *s);
 /* readmaps: the mappings of one process worth looking through (mstart..mend), the UI's mark (isui), and with
  * heaponly only its own data (heapmap: the [heap]), with wantstream its /dev/stream mappings too */
@@ -107,7 +108,6 @@ extern int nmaps, isui, heaponly, heapmap, wantstream;
 extern u32 streampa[MAXSTREAM], streamlen[MAXSTREAM];
 extern int nstreams;
 extern u32 futext, libctext;   /* FuFsys's and libc's code, in the last process read (fs.c) */
-extern int fuin;
 /* the page being searched (with up to LREC-1 bytes of its neighbours on each side), pagemap entries for it, and
  * how many pages the last search looked at */
 extern u8 spage[32 + 4096 + 32];
@@ -199,17 +199,24 @@ struct pf {
     u32 *src;                     /* where each range's new bytes start in data */
     const u8 *map;                /* the file, mapped shared and read-only (and locked in RAM while the font patcher runs) */
 };
-extern int mypid;
-void ftstatus(const char *s);
-int font(int on);
 int fontmap(int f, int lock);
 int frange(int f, int i);
 extern const u8 zeros[1024];
 int fset(int f, int i);
 int funset(int f, int i);
-u32 secs(void);
-extern u32 tookf;
-extern u32 tookp;
+/* the font's part of the UI patcher (patcher.c), and its status */
+struct ftst {
+    int done, left, total;        /* ranges in, still to come, in all */
+    int wrote;                    /* fontstep wrote some of the UI's (its caches are out of date) */
+    int noicons, noandroid;       /* the icon font, Android's fonts: not the files we know, left alone */
+    int cache, labels;            /* glyphs marked stale, labels taken out by the last flush (-1: none found, -2: none yet) */
+};
+extern struct ftst ft;
+int fontstart(void);
+void fontbegin(void);
+int fontstep(u32 t0);
+void fontflush(void);
+int fontrestore(void);
 /* for research.c's tools */
 extern struct pf pfs[];
 
@@ -246,30 +253,33 @@ struct pp {
 struct ct {
     const char *path; u32 size, hash; int n; const u32 *off, *old; u32 *nw; const u8 *map;
 };
-extern int texd;
-int texpass(void);
 extern int picway;
-extern u32 picwh;
-extern u32 picother;
-extern u32 picnoroom;
-extern u32 picmerged;
 extern int picflush;
-u32 pwhcode(int way, int hue);
 void picunmap(int k);
 int picmap(int k, int lock);
 const u8 *picorig(int k, int i);
-int picsopen(void);
-extern int picfirstin;
-u32 picsdo(int budget, int *left);
 int picsnew(int restore);
 int picfind(u32 id);
 int ispic(u32 id);
 int picpaint(int pid, u32 entry, u32 id);
-void colsnew(void);
 int colours(int on);
 extern u8 pblk[4096];
-extern int texe;
-extern int texa;
+/* the pictures' part of the UI patcher (patcher.c), and its status */
+struct picst {
+    int on;                       /* the picture files are ours to look after (picsopen) */
+    int state;                    /* 2: all our pictures are in */
+    u32 done; int left;           /* pictures this way's, still to do (this pass) */
+    int acc;                      /* text accent colours in (status a) */
+    u32 other, noroom, merged;    /* status q, r, m: see picsdo */
+    int texd, texe, texa;         /* textures brought up to date: at the end (-2: not looked yet, -1: can't), once
+                                     the first pictures were in, after the first batch (-1: not yet) */
+};
+extern struct picst pic;
+void picsetup(void);
+void picbegin(void);
+void colstep(void);
+int picstep(void);
+void picrecheck(void);
 /* for research.c's tools */
 extern u32 txpa[MAXTEX];
 extern int ntx;
@@ -280,32 +290,38 @@ extern struct pp pps[];
 
 /* ---- codepatch.c ---- */
 struct h24f { const char *path; u32 size, page, hash; const u8 *map; };
-u32 manualfl(void);
-extern u32 pkin;
+int cpapply(int on);
+/* what is in (cpapply): the UI patcher's status line (h d i k u) and the file system patcher's (z n) */
+struct cpst {
+    u32 h24, lay;                 /* places of the 24 hour time, of the DISP layouts, ours (status h, d) */
+    u32 iris;                     /* the focal length the label has been given (status i) */
+    u32 pk;                       /* 0x1YYCBCR: the peaking colour that is in (status k), 0: Sony's */
+    int nfc;                      /* the NFC tag is our link (status u) */
+    int tzon;                     /* the camera knows its offset from UTC (udate: cptz) */
+    int tzin, tz;                 /* the files' offset is ours, in minutes east of UTC (status z) */
+    int lfn;                      /* long file names: ours is in (status n) */
+};
+extern struct cpst cp;
+/* the peaking colour: the one asked for, as the lookup's bytes (pkw, pkon: one is asked for), the one cpapply just
+ * took out (peaking.c) */
 extern u8 pkw[4];
 extern int pkon;
-extern u8 tzw[4];
-extern int tzon;
-extern int h24fsgrp;
-extern u32 irisfl;
-extern int irison;
-extern int nfcin;
-extern int tzin;
-extern int lfnin;
-extern u32 h24in;
 extern u32 pkold;
-int clock24(int on);
-extern u8 fuw[4];
-extern int tzinon;
-extern u32 layin;
-extern u32 irisin;
+/* the code patches' part of the UI patcher (patcher.c), and the file system patcher's (fs.c) */
+void cpstart(void);
+void cpstep(void);
+int cpidle(void (*report)(void));
+void cpfsloop(void);
+void cptz(void);
 
 /* ---- peaking.c ---- */
-extern int pkav;
+void pkinit(int av);
 void pkupdate(void);
-void ftreport(char *st, char *last, int left, int done, int total, int cache, int labels, int pics,
-                     u32 pdone, int pleft, int acc, int noicons, int noandroid);
 void pkgone(void);
+
+/* ---- patcher.c ---- */
+void ftstatus(const char *s);
+int patcher(int on);
 
 /* ---- fs.c ---- */
 int fspatch(int on);

@@ -67,3 +67,10 @@ u32 usnow(void) {          /* microseconds, wrapping: only differences count */
     return (u32)ts[0] * 1000000u + (u32)ts[1] / 1000u;
 }
 u32 msclock(int id) { long ts[2] = {0, 0}; sc(SYS_CLOCK_GETTIME, id, (long)ts, 0, 0, 0); return (u32)ts[0] * 1000u + (u32)ts[1] / 1000000u; }
+/* seconds since some fixed moment (CLOCK_MONOTONIC: not moved by --set-clock) */
+u32 secs(void) {
+    long ts[2] = {0, 0};
+    sc(SYS_CLOCK_GETTIME, 1, (long)ts, 0, 0, 0);
+    return (u32)ts[0];
+}
+int mypid;

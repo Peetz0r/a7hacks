@@ -1,5 +1,5 @@
-/* font.c: the font patcher (--font-patcher, --font-restore): the UI's fonts and Android's, and the loop that also does
- * the pictures (pics.c), the text colours and Sony's code patches (codepatch.c), peaking (peaking.c). */
+/* font.c: the UI's fonts and Android's, in Comic Relief: the font's part of the UI patcher (patcher.c,
+ * --font-patcher, --font-restore). */
 #include "a7hacks.h"
 
 /* ---- UI font (mode F) ---- */
@@ -39,9 +39,7 @@ struct pf pfs[] = {
 };
 _Static_assert(sizeof pfs / sizeof pfs[0] == NPF, "NPF: the number of font files");
 static u8 act[NPF];               /* the files the font patcher looks after (font switched off: none of them) */
-int mypid;
 
-void ftstatus(const char *s) { statusto(FTSTATUS, FTSTATUS ".t", s); }
 
 /* maps file f (lock: and locks it, so its file-cache pages stay where they are): 0 ok, <0 error */
 int fontmap(int f, int lock) {
@@ -100,7 +98,6 @@ static int fset1(int f, int i) {
     return frange(f, i) == 1 ? 0 : -1;
 }
 
-#define PIC_BATCH 100                   /* pictures per pass of the font patcher's loop (passes 10 ms apart while there are more) */
 
 /* ---- Android's font back, from flash ----
  * As with the pictures (pics.c, picorig): the partition's block device has a cache of its own that never saw our
@@ -272,56 +269,18 @@ static int fontoff1(void) {
     return left;
 }
 
-/* --font-patcher: put the new outlines in place and keep them there (runs forever); icons: the icon lettering and the
- * pictures with lettering in them too (pics.c); --font-restore: put the camera's own fonts back (the pictures stay
- * until the next start: the UI keeps their files mapped) */
-/* the font patcher's status line (see the top of a7hacks.c), written when it changed; st: the line */
-/* seconds since some fixed moment (CLOCK_MONOTONIC: not moved by --set-clock) */
-u32 secs(void) {
-    long ts[2] = {0, 0};
-    sc(SYS_CLOCK_GETTIME, 1, (long)ts, 0, 0, 0);
-    return (u32)ts[0];
-}
-u32 tookf;
-u32 tookp;              /* seconds the patcher took to get the font, the pictures in (0: not yet) */
-
-int font(int on) {
-    if (!on) {
-        ftstatus("restoring");
-        mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
-        memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
-        pkav = -1;
-        /* the text accent colour, the 12 hour time, ... back to Sony's (the peaking colour on screen too) */
-        if (memfd >= 0) { colours(0); clock24(0); pkgone(); }
-        /* Sony's pictures back first, from flash (pics.c, picorig). The font goes back by dropping the file cache
-         * (read again from flash): not while pictures of ours are still in RAM (one whose original couldn't be had),
-         * as nothing would hold their pages any more, and one read again from flash next to one still ours makes a
-         * picture half Sony's, half ours, which the camera can't unpack (it restarted, scrolling a list of such
-         * pictures). Those go at the next start of the camera, and the font with them. */
-        if ((picsleft = picsnew(1)) > 0) { ftstatus("off pics font"); out("off pics font"); return 0; }
-        int left = fontoff();
-        if (left == 0) {                 /* and the UI's cached Comic glyphs go stale */
-            memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
-            if (memfd >= 0) { flushcache(); labelflush(1); }   /* and the labels drawn in Comic get drawn again */
-        }
-        const char *e = left == 0 ? (picsleft ? "off pics" : "off") : left == -2 ? "badfile" : left < 0 ? "error open font" : "error still in RAM";
-        ftstatus(e); out(e); return left == 0 ? 0 : 2;
-    }
-    swread();
-    memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
-    if (memfd < 0) { ftstatus("error open /dev/mem"); out("error open /dev/mem"); return 2; }
-    mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
+/* ---- the font's part of the UI patcher (patcher.c) ----
+ * The UI font, its icons and Android's fonts: their ranges go in once the UI's read buffers have moved past them
+ * (findwindows), and stay (the files are mapped and locked while the patcher runs). Afterwards the UI's cached
+ * glyphs and labels are drawn again (flushcache, labelflush; a read buffer still holding old bytes: once more when
+ * it has moved on). */
+struct ftst ft;
+static u32 fwin[MAXWIN]; static int fwf[MAXWIN], nfwin = -1; static u32 fwt;   /* read positions at that flush (-1: no recheck) */
+/* the font files mapped and locked, each only if it is exactly the one we know (font switched off: the camera's
+ * own back); 0, or the patcher's exit code (status written) */
+int fontstart(void) {
     for (int f = 0; f < NPF; f++) act[f] = 0;
-    int noicons = 0, noandroid = 0, pics = 0;
-    /* the pictures first, each file only if it is exactly the one we know: their pages stay locked for as long as
-     * this runs, whatever the switches (a page read again from flash next to one of ours: a broken picture). Then
-     * the pictures our lettering, the accent, both, or (both off) none, whatever they were: one ours another way
-     * is made again from Sony's original, from flash (pics.c, picorig) */
-    pics = picsopen();
-    pictabs(sw & SW_ACCENT ? swhue : 0);           /* the colour tables, and the text colours, for this hue */
-    colsnew();
-    picway = (sw & SW_FONT ? PW_FONT : 0) | (sw & SW_ACCENT && pichue ? PW_ACCENT : 0);
-    picwh = pwhcode(picway, pichue);
+    ft.noicons = ft.noandroid = 0;
     if (sw & SW_FONT) {
         int r = fontmap(0, 1);
         if (r < 0) {
@@ -334,116 +293,84 @@ int font(int on) {
         /* the icons: only if it is exactly the file we know too */
         int ok = fontmap(1, 1) == 0;
         for (int i = 0; ok && i < pfs[1].count; i++) if (frange(1, i) < 0) ok = 0;
-        if (ok) act[1] = 1; else { noicons = 1; fontunmap(1); }
+        if (ok) act[1] = 1; else { ft.noicons = 1; fontunmap(1); }
         /* Android's fonts: each only if it is exactly the file we know too */
         for (int f = AF; f < NPF; f++) {
             ok = fontmap(f, 1) == 0;
             for (int i = 0; ok && i < pfs[f].count; i++) if (frange(f, i) < 0) ok = 0;
-            if (ok) act[f] = 1; else { noandroid = 1; fontunmap(f); }
+            if (ok) act[f] = 1; else { ft.noandroid = 1; fontunmap(f); }
         }
     } else if (fontoff() == 0 && fontwas > 0) { flushcache(); labelflush(1); }   /* the font switched off: the
                                        camera's own (and what the UI drew in Comic, drawn again; the pictures held) */
-    if (!(sw & SW_ACCENT)) colours(0);                          /* the text colours: Sony's */
-    int total = 0;
-    for (int f = 0; f < NPF; f++) if (act[f]) total += pfs[f].count;
-    picflush = 0;                     /* the label store gives up its copies of our pictures once all are in */
-    int pics_state = 0;               /* 2: all our pictures are in */
-    texd = -2; u32 texd2 = 0;         /* textures brought up to date (-2: not looked yet, -1: can't), next look */
-    texe = texa = -1;                 /* -1: the first pictures (the first batch) aren't all in yet */
-    int mountok = checksigs() > 0;    /* the camera's code is the one we know: MOUNT (the lens mount) can be read */
-    int lens = (sw & SW_LENS) != 0, peak = (sw & SW_PEAKING) != 0;
-    pkav = mountok;                   /* and the peaking colour copies in av-cam */
-    u32 t0 = secs(); tookf = tookp = 0;   /* for the time it takes (fF, sS in the status) */
-    sc(SYS_NICE, 19, 0, 0, 0, 0);     /* the camera comes first: unpacking and packing pictures takes a while */
-    char last[80]; last[0] = 0;
-    int cache = -2;                  /* glyphs marked stale by the last flush; -1: no cache found; -2: none yet */
-    int labels = -2;                 /* -1: no label cache found */
-    u32 fwin[MAXWIN]; int fwf[MAXWIN], nfwin = -1; u32 fwt = 0;   /* read positions at that flush (-1: no recheck) */
-    for (;;) {
-        int done = 0, left = 0, wrote = 0, afw = 0; u32 pdone = 0;
-        for (int f = 0; f < NPF; f++) if (act[f]) for (int i = 0; i < pfs[f].count; i++)
-            { if (frange(f, i) == 1) done++; else left++; }
-        if (left) {
-            findwindows();
-            for (int f = 0; f < NPF; f++) if (act[f]) for (int i = 0; i < pfs[f].count; i++) {
-                if (frange(f, i) == 1) continue;
-                if (crossesedge(f, i) && secs() - t0 < 30) continue;    /* waits up to 30 s for the UI to move on (it
-                                                                            mostly does within seconds; a buffer that stays
-                                                                            put isn't being read from) */
-                if (fset(f, i) < 0) { ftstatus("error write"); out("error write"); return 2; }
-                done++; left--;
-                if (f >= AF) afw++; else wrote = 1;   /* the UI's caches: not for Android's fonts (arestart) */
-            }
+    return 0;
+}
+/* how many ranges there are (once the pictures have their say: patcher.c), and nothing flushed yet */
+void fontbegin(void) {
+    ft.total = 0;
+    for (int f = 0; f < NPF; f++) if (act[f]) ft.total += pfs[f].count;
+    ft.cache = -2; ft.labels = -2;
+}
+/* the ranges not in yet, each once the UI's read buffers aren't on its edge (waiting up to 30 s from T0); Android's
+ * apps drawn anew once its fonts are all in. -1: a write failed (status written) */
+int fontstep(u32 t0) {
+    int afw = 0;
+    ft.done = ft.left = ft.wrote = 0;
+    for (int f = 0; f < NPF; f++) if (act[f]) for (int i = 0; i < pfs[f].count; i++)
+        { if (frange(f, i) == 1) ft.done++; else ft.left++; }
+    if (ft.left) {
+        findwindows();
+        for (int f = 0; f < NPF; f++) if (act[f]) for (int i = 0; i < pfs[f].count; i++) {
+            if (frange(f, i) == 1) continue;
+            if (crossesedge(f, i) && secs() - t0 < 30) continue;    /* waits up to 30 s for the UI to move on (it
+                                                                        mostly does within seconds; a buffer that stays
+                                                                        put isn't being read from) */
+            if (fset(f, i) < 0) { ftstatus("error write"); out("error write"); return -1; }
+            ft.done++; ft.left--;
+            if (f >= AF) afw++; else ft.wrote = 1;   /* the UI's caches: not for Android's fonts (arestart) */
         }
-        if (afw) {                            /* Android's font all in: the apps that show it now draw it anew */
-            int al = 0;
-            for (int f = AF; f < NPF; f++) if (act[f]) for (int i = 0; i < pfs[f].count; i++) if (frange(f, i) != 1) al++;
-            if (!al) arestart();
-        }
-        int acc = (sw & SW_ACCENT) ? colours(1) : 0;   /* the text accent colour too */
-        irisfl = lens && mountok ? manualfl() : 0;    /* a lens that tells no aperture: its focal length (status) */
-        irison = lens && mountok;                     /* the iris places: with any lens */
-        if (peak) pkupdate();                 /* the peaking colour for Custom (and Sony's copies of it) */
-        clock24(1);                           /* and the time in 24 hours, the DISP layouts, ... (each its switch) */
-        if (!peak) pkgone();                  /* peaking switched off: Sony's Yellow on screen too */
-        int pleft = 0;
-        if (pics && pics_state != 2) {         /* a batch at a time; once all are in, the label store's copies go */
-            pdone = picsdo(PIC_BATCH, &pleft);
-            if (texa < 0 && pleft) {                 /* the first batch is in: the menus' highlights on screen at once */
-                int r = texpass(); texa = r > 0 ? r : 0;
-            }
-            if (texe < 0 && picfirstin && pleft) {   /* the ones seen most are in: those already on screen too, now */
-                int r = texpass(); texe = r > 0 ? r : 0;
-            }
-            if (!pleft) { pics_state = 2; picflush = 1; if (!wrote) { int l = labelflush(1); if (l >= 0) labels = l; } }
-        } else if (pics) { int z; pdone = picsdo(0, &z); }
-        if (wrote) {
-            /* the UI's cached glyphs are now out of date. A block sitting in one of its read buffers still has
-             * the old bytes, so characters drawn from it come out old once more: flush again when every such
-             * buffer has moved on (the UI keeps a file open more than once, and some of those never move) */
-            findwindows();
-            cache = flushcache();
-            labels = labelflush(1);          /* the labels drawn so far: drawn again when next wanted */
-            nfwin = 0;
-            if (cache >= 0)
-                for (int w = 0; w < nwin; w++) if (winpatched(winf[w], win[w])) { fwin[nfwin] = win[w]; fwf[nfwin] = winf[w]; nfwin++; }
-            if (nfwin) fwt = secs(); else nfwin = -1;
-        } else if (nfwin >= 0) {
-            findwindows();
-            int moved = 1;
-            for (int w = 0; w < nfwin; w++) for (int v = 0; v < nwin; v++) if (fwin[w] == win[v] && fwf[w] == winf[v]) moved = 0;
-            if (moved) { int c = flushcache(); if (c >= 0) { cache = c; labels = labelflush(1); } nfwin = -1; }
-            else if (secs() - fwt > 3600) nfwin = -1;         /* not within an hour: leave it */
-        }
-        if (nold && labels >= 0) labelflush(0);   /* the out-of-date labels that were in use: once they aren't */
-        if (!tookf && !left) { tookf = secs() - t0; if (!tookf) tookf = 1; }
-        if (!tookp && pics && pics_state == 2) { tookp = secs() - t0; if (!tookp) tookp = 1; }
-        char st[80];
-        ftreport(st, last, left, done, total, cache, labels, pics, pdone, pleft, acc, noicons, noandroid);
-        if (pics_state == 2 && (texd == -2 || (texd2 && secs() >= texd2))) {   /* the pictures unpacked before ours came */
-            int r = texpass();
-            if (r >= 0) texd = (texd > 0 ? texd : 0) + r; else if (texd == -2) texd = r;
-            texd2 = texd2 ? 0 : secs() + 600;        /* once more ten minutes later, then no more */
-        }
-        /* while pictures are left only a moment (nice 19 already lets the camera go first): a quarter second
-         * after every batch was about 50 s of the patcher's time */
-        long ts[2] = {pleft ? 0 : left ? 1 : 10, pleft ? 10000000 : 0};
-        if (ts[0] == 10 && (lens || peak)) {
-            /* the 10 s between passes a second at a time (a quarter: the colour, while the app's picker moves): a
-             * new focal length (the SteadyShot setting, read every second) gets to the label at once, so it's there
-             * when the camera next draws it, and a new peaking colour to the camera */
-            for (int w = 0; w < 40; w++) {
-                long q[2] = {0, 250000000};
-                sc(SYS_NANOSLEEP, (long)q, 0, 0, 0, 0);
-                u32 nf = lens && mountok && (w & 3) == 3 ? manualfl() : irisfl, pk = pkin;
-                int ch = nf != irisfl;
-                if (ch) { irisfl = nf; clock24(1); }
-                if (peak) pkupdate();
-                if (ch || pk != pkin) {
-                    char st2[80];
-                    ftreport(st2, last, left, done, total, cache, labels, pics, pdone, pleft, acc, noicons, noandroid);
-                }
-            }
-        } else sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0);
     }
+    if (afw) {                            /* Android's font all in: the apps that show it now draw it anew */
+        int al = 0;
+        for (int f = AF; f < NPF; f++) if (act[f]) for (int i = 0; i < pfs[f].count; i++) if (frange(f, i) != 1) al++;
+        if (!al) arestart();
+    }
+    return 0;
+}
+/* the UI's cached glyphs and labels, after fontstep wrote */
+void fontflush(void) {
+    if (ft.wrote) {
+        /* the UI's cached glyphs are now out of date. A block sitting in one of its read buffers still has
+         * the old bytes, so characters drawn from it come out old once more: flush again when every such
+         * buffer has moved on (the UI keeps a file open more than once, and some of those never move) */
+        findwindows();
+        ft.cache = flushcache();
+        ft.labels = labelflush(1);          /* the labels drawn so far: drawn again when next wanted */
+        nfwin = 0;
+        if (ft.cache >= 0)
+            for (int w = 0; w < nwin; w++) if (winpatched(winf[w], win[w])) { fwin[nfwin] = win[w]; fwf[nfwin] = winf[w]; nfwin++; }
+        if (nfwin) fwt = secs(); else nfwin = -1;
+    } else if (nfwin >= 0) {
+        findwindows();
+        int moved = 1;
+        for (int w = 0; w < nfwin; w++) for (int v = 0; v < nwin; v++) if (fwin[w] == win[v] && fwf[w] == winf[v]) moved = 0;
+        if (moved) { int c = flushcache(); if (c >= 0) { ft.cache = c; ft.labels = labelflush(1); } nfwin = -1; }
+        else if (secs() - fwt > 3600) nfwin = -1;         /* not within an hour: leave it */
+    }
+    if (nold && ft.labels >= 0) labelflush(0);   /* the out-of-date labels that were in use: once they aren't */
+}
+/* --font-restore, once the other parts have put Sony's back (patcher.c): Sony's pictures back first, from flash
+ * (pics.c, picorig). The font goes back by dropping the file cache (read again from flash): not while pictures of
+ * ours are still in RAM (one whose original couldn't be had), as nothing would hold their pages any more, and one
+ * read again from flash next to one still ours makes a picture half Sony's, half ours, which the camera can't
+ * unpack (it restarted, scrolling a list of such pictures). Those go at the next start of the camera, and the font
+ * with them. Returns the exit code. */
+int fontrestore(void) {
+    if ((picsleft = picsnew(1)) > 0) { ftstatus("off pics font"); out("off pics font"); return 0; }
+    int left = fontoff();
+    if (left == 0) {                 /* and the UI's cached Comic glyphs go stale */
+        memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
+        if (memfd >= 0) { flushcache(); labelflush(1); }   /* and the labels drawn in Comic get drawn again */
+    }
+    const char *e = left == 0 ? (picsleft ? "off pics" : "off") : left == -2 ? "badfile" : left < 0 ? "error open font" : "error still in RAM";
+    ftstatus(e); out(e); return left == 0 ? 0 : 2;
 }

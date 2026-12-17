@@ -49,7 +49,8 @@ static void pkavscan(u32 lo, u32 hi, u32 was, u32 now) {
         }
     }
 }
-int pkav;
+static int pkav;
+void pkinit(int av) { pkav = av; }   /* av-cam's copies: 1 may be changed, 0 not, -1 not known yet */
 /* and libObj's own copy (it doesn't look the colour up again until the menu changes): a table in the UI's heap of 8 records of 7 bytes (02 00 Y Cb Cr output on/off), one per output and state.
  * Found by looking for 8 records holding the colour that was ours, once the colour has stayed put a moment (then
  * kept, and checked again before each use). */
@@ -112,80 +113,44 @@ static void pkshow(u32 was, u32 now, int full) {
     if (v >> 8 == (was & 0xffffff)) *r = (now & 0xffffff) << 8 | (v & 0xff);
     sc(SYS_MUNMAP, m, 0x1000, 0, 0, 0);
 }
-/* a new colour from the app: into the lookup (clock24), and onto the screen if it shows the one before */
+/* a new colour from the app: into the lookup (cpapply), and onto the screen if it shows the one before */
 #define PKSONY 0x1d21092u                /* Sony's Yellow: Y 0xd2, Cb 0x10, Cr 0x92 */
 static u32 pkfirst;
 static u32 pkchg;              /* the colour before a run of changes (for the full pass), when it last changed */
 static u32 pkin_t;                      /* when ours came in (0: it isn't) */
 void pkupdate(void) {
-    u32 was = pkin, now = secs();
+    u32 was = cp.pk, now = secs();
     if (pkread()) {
-        clock24(1);
+        cpapply(1);
         /* Sony's Yellow (only that menu colour gives it) stands for ours when ours comes in or goes */
-        u32 from = was ? was : PKSONY, to = pkin ? pkin : PKSONY;
-        if (from != to && (was || pkin)) {
+        u32 from = was ? was : PKSONY, to = cp.pk ? cp.pk : PKSONY;
+        if (from != to && (was || cp.pk)) {
             pkshow(from, to, 0);
             if (!pkfirst) pkfirst = from;
             pkchg = now;
         }
-        pkin_t = pkin ? (was ? pkin_t : now) : 0;
-        if (pkin_t == 0 && pkin) pkin_t = 1;
+        pkin_t = cp.pk ? (was ? pkin_t : now) : 0;
+        if (pkin_t == 0 && cp.pk) pkin_t = 1;
         return;
     }
     if (pkfirst && now - pkchg >= 1) {   /* the colour has stayed put a second: all of av-cam's data, libObj's table */
-        u32 to = pkin ? pkin : PKSONY;
+        u32 to = cp.pk ? cp.pk : PKSONY;
         if (pkfirst != to) pkshow(pkfirst, to, 1);
         pkfirst = 0;
     }
     /* Ours came in before the camera had set peaking up (at a cold boot: the helper starts before it does), so
      * Sony's Yellow can turn up afterwards: for two minutes after, every 2 s, Sony's Yellow found in the register
      * and av-cam's copies becomes ours (and libObj's table, a longer look, at 10, 30, 60 and 120 s) */
-    if (pkin && pkin_t && !pkfirst) {
+    if (cp.pk && pkin_t && !pkfirst) {
         u32 age = now - pkin_t;
         static u32 last = 0xffffffffu;
         if (age <= 120 && age != last && !(age & 1)) {
             last = age;
-            pkshow(PKSONY, pkin, age == 10 || age == 30 || age == 60 || age == 120);
+            pkshow(PKSONY, cp.pk, age == 10 || age == 30 || age == 60 || age == 120);
         }
     }
 }
-void ftreport(char *st, char *last, int left, int done, int total, int cache, int labels, int pics,
-                     u32 pdone, int pleft, int acc, int noicons, int noandroid) {
-    int k = 0;
-    if (!left) {
-        k = scat(st, k, "on "); k = scatn(st, k, (u32)done);
-        if (cache == -1) k = scat(st, k, " nocache");
-        else if (cache >= 0) { k = scat(st, k, " c"); k = scatn(st, k, (u32)cache); }
-        if (labels == -1) k = scat(st, k, " nolabels");
-        else if (labels >= 0) { k = scat(st, k, " t"); k = scatn(st, k, tctaken); }
-    } else { k = scat(st, k, "partial "); k = scatn(st, k, (u32)done); k = scat(st, k, "/"); k = scatn(st, k, (u32)total); }
-    if (pics && (!left || pleft)) {   /* pictures done (and while some are still to come: of how many) */
-        k = scat(st, k, " p"); k = scatn(st, k, pdone);
-        if (pleft) { k = scat(st, k, "/"); k = scatn(st, k, pdone + (u32)pleft); }
-    }
-    if (!left) {
-        if (acc > 0) { k = scat(st, k, " a"); k = scatn(st, k, (u32)acc); }
-        if (h24in > 0) { k = scat(st, k, " h"); k = scatn(st, k, h24in); }
-        if (layin > 0) { k = scat(st, k, " d"); k = scatn(st, k, layin); }
-        if (irisin > 0) { k = scat(st, k, " i"); k = scatn(st, k, irisin); }
-        if (!pics && (sw & (SW_FONT | SW_ACCENT))) k = scat(st, k, " nopics");
-        if (pics && picother) { k = scat(st, k, " q"); k = scatn(st, k, picother); }
-        if (pics && picnoroom) { k = scat(st, k, " r"); k = scatn(st, k, picnoroom); }
-        if (pics && picmerged) { k = scat(st, k, " m"); k = scatn(st, k, picmerged); }
-        if (nfcin) k = scat(st, k, " u");
-        if (pkin) { k = scat(st, k, " k"); char x[7]; for (int i = 0; i < 6; i++) x[i] = "0123456789abcdef"[(pkin >> (20 - 4 * i)) & 15]; x[6] = 0; k = scat(st, k, x); }
-        if (pics && texd >= 0) { k = scat(st, k, " g"); k = scatn(st, k, (u32)(texd + (texe > 0 ? texe : 0) + (texa > 0 ? texa : 0))); }
-        if (noicons) k = scat(st, k, " noicons");
-        if (noandroid) k = scat(st, k, " noandroid");
-        if (tookf) { k = scat(st, k, " f"); k = scatn(st, k, tookf); }
-        if (tookp) { k = scat(st, k, " s"); k = scatn(st, k, tookp); }
-    }
-    int changed = 0;
-    for (int i = 0; ; i++) { if (st[i] != last[i]) { changed = 1; break; } if (!st[i]) break; }
-    if (changed) { ftstatus(st); for (int i = 0; i <= k; i++) last[i] = st[i]; }
-}
-
-/* focus peaking's colour, Sony's again (clock24 put Sony's lookup back over ours, pkold): Sony's Yellow on the
+/* focus peaking's colour, Sony's again (cpapply put Sony's lookup back over ours, pkold): Sony's Yellow on the
  * screen too, where ours was */
 void pkgone(void) {
     if (!pkold) return;

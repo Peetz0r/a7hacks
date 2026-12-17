@@ -39,6 +39,10 @@
  * /android/dev/a7hacks.ui. --label-find does the search once without writing and lists what it found;
  * "--label-find --all" looks in every process.
  *
+ * The UI patcher (--font-patcher; patcher.c): one process, running as long as the camera does, that holds every
+ * page of Sony's files we change (a page stays ours only while locked in RAM) and runs each part in turn: the font
+ * (font.c), the pictures and text colours (pics.c), the code patches (codepatch.c, peaking.c). Its parts:
+ *
  * UI font (--font-patcher): the camera UI draws Latin, Greek and Cyrillic text with Univers, embedded in
  * /usr/share/app/UniversOTS-SJ_wIcon.ltt, and reads the outlines of the characters from that file as it needs
  * them (through the kernel's file cache, 1 KB at a time). The font patcher maps the file and locks it in RAM, so
@@ -63,7 +67,7 @@
  * badfile | error ...; M = cached characters marked; P/T: pictures done of how many, while they are still being done; Q:
  * pictures left as another way did them (font or accentcolor switched since the camera started); R: pictures that
  * stay Sony's (no room in this colour); M: pictures with shades merged to fit (or only our lettering kept); hH: the time in 24
- * hours (codepatch.c, clock24) in H places; dD: DISP Level with the histogram, D places; iI: live view shows the focal
+ * hours (codepatch.c, cpapply) in H places; dD: DISP Level with the histogram, D places; iI: live view shows the focal
  * length I instead of F--; kYYCBCR: focus peaking's
  * "Custom" colour (Sony's Yellow) is ours, in Y, Cb, Cr (from /android/dev/a7hacks.pk); u: the NFC tag is our link
  * (codepatch.c, NFC); fF, sS: seconds from the
@@ -137,8 +141,8 @@ static int run(int argc, char **argv) {
     if (argc == 2 && eq(o, "--exposure-patcher")) return exposure(1);
     if (argc == 2 && eq(o, "--exposure-restore")) return exposure(0);
     if (argc == 2 && eq(o, "--label-patcher")) return label();
-    if (argc == 2 && eq(o, "--font-patcher")) return font(1);
-    if (argc == 2 && eq(o, "--font-restore")) return font(0);
+    if (argc == 2 && eq(o, "--font-patcher")) return patcher(1);
+    if (argc == 2 && eq(o, "--font-restore")) return patcher(0);
     if (argc == 2 && eq(o, "--fs-patcher")) return fspatch(1);
     if (argc == 2 && eq(o, "--fs-restore")) return fspatch(0);
     if (argc == 2 && eq(o, "--set-clock")) return setclock();

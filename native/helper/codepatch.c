@@ -1,5 +1,5 @@
-/* codepatch.c: small patches in Sony's libraries, written into their file pages (clock24 does them all, for the font and
- * file system loops): the time in 24 hours, the focal length for F--, DISP Level with the histogram, the NFC
+/* codepatch.c: small patches in Sony's libraries, written into their file pages (cpapply does them all, for the UI patcher
+ * and the file system patcher): the time in 24 hours, the focal length for F--, DISP Level with the histogram, the NFC
  * tag's link, the peaking colour, the files' offset from UTC, long file names. */
 #include "a7hacks.h"
 
@@ -413,18 +413,17 @@ static const struct h24p h24ps[] = {
 /* the peaking colour asked for, as the literal's bytes (Cr, Cb, Y, 0); pkon: one is asked for (a7hacks.pk) */
 u8 pkw[4];
 int pkon;
-/* the offset word as its bytes (1, 0, minutes low, high); tzon: the camera knows its offset (udate);
+/* the offset word as its bytes (1, 0, minutes low, high), when the camera knows its offset (cp.tzon: cptz);
  * fuw: the same offset in seconds (signed, little endian), for FuFsys (FUL) */
-u8 tzw[4];
-u8 fuw[4];
-int tzon;
-/* which places clock24 looks after: 0 the font loop's (all but FSKIND), 1 the file system loop's (TZC, TZL, FUC, FUL, LFN) */
-int h24fsgrp;
+static u8 tzw[4];
+static u8 fuw[4];
+/* which places cpapply looks after: 0 the font loop's (all but FSKIND), 1 the file system loop's (TZC, TZL, FUC, FUL, LFN) */
+static int cpfs;
 #define FSKIND(k) ((k) == TZC || (k) == TZL || (k) == FUC || (k) == FUL || (k) == LFN)
 /* is q (n bytes) ours for place P: its new bytes, for PKL any colour word (top byte 0: Sony's is a backup id,
  * 0x01......), for TZL any offset word (low half 1), for FUL any word but Sony's, or for IRIS_S 1..4 digits
  * padded with NULs */
-/* the feature a kind belongs to (its places go in together, see clock24) */
+/* the feature a kind belongs to (its places go in together, see cpapply) */
 static int h24grp(int k) {
     return k == H24 ? 0 : k == LAY ? 1 : (k == IRIS_T || k == IRIS_S || k == IRIS_W) ? 2 : (k == PKC || k == PKL) ? 3
          : (k == TZC || k == TZL) ? 4 : (k == NFC || k == NFCD) ? 5 : (k == FUC || k == FUL) ? 6 : 7;
@@ -450,24 +449,17 @@ static int h24ours(const struct h24p *P, const u8 *q) {
  * values then and on its events (event id 0, 1 or 0x18000000, GetEventId at 0x30b74e; other events it ignores);
  * ours lets every event through. irisfl: the manual lens's focal length (the helper's own reading, for the
  * status), 0 with any other. */
-u32 irisfl;
-u32 irisin;              /* irisin: the focal length the label has been given (status iN) */
-int irison;                      /* the iris places ours, with any lens (manuallens on, MOUNT readable) */
-u32 pkin;                        /* 0x1YYCBCR: the peaking colour that is in (status k), 0: Sony's */
-int nfcin;                       /* the NFC tag is our link (status u) */
-int tzin;
-int tzinon;                /* the offset the files get (status z), tzinon: ours is in */
-int lfnin;                       /* long file names: ours is in (status n) */
-u32 h24in;
-u32 layin;                /* places of the 24 hour time, of the DISP layouts, ours (status h, d) */
-u32 pkold;                       /* the peaking colour clock24 just took out (Sony's back), 0x1YYCBCR */
-int clock24(int on) {
+static u32 irisfl;
+static int irison;               /* the iris places ours, with any lens (manuallens on, MOUNT readable) */
+struct cpst cp;                  /* what is in (cpapply): the status line's part, see a7hacks.h */
+u32 pkold;                       /* the peaking colour cpapply just took out (Sony's back), 0x1YYCBCR */
+int cpapply(int on) {
     static u8 b[4096];
     int ok[NH24F];
     for (int f = 0; f < NH24F; f++) {
         struct h24f *F = &h24fs[f]; ok[f] = 0;
         int mine = 0;                                   /* a place of this loop's in this page? */
-        for (int k = 0; k < NH24P; k++) if (h24ps[k].f == f && FSKIND(h24ps[k].kind) == h24fsgrp) mine = 1;
+        for (int k = 0; k < NH24P; k++) if (h24ps[k].f == f && FSKIND(h24ps[k].kind) == cpfs) mine = 1;
         if (!mine) continue;
         if (!F->map) {
             int h = sc(SYS_OPEN, (long)F->path, 0, 0, 0, 0);
@@ -501,7 +493,7 @@ int clock24(int on) {
     int gok[8];
     for (int g = 0; g < 8; g++) gok[g] = 1;
     for (int k = 0; k < NH24P; k++)
-        if (FSKIND(h24ps[k].kind) == h24fsgrp && !ok[h24ps[k].f]) gok[h24grp(h24ps[k].kind)] = 0;
+        if (FSKIND(h24ps[k].kind) == cpfs && !ok[h24ps[k].f]) gok[h24grp(h24ps[k].kind)] = 0;
     /* what each place should hold */
     int n = 0, bad = 0; u32 h24c = 0, layc = 0;
     /* Sony's back first, last place first (the template before its string); then ours, in order (the string
@@ -511,13 +503,13 @@ int clock24(int on) {
             int k = pass ? x : NH24P - 1 - x;
             const struct h24p *P = &h24ps[k];
             struct h24f *F = &h24fs[P->f];
-            if (FSKIND(P->kind) != h24fsgrp) continue;    /* the other loop's */
+            if (FSKIND(P->kind) != cpfs) continue;    /* the other loop's */
             /* each by its switch (switches.c): off, Sony's */
             int mine = P->kind == H24 ? (on && (sw & SW_TIME24)) : P->kind == LAY ? (on && (sw & SW_DISP))
                      : P->kind == IRIS_S ? 0
                      : (P->kind == PKC || P->kind == PKL) ? (on && pkon && (sw & SW_PEAKING))
                      : P->kind == LFN ? (on && (sw & SW_FS))
-                     : FSKIND(P->kind) ? (on && tzon && (sw & SW_FS))
+                     : FSKIND(P->kind) ? (on && cp.tzon && (sw & SW_FS))
                      : (P->kind == NFC || P->kind == NFCD) ? (on && (sw & SW_NFC))
                      : (on && (sw & SW_LENS) && irison);
             if (mine && !gok[h24grp(P->kind)]) { mine = 0; bad = -2; }   /* a page of its feature isn't one we know */
@@ -547,44 +539,89 @@ int clock24(int on) {
             }
             if ((P->kind == H24 || P->kind == LAY) && mine) { n++; if (P->kind == H24) h24c++; else layc++; }
         }
-    if (!h24fsgrp) { h24in = h24c; layin = layc; }
-    irisin = 0;                                  /* every iris place ours: the label says so */
+    if (!cpfs) { cp.h24 = h24c; cp.lay = layc; }
+    cp.iris = 0;                                  /* every iris place ours: the label says so */
     { int t = 0, all = 0; for (int k = 0; k < NH24P; k++) { const struct h24p *P = &h24ps[k];
           if (P->kind != IRIS_T && P->kind != IRIS_W) continue;
           all++; if (h24fs[P->f].map && h24ours(P, h24fs[P->f].map + (P->off - h24fs[P->f].page))) t++; }
-      if (t == all && on) irisin = irisfl; }
-    pkin = 0;                                    /* every peaking place ours: the colour (status kYYCBCR) */
+      if (t == all && on) cp.iris = irisfl; }
+    cp.pk = 0;                                    /* every peaking place ours: the colour (status kYYCBCR) */
     { int t = 0, all = 0; for (int k = 0; k < NH24P; k++) { const struct h24p *P = &h24ps[k];
           if (P->kind != PKC && P->kind != PKL) continue;
           all++; if (h24fs[P->f].map && h24ours(P, h24fs[P->f].map + (P->off - h24fs[P->f].page))) t++; }
-      if (t == all && on && pkon) pkin = 0x1000000u | (u32)pkw[2] << 16 | (u32)pkw[1] << 8 | pkw[0]; }
-    tzinon = 0;                                  /* every offset place ours: the offset the files get (status z) */
+      if (t == all && on && pkon) cp.pk = 0x1000000u | (u32)pkw[2] << 16 | (u32)pkw[1] << 8 | pkw[0]; }
+    cp.tzin = 0;                                  /* every offset place ours: the offset the files get (status z) */
     { int t = 0, all = 0; const u8 *w = 0; for (int k = 0; k < NH24P; k++) { const struct h24p *P = &h24ps[k];
           if (!FSKIND(P->kind) || P->kind == LFN) continue;
           const u8 *q = h24fs[P->f].map ? h24fs[P->f].map + (P->off - h24fs[P->f].page) : 0;
           all++; if (q && h24ours(P, q)) { t++; if (P->kind == TZL) w = q; } }
-      if (t == all && on && tzon && w) { tzinon = 1; tzin = (short)(w[2] | w[3] << 8); } }
-    if (h24fsgrp) {                              /* every long name place ours (status n) */
+      if (t == all && on && cp.tzon && w) { cp.tzin = 1; cp.tz = (short)(w[2] | w[3] << 8); } }
+    if (cpfs) {                              /* every long name place ours (status n) */
         int t = 0, all = 0; for (int k = 0; k < NH24P; k++) { const struct h24p *P = &h24ps[k];
             if (P->kind != LFN) continue;
             all++; if (h24fs[P->f].map && h24ours(P, h24fs[P->f].map + (P->off - h24fs[P->f].page))) t++; }
-        lfnin = t == all && on && (sw & SW_FS);
+        cp.lfn = t == all && on && (sw & SW_FS);
     }
-    if (!h24fsgrp) {                             /* every NFC place ours, with this link: the tag is it (status u) */
+    if (!cpfs) {                             /* every NFC place ours, with this link: the tag is it (status u) */
         int t = 0, all = 0; for (int k = 0; k < NH24P; k++) { const struct h24p *P = &h24ps[k];
             if (P->kind != NFC && P->kind != NFCD) continue;
             const u8 *q = h24fs[P->f].map ? h24fs[P->f].map + (P->off - h24fs[P->f].page) : 0;
             const u8 *w = P->kind == NFCD ? nfcw + (P->off - 0x4eb0u) : P->nw;
             all++; if (q) { int same = 1; for (int j = 0; j < P->n; j++) if (q[j] != w[j]) same = 0; t += same; } }
-        nfcin = t == all && on && (sw & SW_NFC);
+        cp.nfc = t == all && on && (sw & SW_NFC);
     }
     if (!on) for (int f = 0; f < NH24F; f++) if (h24fs[f].map) { sc(SYS_MUNMAP, (long)h24fs[f].map, 4096, 0, 0, 0); h24fs[f].map = 0; }
     return n ? n : bad;
 }
 /* the focal length set for SteadyShot while the lens mount says no electronic lens (MOUNT: only once checksigs
  * found the camera's code the one we know), else 0 */
-u32 manualfl(void) {
+static u32 manualfl(void) {
     u8 mnt[4];
     u32 mm = steadyshot();
     return (pread_(MOUNT, mnt, 4) == 0 && rd32(mnt) == 0 && mm > 0 && mm < 10000) ? mm : 0;
+}
+
+/* ---- the code patches' part of the UI patcher (patcher.c) ----
+ * The focal length for F-- (manuallens), the peaking colour (peaking.c), and through cpapply the 24 hour time, the
+ * DISP layouts, the NFC link, each by its switch. */
+static int mountok, cplens, cppeak;   /* manuallens, peaking switched on */
+void cpstart(void) {
+    mountok = checksigs() > 0;        /* the camera's code is the one we know: MOUNT (the lens mount) can be read */
+    cplens = (sw & SW_LENS) != 0; cppeak = (sw & SW_PEAKING) != 0;
+    pkinit(mountok);                  /* and the peaking colour copies in av-cam */
+}
+void cpstep(void) {
+    irisfl = cplens && mountok ? manualfl() : 0;    /* a lens that tells no aperture: its focal length (status) */
+    irison = cplens && mountok;                     /* the iris places: with any lens */
+    if (cppeak) pkupdate();                 /* the peaking colour for Custom (and Sony's copies of it) */
+    cpapply(1);                           /* and the time in 24 hours, the DISP layouts, ... (each its switch) */
+    if (!cppeak) pkgone();                  /* peaking switched off: Sony's Yellow on screen too */
+}
+/* The 10 s between the patcher's passes, a second at a time (a quarter: the colour, while the app's picker moves):
+ * a new focal length (the SteadyShot setting, read every second) gets to the label at once, so it's there when
+ * the camera next draws it, and a new peaking colour to the camera; REPORT on a change. 0: nothing to watch (the
+ * caller sleeps) */
+int cpidle(void (*report)(void)) {
+    if (!cplens && !cppeak) return 0;
+    for (int w = 0; w < 40; w++) {
+        long q[2] = {0, 250000000};
+        sc(SYS_NANOSLEEP, (long)q, 0, 0, 0, 0);
+        u32 nf = cplens && mountok && (w & 3) == 3 ? manualfl() : irisfl, pk = cp.pk;
+        int ch = nf != irisfl;
+        if (ch) { irisfl = nf; cpapply(1); }
+        if (cppeak) pkupdate();
+        if (ch || pk != cp.pk) report();
+    }
+    return 1;
+}
+/* the file system patcher's (fs.c): only its own places, and the offset word for the files' times from udate: the
+ * camera's minutes east of UTC, when it knows them (its time is set), else none (Sony's "not valid" stays) */
+void cpfsloop(void) { cpfs = 1; }
+void cptz(void) {
+    long t; int off;
+    cp.tzon = udread(&t, &off) == 1;
+    if (!cp.tzon) return;
+    tzw[0] = 1; tzw[1] = 0; tzw[2] = (u8)off; tzw[3] = (u8)((u32)off >> 8);
+    u32 secs = (u32)(off * 60);
+    fuw[0] = (u8)secs; fuw[1] = (u8)(secs >> 8); fuw[2] = (u8)(secs >> 16); fuw[3] = (u8)(secs >> 24);
 }

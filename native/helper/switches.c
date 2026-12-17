@@ -10,18 +10,18 @@
  * Switches.DEFAULT_OFF; so before the app has read A7HACKS.INI, and when a loop is started by hand). Each loop
  * reads it when it starts and puts the camera's own back for a group that is off; the app starts a loop again when
  * its switches change, or runs its restore when all of them are off. Not the font loop: it keeps running, to put
- * Sony's pictures back (from flash, pics.c picorig) and to hold any of ours that couldn't be (see font.c, font).
+ * Sony's pictures back (from flash, pics.c picorig) and to hold any of ours that couldn't be (see patcher.c).
  *   font        the UI font, the icons' lettering, the lettering in the pictures (and their warning signs)
  *   accentcolor Sony's orange in another hue: the pictures (the warnings and the level by rules of their own,
  *               picbuild.c) and the text colours
- *   time24      the time in 24 hours with Y-M-D dates (codepatch.c clock24, H24)
+ *   time24      the time in 24 hours with Y-M-D dates (codepatch.c cpapply, H24)
  *   manuallens  the focal length where live view says F-- (IRIS_*), ISO AUTO's focal length (--exposure-patcher),
  *               the menu label "Manual Focal Length" (--label-patcher); the app: the lens info for the EXIF
  *   displevel   DISP's Level with the histogram (LAY)
  *   peaking     focus peaking's Custom colour (PKC, PKL, the label "Custom")
  *   filesystem  SD card file names in any case, long file names, the files' offset from UTC (--fs-patcher)
  *   nfc         the NFC tag: a link (nfc=URL, nfcbuild) instead of the Wi-Fi details for Sony's PlayMemories
- *               app (codepatch.c clock24, NFC, NFCD; NFC only works while airplane mode is off)
+ *               app (codepatch.c cpapply, NFC, NFCD; NFC only works while airplane mode is off)
  *   osd         our own things on Sony's OSD, the clock (--osd-loop; the app starts it while osd or shutdown is on)
  *   shutdown    a picture at a switch-off (shutdown=seconds, 0.5 .. 60, e.g. 2.75; plain "shutdown" is 3; see "the shutdown
  *               screen" in shutdown.c; the OSD loop does it, when the app has made the picture) */

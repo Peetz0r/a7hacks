@@ -78,7 +78,7 @@ u32 streamlen[MAXSTREAM];   /* wantstream: the process's /dev/stream mappings (p
 int nstreams;
 int wantstream;
 
-const char *hexp(const char *p, const char *end, u32 *v) {
+static const char *hexp(const char *p, const char *end, u32 *v) {
     u32 x = 0; int n = 0;
     while (p < end && hexv(*p) >= 0) { if (++n > 8) return 0; x = x << 4 | (u32)hexv(*p); p++; }
     *v = x; return n ? p : 0;
@@ -90,7 +90,6 @@ int starts(const char *p, int n, const char *s) {
 /* the text (executable, from file offset 0) of FuFsys and libc in the last process read (see fucase) */
 u32 futext;
 u32 libctext;
-int fuin;                        /* fucase: ours is in (status l) */
 /* the lines of /proc/PID/maps, "start-end perms offset dev inode   path", taken apart: calls LINE for each mapping
  * of process PID; 0, or -1 if its maps can't be read */
 static char mbuf[8192];

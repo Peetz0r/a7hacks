@@ -123,9 +123,6 @@ static int pfile[NPP];                   /* the picture files, open for FIBMAP (
 static u32 pbsz, pbsh;                   /* the file system's block size, and its log2 (no division here) */
 static u8 porig[PIC_MAXRAW + PIC_MAXRAW / 8 + 4096], pblk[4096];
 static void picbdev(void) {
-#ifdef HOST
-    pbdev = -1;
-#else
     static char t[4096];
     pbdev = -1;
     int f = sc(SYS_OPEN, (long)"/proc/mounts", 0, 0, 0, 0);
@@ -146,7 +143,6 @@ static void picbdev(void) {
         }
         i = e + 1;
     }
-#endif
 }
 /* Sony's original (packed) of picture i of file k, from flash: a pointer to it (porig), or 0 */
 static const u8 *picorig(int k, int i) {
@@ -1030,4 +1026,3 @@ static int clock24(int on) {
     if (!on) for (int f = 0; f < NH24F; f++) if (h24fs[f].map) { sc(SYS_MUNMAP, (long)h24fs[f].map, 4096, 0, 0, 0); h24fs[f].map = 0; }
     return n ? n : bad;
 }
-static void picsreset(void) { for (int k = 0; k < NPP; k++) { pps[k].map = 0; pps[k].on = 0; } picflush = 0; if (sfd >= 0) sc(SYS_CLOSE, sfd, 0, 0, 0, 0); sfd = -2; for (unsigned c = 0; c < sizeof cts / sizeof cts[0]; c++) cts[c].map = 0; for (int c = 0; c < NH24F; c++) h24fs[c].map = 0; }

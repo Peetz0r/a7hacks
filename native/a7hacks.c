@@ -83,7 +83,6 @@ typedef unsigned int u32;
 typedef unsigned char u8;
 typedef unsigned short u16;
 
-#ifndef HOST
 #ifdef A7TEST                   /* the test build: native/test/shim.c comes in front of these (see native/test/run.py) */
 #define sc sc_real
 #define sc6 sc6_real
@@ -132,42 +131,6 @@ static long sc6(long n, long a, long b, long c, long d, long e, long f) {
 #define ALARMDEV "/dev/alarm"
 #define RAM_LO 0x80000000u     /* physical RAM: 1 GB from 0x80000000 */
 #define RAM_SIZE 0x40000000u
-#else
-long sc(long n, long a, long b, long c, long d, long e);   /* test build: provided by the test harness */
-long sc6(long n, long a, long b, long c, long d, long e, long f);
-#define STATUS "a7hacks.st"
-#define EXSTATUS "a7hacks.ex"
-#define UISTATUS "a7hacks.ui"
-#define ODSTATUS "a7hacks.od"
-#define TTFILE "a7hacks.tt"
-#define FTSTATUS "a7hacks.ft"
-#define FSSTATUS "a7hacks.fs"
-#define SWFILE "a7hacks.on"
-#define PWFILE "a7hacks.pw"
-#ifndef FONTFILE
-#define FONTFILE "font.ltt"
-#endif
-#ifndef ICONFILE
-#define ICONFILE "icons.ttf"
-#endif
-#ifndef AFONTFILE
-#define AFONTFILE "afont.ttf"
-#define ABOLDFILE "abold.ttf"
-#define AICONFILE "aicons.ttf"
-#define AFONTMNT "."
-#endif
-#ifndef PICDIR
-#define PICDIR ""
-#endif
-#define DROPCACHES "drop_caches"
-#define SSFILE "a7hacks.ss"
-#define PKFILE "a7hacks.pk"
-#define CKSTATUS "a7hacks.ck"
-#define UDATE "udate"
-#define ALARMDEV "alarm"
-#define RAM_LO 0u
-#define RAM_SIZE 0xfffff000u
-#endif
 #define SYS_EXIT 1
 #define SYS_READ 3
 #define SYS_WRITE 4
@@ -470,9 +433,6 @@ static int exposure(int keep) {
         for (int i = 0; ; i++) { if (st[i] != last[i]) { changed = 1; break; } if (!st[i]) break; }
         if (changed) { exstatus(st); for (int i = 0; i <= k; i++) last[i] = st[i]; }
         if (off) { out(st); return 0; }
-#ifdef HOST
-        return 0;      /* test build: one pass */
-#endif
         long ts[2] = {0, 250000000};
         sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0);
     }
@@ -763,12 +723,6 @@ static int scatn(char *b, int k, u32 v) {
     return scat(b, k, d + i);
 }
 
-#ifdef HOST
-#ifndef HOST_TICKS
-#define HOST_TICKS 1
-#endif
-static int hostticks;
-#endif
 static int label(void) {
     swread();
     fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
@@ -805,10 +759,6 @@ static int label(void) {
         int changed = 0;
         for (int i = 0; ; i++) { if (st[i] != last[i]) { changed = 1; break; } if (!st[i]) break; }
         if (changed) { uistatus(st); for (int i = 0; i <= k; i++) last[i] = st[i]; }
-#ifdef HOST
-        out(st); out(" | ");
-        if (++hostticks >= HOST_TICKS) return 0;      /* test build: a few passes */
-#endif
         long ts[2] = {2, 0};
         sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0);
     }
@@ -1901,9 +1851,6 @@ static int texpaint(u32 res, u32 tpa, u32 dim) {
     return texwrite(ki, tpa, dim & 0xffff, dim >> 16);
 }
 static int texpass(void) {
-#ifdef HOST
-    return 0;
-#else
     findprocs(0);
     if (!np_) return -1;
     int pid = plist[0];
@@ -1923,7 +1870,6 @@ static int texpass(void) {
             }
         }
     return changed;
-#endif
 }
 
 /* --pic-census: which of our pictures the UI has unpacked right now (read only). Both kinds of texture header in
@@ -2041,13 +1987,9 @@ static int bench(int hue) {
 
 /* seconds since some fixed moment (CLOCK_MONOTONIC: not moved by --set-clock) */
 static u32 secs(void) {
-#ifdef HOST
-    return 0;
-#else
     long ts[2] = {0, 0};
     sc(SYS_CLOCK_GETTIME, 1, (long)ts, 0, 0, 0);
     return (u32)ts[0];
-#endif
 }
 static u32 tookf, tookp;              /* seconds the patcher took to get the font, the pictures in (0: not yet) */
 
@@ -2445,10 +2387,6 @@ static int font(int on) {
         if (!tookp && pics && pics_state == 2) { tookp = secs() - t0; if (!tookp) tookp = 1; }
         char st[80];
         ftreport(st, last, left, done, total, cache, labels, pics, pdone, pleft, acc, noicons, noandroid);
-#ifdef HOST
-        out(st); out(" | ");
-        if (++hostticks >= HOST_TICKS) return 0;
-#endif
         if (pics_state == 2 && (texd == -2 || (texd2 && secs() >= texd2))) {   /* the pictures unpacked before ours came */
             int r = texpass();
             if (r >= 0) texd = (texd > 0 ? texd : 0) + r; else if (texd == -2) texd = r;
@@ -2525,10 +2463,6 @@ static int fspatch(int on) {
         int changed = 0;
         for (int i = 0; ; i++) { if (st[i] != last[i]) { changed = 1; break; } if (!st[i]) break; }
         if (changed) { fsstatus(st); for (int i = 0; i < 80; i++) { last[i] = st[i]; if (!st[i]) break; } }
-#ifdef HOST
-        out(st); out(" | ");
-        if (++hostticks >= HOST_TICKS) return 0;
-#endif
         if (pass == 0) sc(SYS_NICE, 19, 0, 0, 0, 0);   /* first pass done: the camera comes first again */
         long ts[2] = {all || pass >= 60 ? 10 : 1, 0};
         sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0);
@@ -4887,15 +4821,4 @@ static int finish(int argc, char **argv, int code) {
     return code;
 }
 
-#ifndef HOST
 int main(int argc, char **argv) { return finish(argc, argv, run(argc, argv)); }
-#else
-int a7hacks_run(int argc, char **argv) {
-    fd = -1; mlen = 0; nhits = 0; np_ = 0; pm_fd = -1; pm_pid = -1; pgok = 0; pgpid = -1; pgn[0] = pgn[1] = 0;
-    hostticks = 0; nsrv = 0; srvpid = -1; heaponly = 0;
-    for (int f = 0; f < NPF; f++) { pfs[f].map = 0; act[f] = 0; }
-    picsreset();
-    tcm = 0; tcpid = -1; nold = 0; tctaken = 0;
-    return finish(argc, argv, run(argc, argv));
-}
-#endif

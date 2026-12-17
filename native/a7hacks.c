@@ -85,6 +85,10 @@ typedef unsigned char u8;
 typedef unsigned short u16;
 
 #ifndef HOST
+#ifdef A7TEST                   /* the test build: native/test/shim.c comes in front of these (see native/test/run.py) */
+#define sc sc_real
+#define sc6 sc6_real
+#endif
 static long sc(long n, long a, long b, long c, long d, long e) {
     register long r7 __asm__("r7") = n; register long r0 __asm__("r0") = a;
     register long r1 __asm__("r1") = b; register long r2 __asm__("r2") = c;
@@ -100,6 +104,11 @@ static long sc6(long n, long a, long b, long c, long d, long e, long f) {
     __asm__ volatile("svc 0" : "+r"(r0) : "r"(r7), "r"(r1), "r"(r2), "r"(r3), "r"(r4), "r"(r5) : "memory");
     return r0;
 }
+#ifdef A7TEST
+#undef sc
+#undef sc6
+#include "test/shim.c"
+#endif
 #define STATUS "/android/dev/a7hacks.st"
 #define EXSTATUS "/android/dev/a7hacks.ex"
 #define UISTATUS "/android/dev/a7hacks.ui"

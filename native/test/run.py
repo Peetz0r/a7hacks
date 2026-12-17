@@ -1,0 +1,478 @@
+#!/usr/bin/python3
+"""Before/after tests for the root helper (native/a7hacks.c): runs two builds of it on the same fake camera and
+says where they do something different. See --help."""
+import argparse
+import hashlib
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+PROJECT = os.path.dirname(REPO)
+
+HELP = """\
+Runs two test builds of the helper (-DA7TEST: native/test/shim.c in front of its syscalls) in the same fake camera
+and compares everything each one does: exit status, stdout, stderr, the files it leaves, every physical memory page
+it changes (the fake /dev/mem), and the shim's log of memory writes (in order), kills, ioctls and clock settings.
+The reference is a commit (--ref, default HEAD), the other build is the working tree (or --new COMMIT); "-" for
+either means the working tree.
+
+The fake camera (made once per capture under build/test/, then copied per run with reflinks) is a chroot, entered
+with unshare (user, mount and PID namespaces: no root, and nothing reaches the host's processes or clock), and the
+ARM helper runs in it through qemu-user (Fedora: qemu-user, qemu-user-binfmt). Inside:
+  - from the capture (native/test/capture.c, made on the camera; --capture): every process's /proc/PID files, the
+    UI's pagemap, its RAM pages and the other physical ranges, in /dev/mem (a sparse file; /dev/stream is the
+    same file), /proc/mounts and /proc/udm/udate;
+  - from the unpacked firmware (--firmware, fwtool's nflasha folder): /usr/share/app, the libraries the helper
+    patches, Android's fonts. Each file's page cache is a fixed place in /dev/mem, filled with the file, except the
+    pages the UI has mapped, which keep its physical addresses (the shim does the mapping);
+  - the time: a fake clock (the shim), and each case's stop time, after which the helper gets SIGTERM.
+Captures and firmware hold Sony's data: they stay outside the repo (default: ../testdata, ../firmware/nflasha).
+
+Builds: commits with the old entry point (_start_c) with clang -nostdlib (a7hacks.clang in local.properties, else
+clang); later ones with zig cc and musl (a7hacks.zig, ZIG, else zig), as app/build.gradle does.
+
+Usage: run.py [--ref COMMIT] [--new COMMIT] [--case NAME ...] [--list] [--keep] [--capture FILE] [--firmware DIR]
+  --list      the cases, with what each runs
+  --keep      leave each run's fake camera in build/test/runs/ for a look
+  --show      print what each build did (stdout, log size, pages), not only the differences
+Exit status: 0 both builds did the same in every case, 1 some case differs, 2 couldn't run.
+
+This help text was written by an LLM"""
+
+# ---- the cases ----
+# name, arguments, files to put in the fake camera first ("shim": more lines for /test/shim.conf, e.g. lvflip: a
+# running live view), stop time (fake seconds)
+SS50 = "32,00,\n"                       # SteadyShot focal length 50 mm (a7hacks.ss, as the sampler writes it)
+ALL = "font accentcolor=120 time24 manuallens displevel peaking filesystem nfc=https://example.org/a7 osd shutdown=2.5\n"
+CASES = [
+    ("help", ["--help"], {}, 10),
+    ("version", ["--version"], {}, 10),
+    ("usage-error", ["--bogus"], {}, 10),
+    ("lens-read", ["--lens-read", "7"], {}, 10),
+    ("lens-write-on", ["--lens-write", "7", "1", "50", "1", "28", "10", "30", "10", "546573746c656e73203530"], {}, 10),
+    ("lens-write-off", ["--lens-write", "7", "0"], {}, 10),
+    ("lens-write-bad", ["--lens-write", "7", "1", "50"], {}, 10),
+    ("exposure", ["--exposure-patcher"], {"/android/dev/a7hacks.ss": SS50}, 20),
+    ("exposure-nofl", ["--exposure-patcher"], {}, 20),
+    ("exposure-restore", ["--exposure-restore"], {}, 10),
+    ("label-find", ["--label-find"], {}, 30),
+    ("label-find-all", ["--label-find", "--all"], {}, 30),
+    ("label-patcher", ["--label-patcher"], {}, 120),
+    ("font-default", ["--font-patcher"], {}, 120),
+    ("font-all", ["--font-patcher"], {"/android/dev/a7hacks.on": ALL, "/android/dev/a7hacks.ss": SS50,
+                                      "/android/dev/a7hacks.pk": "913622\n"}, 300),
+    ("font-fontonly", ["--font-patcher"], {"/android/dev/a7hacks.on": "font\n"}, 120),
+    ("font-accentonly", ["--font-patcher"], {"/android/dev/a7hacks.on": "accentcolor=240\n"}, 300),
+    ("font-none", ["--font-patcher"], {"/android/dev/a7hacks.on": "\n"}, 60),
+    ("font-restore", ["--font-restore"], {}, 60),
+    ("android-font", ["--android-font"], {}, 30),
+    ("fs-patcher", ["--fs-patcher"], {}, 60),
+    ("fs-restore", ["--fs-restore"], {}, 10),
+    ("set-clock", ["--set-clock"], {}, 10),
+    ("glyph-cache", ["--glyph-cache"], {}, 30),
+    ("glyph-cache-list", ["--glyph-cache", "--list"], {}, 30),
+    ("pic-census", ["--pic-census"], {}, 60),
+    ("pic-bench", ["--pic-bench", "200"], {}, 600),
+    ("screenshot", ["--screenshot", "/android/dev/osd.png", "/android/dev/lv.png", "/android/dev/both.png"], {}, 30),
+    ("osd-loop", ["--osd-loop"], {"/android/dev/a7hacks.on": "osd\n", "shim": "lvflip\n"}, 20),
+    ("osd-loop-still", ["--osd-loop"], {"/android/dev/a7hacks.on": "osd\n"}, 20),
+    ("osd-loop-toast", ["--osd-loop"], {"/android/dev/a7hacks.on": "osd\n", "shim": "lvflip\n",
+                                        "/android/dev/a7hacks.tt": "1000000 1030000 WiFi: testnet [192.0.2.7]\n"}, 20),
+    ("clock-test", ["--clock-test", "3"], {"/android/dev/a7hacks.on": "osd\n", "shim": "lvflip\n"}, 30),
+    ("osd-probe", ["--osd-probe"], {}, 30),
+    ("reg-read", ["--reg-read", "f3441200", "16"], {}, 10),
+    ("mem-find", ["--mem-find", "53746561647953", "83541000", "c80000"], {}, 30),
+    ("ui-find", ["--ui-find", "53746561647953"], {}, 30),
+    ("memory-changes", ["--memory-changes", "83dc0000", "100000", "500"], {}, 30),
+]
+
+
+def die(msg):
+    print("run.py: " + msg, file=sys.stderr)
+    sys.exit(2)
+
+
+def localprop(name):
+    try:
+        for line in open(os.path.join(REPO, "local.properties")):
+            if line.startswith(name + "="):
+                return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return None
+
+
+# ---- builds ----
+def build(src, out, work):
+    """the test helper from a native/ folder"""
+    c = open(os.path.join(src, "a7hacks.c"), encoding="utf-8", errors="replace").read()
+    if "A7TEST" not in c:
+        die(src + ": this a7hacks.c has no test hook (A7TEST): too old for these tests")
+    defs = ["-DA7TEST", '-DA7_BUILT="test"']
+    if "_start_c" in c:
+        cc = localprop("a7hacks.clang") or "clang"
+        cmd = [cc, "--target=arm-linux-gnueabi", "-march=armv7-a", "-mfpu=none", "-mfloat-abi=soft", "-static",
+               "-nostdlib", "-ffreestanding", "-Os", "-fuse-ld=lld"] + defs + ["-o", out, "a7hacks.c"]
+        env = None
+    else:
+        zig = localprop("a7hacks.zig") or os.environ.get("ZIG") or "zig"
+        cmd = [zig, "cc", "-target", "arm-linux-musleabi", "-mcpu=cortex_a5-neon", "-Os", "-static", "-s"] + defs + \
+              ["-o", out, "a7hacks.c"]
+        env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=os.path.join(work, "zig-cache"),
+                   ZIG_LOCAL_CACHE_DIR=os.path.join(work, "zig-cache"))
+    r = subprocess.run(cmd, cwd=src, env=env, capture_output=True, text=True)
+    if r.returncode:
+        die("build failed in %s:\n%s" % (src, r.stderr[-3000:]))
+
+
+def source(commit, work, name):
+    """native/ of a commit (or the working tree for None) in a folder"""
+    if commit is None or commit == "-":
+        return os.path.join(REPO, "native")
+    d = os.path.join(work, "src-" + name)
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    a = subprocess.run(["git", "-C", REPO, "archive", commit, "native"], capture_output=True)
+    if a.returncode:
+        die("git archive %s: %s" % (commit, a.stderr.decode(errors="replace").strip()))
+    subprocess.run(["tar", "-x", "-C", d], input=a.stdout, check=True)
+    return os.path.join(d, "native")
+
+
+# ---- the fake camera ----
+FIRMWARE_FILES = [  # camera path, path under the firmware folder
+    ("/usr/lib/libInfraFsys.so", "nflasha15_unpacked_unpacked/lib/libInfraFsys.so"),
+    ("/usr/lib/libInfraFuFsys.so", "nflasha15_unpacked_unpacked/lib/libInfraFuFsys.so"),
+    ("/usr/lib/libInfraNfc.so", "nflasha15_unpacked_unpacked/lib/libInfraNfc.so"),
+    ("/usr/lib/libObj.so", "nflasha15_unpacked_unpacked/lib/libObj.so"),
+    ("/usr/lib/viewUnified2.so", "nflasha15_unpacked_unpacked/lib/viewUnified2.so"),
+    ("/usr/lib/viewUnified8.so", "nflasha15_unpacked_unpacked/lib/viewUnified8.so"),
+    ("/lib/libc-2.11.2.so", "nflasha7_unpacked_unpacked/lib/libc-2.11.2.so"),
+    ("/android/system/fonts/UniversOTS-SJ.ttf", "nflasha16_unpacked_unpacked/fonts/UniversOTS-SJ.ttf"),
+    ("/android/system/fonts/Roboto-Bold.ttf", "nflasha16_unpacked_unpacked/fonts/Roboto-Bold.ttf"),
+    ("/android/system/fonts/Sony_DI_Icons.ttf", "nflasha16_unpacked_unpacked/fonts/Sony_DI_Icons.ttf"),
+]
+APPDIR = "nflasha15_unpacked_unpacked/share/app"
+POOL = 0xb0000000          # the files' own page-cache places in the fake /dev/mem (RAM, nothing captured there)
+POOL_END = 0xbe000000
+MEMSIZE = 0x100000000      # /dev/mem: the whole 32-bit physical address space (sparse)
+
+
+def rpath(root, p):
+    return os.path.join(root, p.lstrip("/"))
+
+
+def wfile(root, p, data, mode=0o644):
+    f = rpath(root, p)
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    with open(f, "wb") as o:
+        o.write(data if isinstance(data, bytes) else data.encode())
+    os.chmod(f, mode)
+
+
+def unpack(capture, root):
+    """the capture into the fake camera: /proc files and links, pagemaps, physical pages; the UI's pid"""
+    mem = open(rpath(root, "/dev/mem"), "r+b")
+    pagemaps = {}
+    ui = None
+    with open(capture, "rb") as f:
+        if f.read(8) != b"A7CAP1\n\0":
+            die(capture + ": not a capture (A7CAP1)")
+        while True:
+            t, = struct.unpack("<I", f.read(4))
+            if t == 1:
+                pa, = struct.unpack("<I", f.read(4))
+                mem.seek(pa)
+                mem.write(f.read(4096))
+            elif t == 2:
+                f.read(4)                       # a zero page: the sparse file has zeros already
+            elif t == 3:
+                pid, vpn, n = struct.unpack("<III", f.read(12))
+                e = f.read(n * 8)
+                if pid not in pagemaps:
+                    pagemaps[pid] = open(rpath(root, "/proc/%d/pagemap" % pid), "wb")
+                    ui = pid
+                pagemaps[pid].seek(vpn * 8)
+                pagemaps[pid].write(e)
+            elif t in (4, 5):
+                ln, = struct.unpack("<I", f.read(4))
+                name = f.read(ln).decode()
+                ln, = struct.unpack("<I", f.read(4))
+                data = f.read(ln)
+                if t == 4:
+                    wfile(root, name, data)
+                else:
+                    os.makedirs(os.path.dirname(rpath(root, name)), exist_ok=True)
+                    os.symlink(data.decode(), rpath(root, name))
+            elif t == 6:
+                break
+            else:
+                die(capture + ": unknown record %d" % t)
+    for p in pagemaps.values():
+        p.truncate(1 << 23)                     # 4 GB of 4 KB pages, 8 bytes each
+        p.close()
+    mem.close()
+    return ui
+
+
+def uipages(root, ui, files):
+    """(camera path, page) -> physical address of the file pages the UI has mapped"""
+    pages = {}
+    pm = open(rpath(root, "/proc/%d/pagemap" % ui), "rb")
+    for line in open(rpath(root, "/proc/%d/maps" % ui)):
+        w = line.split()
+        if len(w) < 6 or w[5] not in files:
+            continue
+        lo, hi = (int(x, 16) for x in w[0].split("-"))
+        off = int(w[2], 16)
+        pm.seek((lo >> 12) * 8)
+        e = pm.read(((hi - lo) >> 12) * 8)
+        for i in range(len(e) // 8):
+            v, = struct.unpack_from("<Q", e, i * 8)
+            if v >> 63 and (v >> 61) & 1:
+                pfn = v & ((1 << 55) - 1)
+                pg = (off >> 12) + i
+                if pg * 4096 < files[w[5]]:
+                    pages.setdefault((w[5], pg), pfn << 12)
+    return pages
+
+
+def master(args, work):
+    """the fake camera before any run, made once per capture and firmware"""
+    key = hashlib.sha256(("%s %d %s" % (os.path.abspath(args.capture), os.path.getmtime(args.capture),
+                                        os.path.abspath(args.firmware))).encode()).hexdigest()[:12]
+    root = os.path.join(work, "master-" + key)
+    if os.path.exists(os.path.join(root, "test", "shim.conf")):
+        return root
+    print("making the fake camera (once per capture) in " + root)
+    shutil.rmtree(root, ignore_errors=True)
+    for d in ["dev", "proc", "test", "android/dev", "android/mnt/wv_cache", "usr/bin", "usr/lib64",
+              "usr/share/app", "tmp"]:
+        os.makedirs(rpath(root, "/" + d), exist_ok=True)
+    os.symlink("usr/lib64", rpath(root, "/lib64"))
+    with open(rpath(root, "/dev/mem"), "wb") as m:
+        m.truncate(MEMSIZE)
+    os.link(rpath(root, "/dev/mem"), rpath(root, "/dev/stream"))
+    wfile(root, "/usr/bin/qemu-arm", b"")          # mount points for the host's qemu
+    ui = unpack(args.capture, root)
+    if ui is None:
+        die(args.capture + ": no UI pagemap in the capture")
+    # the firmware's files, each with its own place in /dev/mem holding it (its page cache)
+    files = []
+    for cam, fw in FIRMWARE_FILES:
+        files.append((cam, os.path.join(args.firmware, fw)))
+    appdir = os.path.join(args.firmware, APPDIR)
+    for n in sorted(os.listdir(appdir)):
+        if os.path.isfile(os.path.join(appdir, n)):
+            files.append(("/usr/share/app/" + n, os.path.join(appdir, n)))
+    sizes = {}
+    conf = []
+    base = POOL
+    with open(rpath(root, "/dev/mem"), "r+b") as mem:
+        for cam, src in files:
+            if not os.path.isfile(src):
+                die("firmware file missing: " + src)
+            dst = rpath(root, cam)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(src, dst)
+            data = open(src, "rb").read()
+            sizes[cam] = len(data)
+            if base + len(data) > POOL_END:
+                die("the firmware files don't fit in the pool")
+            mem.seek(base)
+            mem.write(data)
+            conf.append("file %s %x %x" % (cam, base, len(data)))
+            base += (len(data) + 4095) & ~4095
+    order = {cam: i for i, (cam, _) in enumerate(files)}
+    for line in open(rpath(root, "/proc/%d/maps" % ui)):       # the OSD buffers: a snapshot at the stop time
+        w = line.split()
+        lo, hi = (int(x, 16) for x in w[0].split("-"))
+        if len(w) >= 6 and w[5] == "/dev/stream" and hi - lo == 640 * 480 * 2:
+            conf.append("snap %x %x" % (int(w[2], 16), hi - lo))
+    for (cam, pg), pa in sorted(uipages(root, ui, sizes).items(), key=lambda x: (order[x[0][0]], x[0][1])):
+        conf.append("page %s %x %x" % (cam, pg, pa))
+    wfile(root, "/test/shim.conf", "\n".join(conf) + "\n")
+    return root
+
+
+# ---- a run ----
+def run(root, work, helper, case, keep):
+    name, argv, files, stop = case
+    d = os.path.join(work, "runs", name + "-" + os.path.basename(helper))
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(os.path.dirname(d), exist_ok=True)
+    subprocess.run(["cp", "-a", "--reflink=always", root, d], check=True)
+    for p, data in files.items():
+        if p != "shim":
+            wfile(d, p, data)
+    conf = open(rpath(d, "/test/shim.conf")).read()
+    wfile(d, "/test/shim.conf", "stop %d\n" % stop + files.get("shim", "") + conf)
+    shutil.copyfile(helper, rpath(d, "/test/a7"))
+    os.chmod(rpath(d, "/test/a7"), 0o755)
+    script = ('set -e; echo 9999 > /proc/sys/kernel/ns_last_pid; '
+              'mount --rbind /usr/lib64 "$R/usr/lib64"; mount --bind /usr/bin/qemu-arm "$R/usr/bin/qemu-arm"; '
+              'set +e; chroot "$R" /test/a7 "$@"; echo $? > "$R/test/status"')
+    try:
+        r = subprocess.run(["unshare", "-rmpf", "--mount-proc", "sh", "-c", script, "sh"] + argv,
+                           env=dict(os.environ, R=d), capture_output=True, timeout=1800)
+        out, err = r.stdout, r.stderr
+    except subprocess.TimeoutExpired as e:
+        out, err = e.stdout or b"", (e.stderr or b"") + b"\n(run.py: no end within 30 minutes)"
+    res = {"stdout": out.decode(errors="replace"), "stderr": err.decode(errors="replace")}
+    if keep:
+        wfile(d, "/test/stdout", out)
+        wfile(d, "/test/stderr", err)
+    try:
+        res["status"] = open(rpath(d, "/test/status")).read().strip()
+    except OSError:
+        res["status"] = "none"
+    try:
+        res["log"] = open(rpath(d, "/test/log"), errors="replace").read()
+    except OSError:
+        res["log"] = ""
+    res["files"] = filechanges(root, d)
+    res["pages"] = memchanges(rpath(root, "/dev/mem"), rpath(d, "/dev/mem"))
+    if not keep:
+        shutil.rmtree(d, ignore_errors=True)
+    return res
+
+
+SKIP = {"/dev/mem", "/dev/stream", "/test/log", "/test/selfpm", "/test/null", "/test/status", "/test/shim.conf",
+        "/test/a7", "/test/udate", "/test/stdout", "/test/stderr"}
+
+
+def filechanges(a, b):
+    """files the run made or changed (the inputs we wrote count too: they are the same for both builds)"""
+    ch = {}
+    for dp, dn, fn in os.walk(b):
+        for n in fn:
+            p = os.path.join(dp, n)
+            cam = "/" + os.path.relpath(p, b)
+            if cam in SKIP or os.path.islink(p):
+                continue
+            q = os.path.join(a, os.path.relpath(p, b))
+            data = open(p, "rb").read()
+            if os.path.isfile(q) and open(q, "rb").read() == data:
+                continue
+            ch[cam] = data if len(data) <= 4096 else "%d bytes, sha256 %s" % (len(data), hashlib.sha256(data).hexdigest())
+    return ch
+
+
+def memchanges(a, b):
+    """physical pages that differ from the fake camera's start: {address: sha256}"""
+    ch = {}
+    fa, fb = open(a, "rb"), open(b, "rb")
+    fd = os.open(b, os.O_RDONLY)                # its own offset for SEEK_DATA: fb's buffer must not see it move
+    pos = 0
+    while True:
+        try:
+            s = os.lseek(fd, pos, os.SEEK_DATA)
+        except OSError:
+            break
+        e = os.lseek(fd, s, os.SEEK_HOLE)
+        s &= ~4095
+        while s < e:
+            n = min(e - s, 1 << 20)
+            fa.seek(s); fb.seek(s)
+            x, y = fa.read(n), fb.read(n)
+            if x != y:
+                for i in range(0, n, 4096):
+                    if x[i:i + 4096] != y[i:i + 4096]:
+                        ch[s + i] = hashlib.sha256(y[i:i + 4096]).hexdigest()[:16]
+            s += n
+        pos = e
+    os.close(fd)
+    return ch
+
+
+def where(pa, conf):
+    for base, size, cam in conf:
+        if base <= pa < base + size:
+            return "%s+%x" % (cam, pa - base)
+    return "%08x" % pa
+
+
+def compare(name, a, b, conf, show):
+    diffs = []
+    for k in ("status", "stdout", "stderr", "log"):
+        if a[k] != b[k]:
+            al, bl = a[k].splitlines(), b[k].splitlines()
+            i = 0
+            while i < min(len(al), len(bl)) and al[i] == bl[i]:
+                i += 1
+            diffs.append("%s differs from line %d:\n    ref: %s\n    new: %s" % (
+                k, i + 1, (al[i] if i < len(al) else "(end)")[:300], (bl[i] if i < len(bl) else "(end)")[:300]))
+    for p in sorted(set(a["files"]) | set(b["files"])):
+        if a["files"].get(p) != b["files"].get(p):
+            diffs.append("file %s: ref %r, new %r" % (p, str(a["files"].get(p))[:200], str(b["files"].get(p))[:200]))
+    pa = sorted(set(a["pages"]) | set(b["pages"]))
+    bad = [x for x in pa if a["pages"].get(x) != b["pages"].get(x)]
+    if bad:
+        diffs.append("%d memory pages differ, the first: %s" % (len(bad), ", ".join(where(x, conf) for x in bad[:8])))
+    print("%-18s %s" % (name, "same" if not diffs else "DIFFERENT"))
+    if show or diffs:
+        print("    status %s, stdout %d lines, log %d lines, %d files, %d pages changed" % (
+            b["status"], len(b["stdout"].splitlines()), len(b["log"].splitlines()), len(b["files"]), len(b["pages"])))
+        if show:
+            for line in b["stdout"].splitlines()[:6]:
+                print("    | " + line[:150])
+    for d in diffs:
+        print("    " + d)
+    return not diffs
+
+
+def main():
+    sys.stdout.reconfigure(line_buffering=True)
+    if any(a in ("-h", "--help") for a in sys.argv[1:]):
+        print(HELP)
+        return 0
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument("--ref", default="HEAD")
+    ap.add_argument("--new")
+    ap.add_argument("--case", nargs="+")
+    ap.add_argument("--list", action="store_true")
+    ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--show", action="store_true")
+    caps = sorted(f for f in os.listdir(os.path.join(PROJECT, "testdata")) if f.startswith("capture-")) \
+        if os.path.isdir(os.path.join(PROJECT, "testdata")) else []
+    ap.add_argument("--capture", default=os.path.join(PROJECT, "testdata", caps[-1]) if caps else None)
+    ap.add_argument("--firmware", default=os.path.join(PROJECT, "firmware", "nflasha"))
+    args = ap.parse_args()
+    if args.list:
+        for name, argv, files, stop in CASES:
+            print("%-18s %s%s (stop after %d s)" % (name, " ".join(argv), "".join(
+                "\n%20s%s: %r" % ("", p, d) for p, d in files.items()), stop))
+        return 0
+    if not args.capture or not os.path.isfile(args.capture):
+        die("no capture (--capture; made with native/test/capture.c on the camera)")
+    cases = [c for c in CASES if not args.case or c[0] in args.case]
+    if args.case and len(cases) != len(args.case):
+        die("unknown case: " + " ".join(set(args.case) - {c[0] for c in CASES}))
+    work = os.path.join(REPO, "build", "test")
+    os.makedirs(work, exist_ok=True)
+    root = master(args, work)
+    conf = []
+    for line in open(rpath(root, "/test/shim.conf")):
+        w = line.split()
+        if w[0] == "file":
+            conf.append((int(w[2], 16), (int(w[3], 16) + 4095) & ~4095, w[1]))
+    ref, new = os.path.join(work, "a7-ref"), os.path.join(work, "a7-new")
+    build(source(args.ref, work, "ref"), ref, work)
+    build(source(args.new, work, "new"), new, work)
+    print("ref: %s, new: %s; %d cases" % (args.ref, args.new or "the working tree", len(cases)))
+    ok = True
+    for c in cases:
+        a = run(root, work, ref, c, args.keep)
+        b = run(root, work, new, c, args.keep)
+        ok &= compare(c[0], a, b, conf, args.show)
+    print("all the same" if ok else "SOME CASES DIFFER")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

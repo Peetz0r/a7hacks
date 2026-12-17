@@ -69,21 +69,21 @@ static int pktable(int pid, u32 va, u32 was) {       /* do the 8 records at va h
 static void pkfindui(u32 was, u32 now) {          /* the table holding was or (already) now */
     pkuipid = 0;
     findprocs(0);
-    if (!np_) return;
-    int pid = plist[0];
+    if (!npids) return;
+    int pid = pids[0];
     heaponly = 1; int r = readmaps(pid); heaponly = 0;
     if (r < 0) return;
-    for (int k = 0; k < nrng; k++)
-        for (u32 va = rs[k]; va < rend[k]; va += 4096) {
+    for (int k = 0; k < nmaps; k++)
+        for (u32 va = mstart[k]; va < mend[k]; va += 4096) {
             u32 pa; if (v2p(pid, va, &pa) <= 0) continue;
-            if (pread_(pa, pg + 32, 4096) < 0) continue;
+            if (pread_(pa, spage + 32, 4096) < 0) continue;
             u8 y0 = (u8)(was >> 16), y1 = (u8)(now >> 16);
             for (int j = 32; j + 2 + 3 <= 32 + 4096; j++) {
-                u8 y = pg[j + 2];
+                u8 y = spage[j + 2];
                 if (y != y0 && y != y1) continue;         /* the quick test first: most bytes go no further */
                 for (int c = 0; c < 2; c++) {
                     u32 v = c ? now : was;
-                    if (y == (u8)(v >> 16) && pg[j + 3] == (u8)(v >> 8) && pg[j + 4] == (u8)v
+                    if (y == (u8)(v >> 16) && spage[j + 3] == (u8)(v >> 8) && spage[j + 4] == (u8)v
                         && pktable(pid, va + (u32)(j - 32), v)) { pkuipid = pid; pkuiva = va + (u32)(j - 32); return; }
                 }
             }

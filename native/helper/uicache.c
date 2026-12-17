@@ -22,7 +22,7 @@ static int srvpid = -1;
 u8 sbuf[SRV_SIZE];
 
 /* in the mappings read last (readmaps with heaponly)? */
-int inrng(u32 a) { for (int k = 0; k < nrng; k++) if (a >= rs[k] && a < rend[k]) return 1; return 0; }
+int inrng(u32 a) { for (int k = 0; k < nmaps; k++) if (a >= mstart[k] && a < mend[k]) return 1; return 0; }
 /* is there a font server at va? (leaves it in sbuf) */
 static int srvok(int pid, u32 va) {
     if (vrw(pid, va, sbuf, SRV_SIZE, 0) != 1) return 0;
@@ -36,18 +36,18 @@ static int srvok(int pid, u32 va) {
 }
 static void srvscan(int pid, int k) {
     int f = pm_open(pid); if (f < 0) return;
-    u32 va = rs[k];
-    while (va < rend[k] && nsrv < MAXSRV) {
-        u32 np = (rend[k] - va) >> 12; if (np > 512) np = 512;
+    u32 va = mstart[k];
+    while (va < mend[k] && nsrv < MAXSRV) {
+        u32 np = (mend[k] - va) >> 12; if (np > 512) np = 512;
         unsigned long long res;
         if (sc(SYS_LLSEEK, f, 0, (long)((va >> 12) * 8), (long)&res, 0) < 0) return;
-        int got = sc(SYS_READ, f, (long)pme, (long)(np * 8), 0, 0) / 8;
+        int got = sc(SYS_READ, f, (long)pmbuf, (long)(np * 8), 0, 0) / 8;
         if (got <= 0) return;
         for (int i = 0; i < got; i++, va += 4096) {
-            u32 pa = pm_phys(pme + 8 * i, va);
-            if (!pa || pread_(pa, pg, 4096) < 0) continue;
+            u32 pa = pm_phys(pmbuf + 8 * i, va);
+            if (!pa || pread_(pa, spage, 4096) < 0) continue;
             for (int o = 0; o < 4096 && nsrv < MAXSRV; o += 4) {
-                if (rd32(pg + o) != SRV_TAGVAL || va + o < rs[k] + SRV_TAG) continue;
+                if (rd32(spage + o) != SRV_TAGVAL || va + o < mstart[k] + SRV_TAG) continue;
                 u32 x = va + o - SRV_TAG; int dup = 0;
                 for (int s = 0; s < nsrv; s++) if (srv[s] == x) dup = 1;
                 if (!dup && srvok(pid, x)) srv[nsrv++] = x;
@@ -58,8 +58,8 @@ static void srvscan(int pid, int k) {
 /* finds the font servers in the UI's data (readmaps with heaponly first): the [heap], then the rest */
 void findservers(int pid) {
     nsrv = 0; srvpid = pid;
-    if (heapk >= 0) srvscan(pid, heapk);
-    for (int k = 0; k < nrng && nsrv < MAXSRV; k++) if (k != heapk) srvscan(pid, k);
+    if (heapmap >= 0) srvscan(pid, heapmap);
+    for (int k = 0; k < nmaps && nsrv < MAXSRV; k++) if (k != heapmap) srvscan(pid, k);
 }
 /* walks one server's cache: counts its entries (and the stale ones), and with mark marks the others stale.
  * Everything is checked before it is used, and a bucket is left alone at the first thing that doesn't fit
@@ -90,8 +90,8 @@ int walkcache(int pid, u32 s, int mark, u32 *cnt, u32 *stale, u32 *marked) {
 int flushcache(void) {
     findprocs(0);
     int found = 0; u32 marked = 0;
-    for (int k = 0; k < np_; k++) {
-        int pid = plist[k];
+    for (int k = 0; k < npids; k++) {
+        int pid = pids[k];
         heaponly = 1; int r = readmaps(pid); heaponly = 0;
         if (r < 0) continue;
         int ok = srvpid == pid && nsrv > 0;
@@ -160,20 +160,20 @@ u32 tcpages;
 int tcnc;
 static void tccount(int pid, int k, int *nc) {
     int f = pm_open(pid); if (f < 0) return;
-    u32 va = rs[k];
-    while (va < rend[k]) {
-        u32 np = (rend[k] - va) >> 12; if (np > 512) np = 512;
+    u32 va = mstart[k];
+    while (va < mend[k]) {
+        u32 np = (mend[k] - va) >> 12; if (np > 512) np = 512;
         unsigned long long res;
         if (sc(SYS_LLSEEK, f, 0, (long)((va >> 12) * 8), (long)&res, 0) < 0) return;
-        int got = sc(SYS_READ, f, (long)pme, (long)(np * 8), 0, 0) / 8;
+        int got = sc(SYS_READ, f, (long)pmbuf, (long)(np * 8), 0, 0) / 8;
         if (got <= 0) return;
         for (int i = 0; i < got; i++, va += 4096) {
-            u32 pa = pm_phys(pme + 8 * i, va);
-            if (!pa || pread_(pa, pg, 4096) < 0) continue;
+            u32 pa = pm_phys(pmbuf + 8 * i, va);
+            if (!pa || pread_(pa, spage, 4096) < 0) continue;
             tcpages++;
             for (int o = 0; o + TE_SIZE <= 4096; o += 4) {
-                if (pg[o + TE_TAG] != 0x80 || (pg[o + TE_KIND] != 1 && pg[o + TE_KIND] != 2)) continue;
-                u32 m = rd32(pg + o + TE_OWNER);
+                if (spage[o + TE_TAG] != 0x80 || (spage[o + TE_KIND] != 1 && spage[o + TE_KIND] != 2)) continue;
+                u32 m = rd32(spage + o + TE_OWNER);
                 if (!m || (m & 3)) continue;
                 tcmatch++;
                 int c = 0; while (c < *nc && cm[c] != m) c++;
@@ -200,9 +200,9 @@ static int tcpick(int pid, int nc) {
 }
 void findlabels(int pid) {
     tcm = 0; tcpid = -1; int nc = 0; tcmatch = tcpages = 0;
-    if (heapk >= 0) { tccount(pid, heapk, &nc); if (tcpick(pid, nc)) return; }
+    if (heapmap >= 0) { tccount(pid, heapmap, &nc); if (tcpick(pid, nc)) return; }
     nc = 0;
-    for (int k = 0; k < nrng; k++) tccount(pid, k, &nc);
+    for (int k = 0; k < nmaps; k++) tccount(pid, k, &nc);
     tcpick(pid, nc);
 }
 static int isold(u32 e, u32 id) { for (int i = 0; i < nold; i++) if (oldv[i] == e && oldk[i] == id) return i; return -1; }
@@ -275,8 +275,8 @@ int tcwalk(int pid, int fresh, u32 *txt, u32 *taken) {
 int labelflush(int fresh) {
     findprocs(0);
     int found = 0; u32 taken = 0;
-    for (int k = 0; k < np_; k++) {
-        int pid = plist[k];
+    for (int k = 0; k < npids; k++) {
+        int pid = pids[k];
         heaponly = 1; int r = readmaps(pid); heaponly = 0;
         if (r < 0) continue;
         if (!(tcpid == pid && tcok(pid, tcm))) { if (tcpid != pid) nold = 0; findlabels(pid); }

@@ -164,7 +164,7 @@ static int arestart(void) {
 int funset(int f, int i) {
     const u8 *o = forig(f, i);
     if (!o) return -1;
-    if (fd < 0) fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
+    if (memfd < 0) memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
     if (!mypid) mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
     hold(1);
     int r = vrw(mypid, (u32)(unsigned long)(pfs[f].map + pfs[f].off[i]), (u8 *)o, pfs[f].len[i], 1);
@@ -184,9 +184,9 @@ static void findwindows(void) {
     nwin = 0;
     findprocs(0);
     static int fds[MAXPIDS];
-    for (int k = 0; k < np_; k++) {
+    for (int k = 0; k < npids; k++) {
         char path[64], link[128];
-        procpath(path, plist[k], "fd");
+        procpath(path, pids[k], "fd");
         int nf = numdir(path, fds, MAXPIDS);
         for (int i = 0; i < nf; i++) {
             char d[12], fdp[48], info[48];
@@ -195,7 +195,7 @@ static void findwindows(void) {
             for (q = "fd/"; *q; ) fdp[j++] = *q++;
             for (q = name; *q; ) fdp[j++] = *q++;
             fdp[j] = 0;
-            procpath(path, plist[k], fdp);
+            procpath(path, pids[k], fdp);
             int l = sc(SYS_READLINK, (long)path, (long)link, sizeof link - 1, 0, 0);
             for (int f = 0; f < NPF; f++) {
                 if (!act[f]) continue;
@@ -205,7 +205,7 @@ static void findwindows(void) {
                 for (q = "fdinfo/"; *q; ) info[t++] = *q++;
                 for (q = name; *q; ) info[t++] = *q++;
                 info[t] = 0;
-                procpath(path, plist[k], info);
+                procpath(path, pids[k], info);
                 int h = sc(SYS_OPEN, (long)path, 0, 0, 0, 0);
                 if (h >= 0) {
                     char b[128]; int r = sc(SYS_READ, h, (long)b, sizeof b - 1, 0, 0);
@@ -289,10 +289,10 @@ int font(int on) {
     if (!on) {
         ftstatus("restoring");
         mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
-        fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
+        memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
         pkav = -1;
         /* the text accent colour, the 12 hour time, ... back to Sony's (the peaking colour on screen too) */
-        if (fd >= 0) { colours(0); clock24(0); pkgone(); }
+        if (memfd >= 0) { colours(0); clock24(0); pkgone(); }
         /* Sony's pictures back first, from flash (pics.c, picorig). The font goes back by dropping the file cache
          * (read again from flash): not while pictures of ours are still in RAM (one whose original couldn't be had),
          * as nothing would hold their pages any more, and one read again from flash next to one still ours makes a
@@ -301,15 +301,15 @@ int font(int on) {
         if ((picsleft = picsnew(1)) > 0) { ftstatus("off pics font"); out("off pics font"); return 0; }
         int left = fontoff();
         if (left == 0) {                 /* and the UI's cached Comic glyphs go stale */
-            fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
-            if (fd >= 0) { flushcache(); labelflush(1); }   /* and the labels drawn in Comic get drawn again */
+            memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
+            if (memfd >= 0) { flushcache(); labelflush(1); }   /* and the labels drawn in Comic get drawn again */
         }
         const char *e = left == 0 ? (picsleft ? "off pics" : "off") : left == -2 ? "badfile" : left < 0 ? "error open font" : "error still in RAM";
         ftstatus(e); out(e); return left == 0 ? 0 : 2;
     }
     swread();
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
-    if (fd < 0) { ftstatus("error open /dev/mem"); out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
+    if (memfd < 0) { ftstatus("error open /dev/mem"); out("error open /dev/mem"); return 2; }
     mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
     for (int f = 0; f < NPF; f++) act[f] = 0;
     int noicons = 0, noandroid = 0, pics = 0;

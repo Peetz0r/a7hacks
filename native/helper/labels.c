@@ -45,27 +45,27 @@ static int pgpid = -1;
 static void findin(int pid, u32 va, int from, int to) {
     for (int j = from; j <= to; j++)
         for (int l = 0; l < NLAB; l++)
-            if (pg[j] == labs[l].old[0] && (same(pg + j, labs[l].old, labs[l].n) || same(pg + j, labs[l].nw, labs[l].n)))
+            if (spage[j] == labs[l].old[0] && (same(spage + j, labs[l].old, labs[l].n) || same(spage + j, labs[l].nw, labs[l].n)))
                 addhit(pid, va - 32 + (u32)j, l);
 }
 
-/* walks the present pages of the mappings in rs/rend of process pid looking for the label record (old or
+/* walks the present pages of the mappings in mstart/mend of process pid looking for the label record (old or
  * new text): full = in every page, otherwise only in the pages that are new since the last walk */
 static int scanpid(int pid, int full) {
     int f = pm_open(pid); if (f < 0) return -1;
     int prev = pgcur, cur = pgcur ^ 1, oi = 0, nn = 0, over = 0;
     int inc = !full && pgok && pgpid == pid;
-    for (int k = 0; k < nrng; k++) {
-        int carry = 0;         /* full: pg starts with the last LREC-1 bytes of the page before */
-        u32 va = rs[k];
-        while (va < rend[k]) {
-            u32 np = (rend[k] - va) >> 12; if (np > 512) np = 512;
+    for (int k = 0; k < nmaps; k++) {
+        int carry = 0;         /* full: spage starts with the last LREC-1 bytes of the page before */
+        u32 va = mstart[k];
+        while (va < mend[k]) {
+            u32 np = (mend[k] - va) >> 12; if (np > 512) np = 512;
             unsigned long long res;
             if (sc(SYS_LLSEEK, f, 0, (long)((va >> 12) * 8), (long)&res, 0) < 0) break;
-            int got = sc(SYS_READ, f, (long)pme, (long)(np * 8), 0, 0) / 8;
+            int got = sc(SYS_READ, f, (long)pmbuf, (long)(np * 8), 0, 0) / 8;
             if (got <= 0) break;
             for (int i = 0; i < got; i++, va += 4096) {
-                u32 pa = pm_phys(pme + 8 * i, va);
+                u32 pa = pm_phys(pmbuf + 8 * i, va);
                 if (!pa) { carry = 0; continue; }
                 int fresh = 0;     /* 2 = new page, 1 = new last time */
                 if (inc) {
@@ -75,17 +75,17 @@ static int scanpid(int pid, int full) {
                 }
                 if (nn < MAXPG) { pgva[cur][nn] = va; pgpa[cur][nn] = pa | (fresh == 2); nn++; } else over = 1;
                 if (full) {
-                    if (pread_(pa, pg + 32, 4096) < 0) { carry = 0; continue; }
+                    if (pread_(pa, spage + 32, 4096) < 0) { carry = 0; continue; }
                     scanned++;
                     findin(pid, va, carry ? 32 - (LREC - 1) : 32, 32 + 4096 - LREC);
-                    for (int j = 0; j < LREC - 1; j++) pg[32 - (LREC - 1) + j] = pg[32 + 4096 - (LREC - 1) + j];
+                    for (int j = 0; j < LREC - 1; j++) spage[32 - (LREC - 1) + j] = spage[32 + 4096 - (LREC - 1) + j];
                     carry = 1;
                 } else if (fresh) {
-                    if (pread_(pa, pg + 32, 4096) < 0) continue;
+                    if (pread_(pa, spage + 32, 4096) < 0) continue;
                     scanned++;
                     int from = 32, to = 32 + 4096 - LREC;     /* plus records that cross into a neighbour */
-                    if (vrw(pid, va - (LREC - 1), pg + 32 - (LREC - 1), LREC - 1, 0) == 1) from = 32 - (LREC - 1);
-                    if (vrw(pid, va + 4096, pg + 32 + 4096, LREC - 1, 0) == 1) to = 32 + 4096 - 1;
+                    if (vrw(pid, va - (LREC - 1), spage + 32 - (LREC - 1), LREC - 1, 0) == 1) from = 32 - (LREC - 1);
+                    if (vrw(pid, va + 4096, spage + 32 + 4096, LREC - 1, 0) == 1) to = 32 + 4096 - 1;
                     findin(pid, va, from, to);
                 }
             }
@@ -99,8 +99,8 @@ static int scanpid(int pid, int full) {
 static int search(int all) {
     findprocs(all);
     scanned = 0;
-    for (int i = 0; i < np_; i++) if (readmaps(plist[i]) == 0) scanpid(plist[i], 1);
-    return np_;
+    for (int i = 0; i < npids; i++) if (readmaps(pids[i]) == 0) scanpid(pids[i], 1);
+    return npids;
 }
 
 /* what a hit (of label l) holds now: 2 = the new text, 3 = the old text, 0 = something else / gone, -1/-2 errors (vrw) */
@@ -128,8 +128,8 @@ int scatn(char *b, int k, u32 v) { char d[12]; return scat(b, k, dstr(v, d)); }
 
 int label(void) {
     swread();
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
-    if (fd < 0) { uistatus("error open /dev/mem"); out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
+    if (memfd < 0) { uistatus("error open /dev/mem"); out("error open /dev/mem"); return 2; }
     char last[40]; last[0] = 0;
     u32 next = 0, wait = 5, mb = 0;        /* in 2 s ticks: search again after 10, 20, 40, 80, 160, 300, 300 ... s */
     int procs = 0;
@@ -140,11 +140,11 @@ int label(void) {
             if (!procs) next = t + 5;                       /* no UI yet */
             else if (labsfound()) { next = t + 150; wait = 5; }   /* found: look for other copies every 5 minutes */
             else { next = t + wait; wait = wait < 75 ? wait * 2 : 150; }
-        } else if (!labsfound() && t % 5 == 0 && np_ == 1 && readmaps(plist[0]) == 0 && isui) {
+        } else if (!labsfound() && t % 5 == 0 && npids == 1 && readmaps(pids[0]) == 0 && isui) {
             /* every 10 s in between: look only at memory the UI has just taken into use (where newly loaded strings
              * are; the whole search, some 2.5 s of the CPU, backs off to every 5 minutes: it is for strings that land
              * in pages the UI already had) */
-            scanpid(plist[0], 0);
+            scanpid(pids[0], 0);
             if (labsfound()) { next = t + 150; wait = 5; }
         }
         int on = 0, err = 0;              /* on: the copies that read as their switch wants */
@@ -169,8 +169,8 @@ int label(void) {
 
 /* S: search once, change nothing, list what was found */
 int labshow(int all) {
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
-    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
+    if (memfd < 0) { out("error open /dev/mem"); return 2; }
     int procs = search(all);
     out("label: "); outn((u32)nhits); out(" found in "); outn(scanned >> 8); out(" MB of ");
     outn((u32)procs); out(all ? " processes" : " UI process(es)");

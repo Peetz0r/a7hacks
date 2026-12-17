@@ -194,14 +194,14 @@ static void lvrgb(int x, int y, u8 *q) {
 int screenshot(int argc, char **argv) {
     int evf = 0, names = argc - 2;
     const char *path = names == 3 ? argv[2] : 0, *lvpath = names == 3 ? argv[3] : 0, *bothpath = argv[1 + names];
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
-    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
+    if (memfd < 0) { out("error open /dev/mem"); return 2; }
     findprocs(0);
-    if (!np_) { out("noui"); return 1; }
-    nst = 0; wantstream = 1; int r = readmaps(plist[0]); wantstream = 0;
+    if (!npids) { out("noui"); return 1; }
+    nstreams = 0; wantstream = 1; int r = readmaps(pids[0]); wantstream = 0;
     if (r < 0) { out("error maps"); return 2; }
     u32 buf[2]; int nb = 0;
-    for (int k = 0; k < nst; k++) if (stlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = stpa[k]; nb++; }
+    for (int k = 0; k < nstreams; k++) if (streamlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = streampa[k]; nb++; }
     if (nb != 2) { out("error "); outn((u32)nb); out(" OSD buffers"); return 2; }
     for (int k = 0; k < 2; k++)
         if ((buf[k] & 4095) || (u32)(buf[k] - RAM_LO) >= RAM_SIZE || RAM_SIZE - (buf[k] - RAM_LO) < OSDLEN) { out("error OSD buffer not in RAM"); return 2; }

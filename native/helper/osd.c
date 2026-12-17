@@ -285,14 +285,14 @@ static void odsay(const char *place, const char *font, const char *sd) {
 }
 int osdrun(u32 secs_, int loop) {
     if (loop) hold(1);                                    /* for good: a stop is looked for every round */
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
-    if (fd < 0) return odfail(loop, "error open /dev/mem", ~0u, 2);
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
+    if (memfd < 0) return odfail(loop, "error open /dev/mem", ~0u, 2);
     findprocs(0);
-    if (!np_) return odfail(loop, "error noui", ~0u, 1);
-    nst = 0; wantstream = 1; int r = readmaps(plist[0]); wantstream = 0;
+    if (!npids) return odfail(loop, "error noui", ~0u, 1);
+    nstreams = 0; wantstream = 1; int r = readmaps(pids[0]); wantstream = 0;
     if (r < 0) return odfail(loop, "error maps", ~0u, 2);
     u32 buf[2]; int nb = 0;
-    for (int k = 0; k < nst; k++) if (stlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = stpa[k]; nb++; }
+    for (int k = 0; k < nstreams; k++) if (streamlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = streampa[k]; nb++; }
     if (nb != 2) return odfail(loop, "error OSD buffers:", (u32)nb, 2);
     for (int j = 0; j < 2; j++)
         if ((buf[j] & 4095) || (u32)(buf[j] - RAM_LO) >= RAM_SIZE || RAM_SIZE - (buf[j] - RAM_LO) < OSDLEN) return odfail(loop, "error OSD buffer not in RAM", ~0u, 2);
@@ -363,7 +363,7 @@ int osdrun(u32 secs_, int loop) {
     /* the shutdown screen (see there), while its switch is on; the clock and toasts only while osd is */
     int osdon = (sw & SW_OSD) != 0, sdst = 0;      /* sdst: 0 waiting, 1 showing (Sony held), 2 showing (let go) */
     u32 sdt = 0, sdt0 = 0, sdnext = 0;               /* sdnext: when the next frame is due (usnow) */
-    const char *sds = sw & SW_SHUTDOWN ? sdin(plist[0]) : 0;
+    const char *sds = sw & SW_SHUTDOWN ? sdin(pids[0]) : 0;
     if (sdfd >= 0 && sdgif) sdthr = sdspawn();      /* (without it, this loop decodes itself: slower) */
     if (loop) odsay("none", fname, sds);
     for (;;) {

@@ -89,8 +89,8 @@ u32 steadyshot(void) {
 int exposure(int keep) {
     swread();
     int off = !keep || !(sw & SW_LENS);
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
-    if (fd < 0) { exstatus("error open /dev/mem"); out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
+    if (memfd < 0) { exstatus("error open /dev/mem"); out("error open /dev/mem"); return 2; }
     int ok = checksigs();
     u8 b1[8], b2[6], b3[8], b4[4];
     if (ok > 0) {
@@ -136,8 +136,8 @@ int exposure(int keep) {
 
 /* --lens-read id, --lens-write id 0|1 ... (m: R, L): the manual lens block (see the top of a7hacks.c) */
 int lens(int argc, char **argv, char m) {
-    fd = sc(SYS_OPEN, (long)"/dev/mem", m == 'L' ? 2 : 0, 0, 0, 0);
-    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", m == 'L' ? 2 : 0, 0, 0, 0);
+    if (memfd < 0) { out("error open /dev/mem"); return 2; }
     u8 buf[64];
     for (unsigned i = 0; i < sizeof sigs / sizeof sigs[0]; i++) {
         if (pread_(sigs[i].addr, buf, sigs[i].n) < 0) { out("error read"); return 2; }

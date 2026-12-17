@@ -292,7 +292,7 @@ int picsnew(int restore) {
         if (!held && picmap(k, 0) < 0) continue;
         for (int i = 0; i < pps[k].count; i++) {
             int st = picstate(k, i);
-            if (st != 0 && (!restore || fd < 0 || picset(k, i, st) != 0)) n++;
+            if (st != 0 && (!restore || memfd < 0 || picset(k, i, st) != 0)) n++;
         }
         if (!held) picunmap(k);
     }
@@ -444,7 +444,7 @@ static int texpaint(u32 res, u32 tpa, u32 dim) {
     if (ki < 0) return 0;
     u32 raw = pps[ki >> 16].raw[ki & 0xffff] & PF_SIZE;
     int in = 0;
-    for (int s_ = 0; s_ < nst; s_++) if (tpa >= stpa[s_] && stlen[s_] >= raw && tpa - stpa[s_] <= stlen[s_] - raw) in = 1;
+    for (int s_ = 0; s_ < nstreams; s_++) if (tpa >= streampa[s_] && streamlen[s_] >= raw && tpa - streampa[s_] <= streamlen[s_] - raw) in = 1;
     if (!in) return 0;
     for (int j = 0; j < ntx; j++) if (txpa[j] == tpa) return 0;       /* seen already (a header seen twice) */
     if (ntx < MAXTEX) txpa[ntx++] = tpa;
@@ -452,14 +452,14 @@ static int texpaint(u32 res, u32 tpa, u32 dim) {
 }
 int texpass(void) {
     findprocs(0);
-    if (!np_) return -1;
-    int pid = plist[0];
-    nst = 0; wantstream = 1; heaponly = 1; int r = readmaps(pid); heaponly = 0; wantstream = 0;
-    if (r < 0 || !nst) return -1;
+    if (!npids) return -1;
+    int pid = pids[0];
+    nstreams = 0; wantstream = 1; heaponly = 1; int r = readmaps(pid); heaponly = 0; wantstream = 0;
+    if (r < 0 || !nstreams) return -1;
     int f = pm_open(pid); if (f < 0) return -1;
     int changed = 0; ntx = 0;
-    for (int k = 0; k < nrng; k++)
-        for (u32 va = rs[k]; va < rend[k]; va += 4096) {
+    for (int k = 0; k < nmaps; k++)
+        for (u32 va = mstart[k]; va < mend[k]; va += 4096) {
             u8 e[8]; unsigned long long res; u32 pa;
             if (sc(SYS_LLSEEK, f, 0, (long)((va >> 12) * 8), (long)&res, 0) < 0 || sc(SYS_READ, f, (long)e, 8, 0, 0) != 8) continue;
             if (!(pa = pm_phys(e, va)) || pread_(pa, tpg, 4096) < 0) continue;

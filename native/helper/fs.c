@@ -47,8 +47,8 @@ static int fucase(int on) {
                         && filepage("/lib/libc-2.11.2.so", 976084u, 0x5e000u, 4096u, 0x2835875eu);
     if (!known) return -2;
     findprocs(0);
-    if (!np_) return -1;
-    int pid = plist[0];
+    if (!npids) return -1;
+    int pid = pids[0];
     if (readmaps(pid) < 0 || !futext || !libctext) return -1;
     u32 va = futext + FU_SLOT_STRCMP, sony = libctext + LIBC_STRCMP, ours = libctext + LIBC_STRCASECMP, cur = 0;
     if (vrw(pid, va, (u8 *)&cur, 4, 0) != 1) return -3;
@@ -93,8 +93,8 @@ int fspatch(int on) {
     swread();
     if (!(sw & SW_FS)) on = 0;                     /* switched off: the camera's own back, and done */
     mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
-    if (fd < 0) { fsstatus("error open /dev/mem"); out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
+    if (memfd < 0) { fsstatus("error open /dev/mem"); out("error open /dev/mem"); return 2; }
     h24fsgrp = 1;                                  /* clock24: only the file system's places */
     if (!on) {
         tzon = 0;

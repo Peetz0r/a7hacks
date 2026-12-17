@@ -6,30 +6,30 @@
 /* M path: copies the UI's own data (its [heap] and anonymous mappings) to path, for looking at elsewhere.
  * Per mapping: u32 start, u32 end, then its bytes (pages that aren't there as zeros). Reads only. */
 int memdump(const char *path, int dev) {
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
-    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
+    if (memfd < 0) { out("error open /dev/mem"); return 2; }
     findprocs(0);
-    if (!np_) { out("noui"); return 1; }
-    int pid = plist[0];
+    if (!npids) { out("noui"); return 1; }
+    int pid = pids[0];
     heaponly = dev ? 2 : 1; int r = readmaps(pid); heaponly = 0;
     if (r < 0) { out("error maps"); return 2; }
     int o = sc(SYS_OPEN, (long)path, 01 | 0100 | 01000, 0644, 0, 0);
     if (o < 0) { out("error open output"); return 2; }
     int f = pm_open(pid); u32 total = 0;
-    for (int k = 0; k < nrng; k++) {
-        u8 hd[8]; wr32(hd, rs[k]); wr32(hd + 4, rend[k]);
+    for (int k = 0; k < nmaps; k++) {
+        u8 hd[8]; wr32(hd, mstart[k]); wr32(hd + 4, mend[k]);
         sc(SYS_WRITE, o, (long)hd, 8, 0, 0);
-        for (u32 va = rs[k]; va < rend[k]; va += 4096) {
+        for (u32 va = mstart[k]; va < mend[k]; va += 4096) {
             u8 e[8]; unsigned long long res; u32 pa = 0;
             if (sc(SYS_LLSEEK, f, 0, (long)((va >> 12) * 8), (long)&res, 0) >= 0 && sc(SYS_READ, f, (long)e, 8, 0, 0) == 8)
                 pa = pm_phys(e, va);
-            if (!pa || pread_(pa, pg, 4096) < 0) for (int i = 0; i < 4096; i++) pg[i] = 0;
-            if (sc(SYS_WRITE, o, (long)pg, 4096, 0, 0) != 4096) { sc(SYS_CLOSE, o, 0, 0, 0, 0); out("error write"); return 2; }
+            if (!pa || pread_(pa, spage, 4096) < 0) for (int i = 0; i < 4096; i++) spage[i] = 0;
+            if (sc(SYS_WRITE, o, (long)spage, 4096, 0, 0) != 4096) { sc(SYS_CLOSE, o, 0, 0, 0, 0); out("error write"); return 2; }
             total++;
         }
     }
     sc(SYS_CLOSE, o, 0, 0, 0, 0);
-    out("pid "); outn((u32)pid); out(": "); outn((u32)nrng); out(" mappings, "); outn(total / 256); out(" MB");
+    out("pid "); outn((u32)pid); out(": "); outn((u32)nmaps); out(" mappings, "); outn(total / 256); out(" MB");
     return 0;
 }
 
@@ -76,13 +76,13 @@ static void cachelist(int pid, u32 s) {
  * (the ones not in use right then); --list: list the glyphs drawn since */
 int cacheall;
 int cacheshow(int mark) {
-    fd = sc(SYS_OPEN, (long)"/dev/mem", mark == 1 ? 2 : 0, 0, 0, 0);
-    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", mark == 1 ? 2 : 0, 0, 0, 0);
+    if (memfd < 0) { out("error open /dev/mem"); return 2; }
     findprocs(cacheall);
-    if (!np_) { out("noui"); return 1; }
+    if (!npids) { out("noui"); return 1; }
     int shown = 0;
-    for (int k = 0; k < np_; k++) {
-        int pid = plist[k];
+    for (int k = 0; k < npids; k++) {
+        int pid = pids[k];
         heaponly = 1; int r = readmaps(pid); heaponly = 0;
         if (r < 0) continue;
         findservers(pid);
@@ -105,7 +105,7 @@ int cacheshow(int mark) {
         if (cacheall && !nsrv) continue;
         findlabels(pid);
         if (!tcm) {          /* what the search saw: pages, entry-like spots, then the most named addresses */
-            out(", no label cache (heap "); outn((u32)heapk); out(" ranges "); outn((u32)nrng); out(" pages "); outn(tcpages);
+            out(", no label cache (heap "); outn((u32)heapmap); out(" ranges "); outn((u32)nmaps); out(" pages "); outn(tcpages);
             out(" spots "); outn(tcmatch); out(":");
             for (int r = 0; r < 6; r++) {
                 int b = -1;
@@ -145,19 +145,19 @@ static int census1(u32 res, u32 tpa, u32 dim) {
     return 1;
 }
 int census(void) {
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
-    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
+    if (memfd < 0) { out("error open /dev/mem"); return 2; }
     for (int k = 0; k < NPP; k++) { pps[k].on = 0; if (picmap(k, 0) == 0) pps[k].on = 1; }
     pictabs(75); picway = PW_FONT | PW_ACCENT;        /* every picture we may change, whatever the switches */
     findprocs(0);
-    if (!np_) { out("noui"); return 1; }
-    int pid = plist[0];
-    nst = 0; heaponly = 1; int r = readmaps(pid); heaponly = 0;
+    if (!npids) { out("noui"); return 1; }
+    int pid = pids[0];
+    nstreams = 0; heaponly = 1; int r = readmaps(pid); heaponly = 0;
     if (r < 0) { out("error maps"); return 2; }
     int f = pm_open(pid); if (f < 0) { out("error pagemap"); return 2; }
     int n = 0; ntx = 0;
-    for (int k = 0; k < nrng; k++)
-        for (u32 va = rs[k]; va < rend[k]; va += 4096) {
+    for (int k = 0; k < nmaps; k++)
+        for (u32 va = mstart[k]; va < mend[k]; va += 4096) {
             u8 e[8]; unsigned long long res; u32 pa;
             if (sc(SYS_LLSEEK, f, 0, (long)((va >> 12) * 8), (long)&res, 0) < 0 || sc(SYS_READ, f, (long)e, 8, 0, 0) != 8) continue;
             if (!(pa = pm_phys(e, va)) || pread_(pa, tpg, 4096) < 0) continue;
@@ -182,8 +182,8 @@ int census(void) {
 #define SYS_MINCORE 219
 static u8 benchw[PIC_MAXRAW + PIC_MAXRAW / 8 + 4096];
 int bench(int hue) {
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
-    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
+    if (memfd < 0) { out("error open /dev/mem"); return 2; }
     mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
     sc(SYS_NICE, 19, 0, 0, 0, 0);
     swread();                                  /* the way the switches say (accentcolor's hue too) */
@@ -264,8 +264,8 @@ int memchanges(const char *s, const char *l, const char *m) {
     if (m && (!dec(m, &ms) || ms > 10000)) { out("error usage"); return 1; }
     if (!*s || !*l || !len || (start | len) & (MCBLK - 1) || len / MCBLK > sizeof mchash / 4) { out("error usage"); return 1; }
     if (start - RAM_LO >= RAM_SIZE || RAM_SIZE - (start - RAM_LO) < len) { out("error not in RAM"); return 2; }
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
-    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
+    if (memfd < 0) { out("error open /dev/mem"); return 2; }
     u32 nb = len / MCBLK, t0 = usnow();
     if (mcpass(start, nb, 0) < 0) { out("error read"); return 2; }
     u32 t1 = usnow();
@@ -291,22 +291,22 @@ int uifind(const char *h) {
         pat[n++] = (u8)(hexv(p[0]) << 4 | hexv(p[1]));
     }
     if (!n) { out("error usage"); return 1; }
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
-    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
+    if (memfd < 0) { out("error open /dev/mem"); return 2; }
     findprocs(0);
-    if (!np_) { out("noui"); return 2; }
-    int pid = plist[0], hits = 0;
+    if (!npids) { out("noui"); return 2; }
+    int pid = pids[0], hits = 0;
     heaponly = 1; readmaps(pid); heaponly = 0;
-    for (int k = 0; k < nrng && hits < 64; k++)
-        for (u32 va = rs[k]; va < rend[k] && hits < 64; va += 4096) {
+    for (int k = 0; k < nmaps && hits < 64; k++)
+        for (u32 va = mstart[k]; va < mend[k] && hits < 64; va += 4096) {
             u32 pa; if (v2p(pid, va, &pa) <= 0) continue;
-            if (pread_(pa, pg + 32, 4096) < 0) continue;
+            if (pread_(pa, spage + 32, 4096) < 0) continue;
             for (int j = 32; j + n <= 32 + 4096 && hits < 64; j++) {
-                if (!same(pg + j, pat, n)) continue;
+                if (!same(spage + j, pat, n)) continue;
                 hits++;
                 sayx(va + (u32)(j - 32)); say(":");
                 int a = j - 16 < 32 ? 32 : j - 16, b = j + 16 > 32 + 4096 ? 32 + 4096 : j + 16;
-                for (int i = a; i < b; i++) { say(i == j ? " [" : " "); char c[3] = {"0123456789abcdef"[pg[i] >> 4], "0123456789abcdef"[pg[i] & 15], 0}; say(c); }
+                for (int i = a; i < b; i++) { say(i == j ? " [" : " "); char c[3] = {"0123456789abcdef"[spage[i] >> 4], "0123456789abcdef"[spage[i] & 15], 0}; say(c); }
                 say("\n");
             }
         }
@@ -326,17 +326,17 @@ int memfind(const char *h, const char *s0, const char *l0) {
     for (const char *p = l0; *p; p++) { if (hexv(*p) < 0) { out("error usage"); return 1; } ln = ln << 4 | (u32)hexv(*p); }
     if (!n || !ln || (st | ln) & 0xfff) { out("error usage"); return 1; }
     if (st - RAM_LO >= RAM_SIZE || RAM_SIZE - (st - RAM_LO) < ln) { out("error not in RAM"); return 2; }
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
-    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
+    if (memfd < 0) { out("error open /dev/mem"); return 2; }
     int hits = 0;
     for (u32 a = st; a - st < ln && hits < 64; a += 4096) {
-        if (pread_(a, pg + 32, 4096) < 0) { out("error read"); return 2; }
+        if (pread_(a, spage + 32, 4096) < 0) { out("error read"); return 2; }
         for (int j = 32; j + n <= 32 + 4096 && hits < 64; j++) {
-            if (!same(pg + j, pat, n)) continue;
+            if (!same(spage + j, pat, n)) continue;
             hits++;
             sayx(a + (u32)(j - 32)); say(":");
             int x = j - 16 < 32 ? 32 : j - 16, y = j + 16 > 32 + 4096 ? 32 + 4096 : j + 16;
-            for (int i = x; i < y; i++) { say(i == j ? " [" : " "); char c[3] = {"0123456789abcdef"[pg[i] >> 4], "0123456789abcdef"[pg[i] & 15], 0}; say(c); }
+            for (int i = x; i < y; i++) { say(i == j ? " [" : " "); char c[3] = {"0123456789abcdef"[spage[i] >> 4], "0123456789abcdef"[spage[i] & 15], 0}; say(c); }
             say("\n");
         }
     }
@@ -410,15 +410,15 @@ static void owdiff(const char *tag, const char *a, const char *b) {
 int offwatch(const char *path, const char *s) {
     u32 secs_ = 0;
     if (!dec(s, &secs_) || !secs_ || secs_ > 3600) { out("error usage"); return 1; }
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
-    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
+    if (memfd < 0) { out("error open /dev/mem"); return 2; }
     findprocs(0);
-    if (!np_) { out("noui"); return 1; }
-    int pid = plist[0];
-    nst = 0; wantstream = 1; int r = readmaps(pid); wantstream = 0;
+    if (!npids) { out("noui"); return 1; }
+    int pid = pids[0];
+    nstreams = 0; wantstream = 1; int r = readmaps(pid); wantstream = 0;
     if (r < 0) { out("error maps"); return 2; }
     u32 buf[2]; int nb = 0;
-    for (int k = 0; k < nst; k++) if (stlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = stpa[k]; nb++; }
+    for (int k = 0; k < nstreams; k++) if (streamlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = streampa[k]; nb++; }
     if (nb != 2) { out("error "); outn((u32)nb); out(" OSD buffers"); return 2; }
     for (int k = 0; k < 2; k++)
         if ((buf[k] & 4095) || (u32)(buf[k] - RAM_LO) >= RAM_SIZE || RAM_SIZE - (buf[k] - RAM_LO) < OSDLEN) { out("error OSD buffer not in RAM"); return 2; }
@@ -558,14 +558,14 @@ int offtiming(const char *path, const char *s) {
         *t = v;
     }
     if (!pba || pbn != sizeof otpb[0]) { out("error print buffer not found in /proc/osal/ulogio"); return 2; }
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);               /* cached: the OSD and the print buffer */
-    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);               /* cached: the OSD and the print buffer */
+    if (memfd < 0) { out("error open /dev/mem"); return 2; }
     findprocs(0);
-    if (!np_) { out("noui"); return 1; }
-    nst = 0; wantstream = 1; int r = readmaps(plist[0]); wantstream = 0;
+    if (!npids) { out("noui"); return 1; }
+    nstreams = 0; wantstream = 1; int r = readmaps(pids[0]); wantstream = 0;
     if (r < 0) { out("error maps"); return 2; }
     u32 buf[2]; int nb = 0;
-    for (int k = 0; k < nst; k++) if (stlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = stpa[k]; nb++; }
+    for (int k = 0; k < nstreams; k++) if (streamlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = streampa[k]; nb++; }
     if (nb != 2) { out("error "); outn((u32)nb); out(" OSD buffers"); return 2; }
     for (int k = 0; k < 2; k++)
         if ((buf[k] & 4095) || (u32)(buf[k] - RAM_LO) >= RAM_SIZE || RAM_SIZE - (buf[k] - RAM_LO) < OSDLEN) { out("error OSD buffer not in RAM"); return 2; }
@@ -656,14 +656,14 @@ static u16 marksave[MARK * MARK];
 int osdmark(const char *which, const char *s) {
     u32 secs_ = 0, want = eq(which, "shown") ? 1 : eq(which, "hidden") ? 2 : 0;
     if (!want || !dec(s, &secs_) || !secs_ || secs_ > 60) { out("error usage"); return 1; }
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
-    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
+    if (memfd < 0) { out("error open /dev/mem"); return 2; }
     findprocs(0);
-    if (!np_) { out("noui"); return 1; }
-    nst = 0; wantstream = 1; int r = readmaps(plist[0]); wantstream = 0;
+    if (!npids) { out("noui"); return 1; }
+    nstreams = 0; wantstream = 1; int r = readmaps(pids[0]); wantstream = 0;
     if (r < 0) { out("error maps"); return 2; }
     u32 buf[2]; int nb = 0;
-    for (int k = 0; k < nst; k++) if (stlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = stpa[k]; nb++; }
+    for (int k = 0; k < nstreams; k++) if (streamlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = streampa[k]; nb++; }
     if (nb != 2) { out("error "); outn((u32)nb); out(" OSD buffers"); return 2; }
     int rf = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
     if (rf < 0) { out("error open /dev/mem"); return 2; }
@@ -749,14 +749,14 @@ int toasttest(const char *s, const char *mode) {
     u32 secs_ = 0;
     int cached = mode && eq(mode, "cached"), again = cached || (mode && eq(mode, "repaint"));
     if (!dec(s, &secs_) || !secs_ || secs_ > 60 || (mode && !again)) { out("error usage"); return 1; }
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
-    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
+    if (memfd < 0) { out("error open /dev/mem"); return 2; }
     findprocs(0);
-    if (!np_) { out("noui"); return 1; }
-    nst = 0; wantstream = 1; int r = readmaps(plist[0]); wantstream = 0;
+    if (!npids) { out("noui"); return 1; }
+    nstreams = 0; wantstream = 1; int r = readmaps(pids[0]); wantstream = 0;
     if (r < 0) { out("error maps"); return 2; }
     u32 buf[2]; int nb = 0;
-    for (int k = 0; k < nst; k++) if (stlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = stpa[k]; nb++; }
+    for (int k = 0; k < nstreams; k++) if (streamlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = streampa[k]; nb++; }
     if (nb != 2) { out("error "); outn((u32)nb); out(" OSD buffers"); return 2; }
     for (int j = 0; j < 2; j++)
         if ((buf[j] & 4095) || (u32)(buf[j] - RAM_LO) >= RAM_SIZE || RAM_SIZE - (buf[j] - RAM_LO) < OSDLEN) { out("error OSD buffer not in RAM"); return 2; }
@@ -906,14 +906,14 @@ static u32 mbtime(void (*f)(volatile u32 *, const volatile u32 *, u32), volatile
     return best;
 }
 int membench(void) {
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
-    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
+    if (memfd < 0) { out("error open /dev/mem"); return 2; }
     findprocs(0);
-    if (!np_) { out("noui"); return 1; }
-    nst = 0; wantstream = 1; int r = readmaps(plist[0]); wantstream = 0;
+    if (!npids) { out("noui"); return 1; }
+    nstreams = 0; wantstream = 1; int r = readmaps(pids[0]); wantstream = 0;
     if (r < 0) { out("error maps"); return 2; }
     u32 buf[2]; int nb = 0;
-    for (int k = 0; k < nst; k++) if (stlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = stpa[k]; nb++; }
+    for (int k = 0; k < nstreams; k++) if (streamlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = streampa[k]; nb++; }
     if (nb != 2) { out("error OSD buffers"); return 2; }
     int rf = sc(SYS_OPEN, (long)"/dev/mem", 0x101000, 0, 0, 0);
     long rm = rf < 0 ? -1 : sc6(SYS_MMAP2, 0, 0x1000, 1, 1, rf, (long)(0xf3441000u >> 12));
@@ -994,14 +994,14 @@ static u8 otl[OTMAX][2];
 int osdtrace(const char *s) {
     u32 secs_ = 0;
     if (!dec(s, &secs_) || !secs_ || secs_ > 5) { out("error usage"); return 1; }
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
-    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
+    if (memfd < 0) { out("error open /dev/mem"); return 2; }
     findprocs(0);
-    if (!np_) { out("noui"); return 1; }
-    nst = 0; wantstream = 1; int r = readmaps(plist[0]); wantstream = 0;
+    if (!npids) { out("noui"); return 1; }
+    nstreams = 0; wantstream = 1; int r = readmaps(pids[0]); wantstream = 0;
     if (r < 0) { out("error maps"); return 2; }
     u32 buf[2]; int nb = 0;
-    for (int k = 0; k < nst; k++) if (stlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = stpa[k]; nb++; }
+    for (int k = 0; k < nstreams; k++) if (streamlen[k] == OSDLEN && nb < 3) { if (nb < 2) buf[nb] = streampa[k]; nb++; }
     if (nb != 2) { out("error "); outn((u32)nb); out(" OSD buffers"); return 2; }
     for (int j = 0; j < 2; j++)
         if ((buf[j] & 4095) || (u32)(buf[j] - RAM_LO) >= RAM_SIZE || RAM_SIZE - (buf[j] - RAM_LO) < OSDLEN) { out("error OSD buffer not in RAM"); return 2; }
@@ -1160,8 +1160,8 @@ int ramwatch(int argc, char **argv) {
         ra[nr] = a; rl[nr] = l; nr++; tot += l / 4;
     }
     if (!nr) { out("error usage"); return 1; }
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
-    if (fd < 0) { out("error open /dev/mem"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
+    if (memfd < 0) { out("error open /dev/mem"); return 2; }
     int rf = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
     long rm = rf < 0 ? -1 : sc6(SYS_MMAP2, 0, 0x1000, 1, 1, rf, (long)(0xf3440000u >> 12));
     if (rf >= 0) sc(SYS_CLOSE, rf, 0, 0, 0, 0);
@@ -1232,8 +1232,8 @@ int arm7sram(const char *path) {
  * stopped, saying "on N" (ranges written) on stdout; --android-font --off: Sony's back from flash, "off" or
  * "error N left". Not the file we know: "badfile", nothing written. */
 int afont(int on) {
-    fd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
-    if (fd < 0) { say("error open /dev/mem\n"); return 2; }
+    memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
+    if (memfd < 0) { say("error open /dev/mem\n"); return 2; }
     mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
     for (int f = AF; f < NPF; f++) {
         int r = fontmap(f, on);

@@ -2,16 +2,16 @@
  * /proc/PID/maps, and finding the camera's UI process. */
 #include "a7hacks.h"
 
-int fd = -1;
+int memfd = -1;
 int pread_(u32 a, u8 *buf, int n) {
     unsigned long long res;
-    if (sc(SYS_LLSEEK, fd, 0, a, (long)&res, 0) < 0) return -1;      /* _llseek(fd, 0, a) */
-    return sc(SYS_READ, fd, (long)buf, n, 0, 0) == n ? 0 : -1;
+    if (sc(SYS_LLSEEK, memfd, 0, a, (long)&res, 0) < 0) return -1;      /* _llseek(memfd, 0, a) */
+    return sc(SYS_READ, memfd, (long)buf, n, 0, 0) == n ? 0 : -1;
 }
 int pwrite_(u32 a, const u8 *buf, int n) {
     unsigned long long res;
-    if (sc(SYS_LLSEEK, fd, 0, a, (long)&res, 0) < 0) return -1;
-    return sc(SYS_WRITE, fd, (long)buf, n, 0, 0) == n ? 0 : -1;
+    if (sc(SYS_LLSEEK, memfd, 0, a, (long)&res, 0) < 0) return -1;
+    return sc(SYS_WRITE, memfd, (long)buf, n, 0, 0) == n ? 0 : -1;
 }
 
 /* "/proc/<pid>/<name>" */
@@ -66,16 +66,18 @@ int vrw(int pid, u32 va, u8 *b, int n, int wr) {
     return 1;
 }
 
-u32 rs[MAXRNG];
-u32 rend[MAXRNG];
-int nrng;
+/* readmaps: the mappings of the last process read */
+u32 mstart[MAXRNG];
+u32 mend[MAXRNG];
+int nmaps;
 int isui;
 int heaponly;
-int heapk;     /* heaponly: take only the process's own data (see the font cache); heapk: its [heap] */
-u32 stpa[MAXSTREAM];
-u32 stlen[MAXSTREAM];   /* wantstream: the process's /dev/stream mappings (physical, length) */
-int nst;
+int heapmap;     /* heaponly: take only the process's own data (see the font cache); heapmap: its [heap] */
+u32 streampa[MAXSTREAM];
+u32 streamlen[MAXSTREAM];   /* wantstream: the process's /dev/stream mappings (physical, length) */
+int nstreams;
 int wantstream;
+
 const char *hexp(const char *p, const char *end, u32 *v) {
     u32 x = 0; int n = 0;
     while (p < end && hexv(*p) >= 0) { if (++n > 8) return 0; x = x << 4 | (u32)hexv(*p); p++; }
@@ -126,7 +128,7 @@ int eachmap(int pid, void (*line)(const struct mapline *)) {
 }
 static void maps_line(const struct mapline *m) {
     const char *p = m->path; int n = m->n; u32 s = m->s, e = m->e;
-    if (wantstream && n == 11 && starts(p, n, "/dev/stream") && nst < MAXSTREAM) { stpa[nst] = m->off; stlen[nst] = e - s; nst++; }
+    if (wantstream && n == 11 && starts(p, n, "/dev/stream") && nstreams < MAXSTREAM) { streampa[nstreams] = m->off; streamlen[nstreams] = e - s; nstreams++; }
     /* the UI runs libObj.so (mapped executable); our font patcher maps one page of it too (read only, for the
      * peaking colour), and must not count: its memory holds our own label texts */
     if (m->x == 'x' && n >= 10 && starts(p + n - 10, 10, "/libObj.so")) isui = 1;
@@ -134,30 +136,31 @@ static void maps_line(const struct mapline *m) {
     if (m->x == 'x' && m->off == 0 && n >= 15 && starts(p + n - 15, 15, "/libc-2.11.2.so")) libctext = s;
     if (m->r != 'r' || e <= s) return;
     if (heaponly == 2 && n && starts(p, n, "/dev/")) {     /* M a: driver memory too (only pages in RAM get read) */
-        if (nrng < MAXRNG) { rs[nrng] = s; rend[nrng] = e; nrng++; }
+        if (nmaps < MAXRNG) { mstart[nmaps] = s; mend[nmaps] = e; nmaps++; }
         return;
     }
     if (heaponly) {                /* writable and not a file: the [heap] and anonymous mappings */
         if (m->w != 'w' || (n && !starts(p, n, "[heap]"))) return;
-        if (n && nrng < MAXRNG) heapk = nrng;
+        if (n && nmaps < MAXRNG) heapmap = nmaps;
     }
     /* device mappings could be anything, and reading them could have side effects */
     if (starts(p, n, "/dev/") && !starts(p, n, "/dev/zero") && !starts(p, n, "/dev/shm/")) return;
     if (starts(p, n, "[vectors]")) return;
-    if (nrng < MAXRNG) { rs[nrng] = s; rend[nrng] = e; nrng++; }
+    if (nmaps < MAXRNG) { mstart[nmaps] = s; mend[nmaps] = e; nmaps++; }
 }
+/* fills mstart/mend/nmaps and isui from /proc/PID/maps; -1 if it can't be read */
 int readmaps(int pid) {
-    nrng = 0; isui = 0; heapk = -1; futext = libctext = 0;
+    nmaps = 0; isui = 0; heapmap = -1; futext = libctext = 0;
     return eachmap(pid, maps_line);
 }
-/* fills rs/rend/nrng and isui from /proc/PID/maps; -1 if it can't be read */
 
-u8 pg[32 + 4096 + 32];  /* the page being searched, with up to LREC-1 bytes of its neighbours on each side */
-u8 pme[8 * 512];
+u8 spage[32 + 4096 + 32];  /* the page being searched, with up to LREC-1 bytes of its neighbours on each side */
+u8 pmbuf[8 * 512];
 u32 scanned;            /* pages looked at by the last search */
 
-int plist[MAXP];
-int np_;
+int pids[MAXP];                  /* findprocs */
+int npids;
+
 /* the entries of directory DIR that are numbers (/proc: the processes; /proc/PID/fd: its open files), into NUM (at
  * most MAX): how many */
 static char dbuf[4096];
@@ -183,16 +186,16 @@ int numdir(const char *dir, int *num, int max) {
 void findprocs(int all) {
     if (!all) {                    /* the one(s) from last time, if they're still there */
         int keep = 0;
-        for (int i = 0; i < np_; i++) if (readmaps(plist[i]) == 0 && isui) plist[keep++] = plist[i];
-        np_ = keep;
-        if (np_) return;
+        for (int i = 0; i < npids; i++) if (readmaps(pids[i]) == 0 && isui) pids[keep++] = pids[i];
+        npids = keep;
+        if (npids) return;
     }
-    np_ = 0;
+    npids = 0;
     static int all_[MAXPIDS];
     int n = numdir("/proc", all_, MAXPIDS), me = sc(SYS_GETPID, 0, 0, 0, 0, 0);
     for (int i = 0; i < n; i++) {
         int pid = all_[i];
-        if (pid != me && np_ < MAXP && readmaps(pid) == 0 && (all ? nrng > 0 : isui)) plist[np_++] = pid;
+        if (pid != me && npids < MAXP && readmaps(pid) == 0 && (all ? nmaps > 0 : isui)) pids[npids++] = pid;
     }
 }
 /* the block device of the file system mounted at MNT ("/usr"), opened read only: its descriptor, or -1 */

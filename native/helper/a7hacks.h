@@ -82,47 +82,45 @@ u32 usnow(void);
 u32 msclock(int id);
 
 /* ---- mem.c ---- */
-/* one line of /proc/PID/maps: start, end, offset, permissions, the path (n characters, not 0-terminated) */
-struct mapline { u32 s, e, off; char r, w, x; const char *path; int n; };
-#define MAXPIDS 1024
-int eachmap(int pid, void (*line)(const struct mapline *));
-int numdir(const char *dir, int *num, int max);
-int mountdev(const char *mnt);
-/* the mappings of one process worth looking through, from /proc/PID/maps */
-#define MAXRNG 4000
-#define MAXSTREAM 64
-/* the processes to look in: the camera UI (the one running libObj.so), or with all every process but us */
-#define MAXP 512
-extern int fd;
+/* physical memory: /dev/mem, opened read-write by the modes that need it */
+extern int memfd;
 int pread_(u32 a, u8 *buf, int n);
 int pwrite_(u32 a, const u8 *buf, int n);
+/* other processes' memory, through /proc/PID/pagemap */
 void procpath(char *b, int pid, const char *name);
 int pm_open(int pid);
 u32 pm_phys(const u8 *e, u32 va);
 int v2p(int pid, u32 va, u32 *pa);
 int vrw(int pid, u32 va, u8 *b, int n, int wr);
-extern u32 rs[MAXRNG];
-extern int nrng;
-extern int heaponly;
-extern u32 stpa[MAXSTREAM];
-extern int nst;
+/* one line of /proc/PID/maps: start, end, offset, permissions, the path (n characters, not 0-terminated) */
+struct mapline { u32 s, e, off; char r, w, x; const char *path; int n; };
+int eachmap(int pid, void (*line)(const struct mapline *));
 const char *hexp(const char *p, const char *end, u32 *v);
 int starts(const char *p, int n, const char *s);
-extern u32 futext;
-extern int fuin;
+/* readmaps: the mappings of one process worth looking through (mstart..mend), the UI's mark (isui), and with
+ * heaponly only its own data (heapmap: the [heap]), with wantstream its /dev/stream mappings too */
+#define MAXRNG 4000
+#define MAXSTREAM 64
 int readmaps(int pid);
-extern u8 pg[32 + 4096 + 32];
-extern u8 pme[8 * 512];
+extern u32 mstart[MAXRNG], mend[MAXRNG];
+extern int nmaps, isui, heaponly, heapmap, wantstream;
+extern u32 streampa[MAXSTREAM], streamlen[MAXSTREAM];
+extern int nstreams;
+extern u32 futext, libctext;   /* FuFsys's and libc's code, in the last process read (fs.c) */
+extern int fuin;
+/* the page being searched (with up to LREC-1 bytes of its neighbours on each side), pagemap entries for it, and
+ * how many pages the last search looked at */
+extern u8 spage[32 + 4096 + 32];
+extern u8 pmbuf[8 * 512];
 extern u32 scanned;
-extern int plist[MAXP];
+/* the processes to look in (findprocs): the camera UI (the one running libObj.so), or with all every process but us */
+#define MAXP 512
+#define MAXPIDS 1024
+extern int pids[MAXP];
+extern int npids;
 void findprocs(int all);
-extern int np_;
-extern u32 libctext;
-extern u32 rend[MAXRNG];
-extern int isui;
-extern int wantstream;
-extern u32 stlen[MAXSTREAM];
-extern int heapk;
+int numdir(const char *dir, int *num, int max);
+int mountdev(const char *mnt);
 
 /* ---- switches.c ---- */
 #define SW_FONT 1u

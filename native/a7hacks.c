@@ -73,11 +73,10 @@
  * camera's offset from UTC in their times. Status in /android/dev/a7hacks.fs; --fs-restore puts the camera's own back (see "the file
  * system patches" below).
  *
- * Static, no libc; the app's Gradle build makes it (task buildHelper, into app/build/helper/armeabi) with
- *   clang --target=arm-linux-gnueabi -march=armv7-a -mfpu=none -mfloat-abi=soft -static -nostdlib \
- *         -ffreestanding -Os -fuse-ld=lld -o liba7hacks.so a7hacks.c
- * (-mfpu=none: no VFP/NEON instructions, which newer clang versions use by default; a helper with them crashed
- * the camera)
+ * Static, with musl; the app's Gradle build makes it (task buildHelper, into app/build/helper/armeabi) with
+ *   zig cc -target arm-linux-musleabi -mcpu=cortex_a5-neon -Os -static -s -o liba7hacks.so a7hacks.c
+ * musleabi does all floating point in software, so no VFP or NEON instructions (the CPU, a Cortex-A5, has VFPv4
+ * with 16 double registers and no NEON; a test with VFP and NEON instructions reset the whole camera, 2026-12-17)
  * (named lib*.so so that Android installs it, executable, with the app's native libraries)
  */
 typedef unsigned int u32;
@@ -4889,11 +4888,7 @@ static int finish(int argc, char **argv, int code) {
 }
 
 #ifndef HOST
-void _start_c(long *sp) {
-    int argc = (int)sp[0]; char **argv = (char **)(sp + 1);
-    sc(SYS_EXIT, finish(argc, argv, run(argc, argv)), 0, 0, 0, 0);
-}
-__asm__(".global _start\n_start:\n mov r0, sp\n bl _start_c\n");
+int main(int argc, char **argv) { return finish(argc, argv, run(argc, argv)); }
 #else
 int a7hacks_run(int argc, char **argv) {
     fd = -1; mlen = 0; nhits = 0; np_ = 0; pm_fd = -1; pm_pid = -1; pgok = 0; pgpid = -1; pgn[0] = pgn[1] = 0;

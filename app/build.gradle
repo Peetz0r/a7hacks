@@ -37,17 +37,16 @@ android {
     }
 }
 
-// The root helper, liba7hacks.so: a static ARM binary without libc, built from ../native with clang and lld. It
-// isn't an Android library (Android only installs it next to the app so it can be run), but the NDK's clang builds
-// it just as well, and that one is there for Android Studio also when it runs as a Flatpak: install "NDK (Side by
-// side)" in the SDK Manager. Another clang: set a7hacks.clang in local.properties, or CLANG in the environment.
-// It goes into build/helper/armeabi and from there into the APK like any native library.
+// The root helper, liba7hacks.so: a static ARM executable with musl, built from ../native with zig cc (as the SSH
+// service below; zig: a7hacks.zig in local.properties, ZIG in the environment, or zig from PATH). It isn't an
+// Android library: Android only installs it next to the app so it can be run. It goes into build/helper/armeabi and
+// from there into the APK like any native library.
 def helperDir = layout.buildDirectory.dir('helper')
-def localClang = {
+def localZig = {
     def p = new Properties()
     def f = rootProject.file('local.properties')
     if (f.exists()) f.withInputStream { p.load(it) }
-    p.getProperty('a7hacks.clang') ?: System.getenv('CLANG')
+    p.getProperty('a7hacks.zig') ?: System.getenv('ZIG') ?: 'zig'
 }()
 def ndkClang = {
     // any installed NDK will do (the newest): android.ndkDirectory would insist on the one this AGP version wants
@@ -63,7 +62,7 @@ def ndkClang = {
         }
         x.size() <=> y.size() }
     if (!ndks && new File(sdk, 'ndk-bundle/' + rel).exists()) ndks = [new File(sdk, 'ndk-bundle')]
-    if (!ndks) throw new GradleException("no NDK with clang in $sdk/ndk: install \"NDK (Side by side)\" in the SDK Manager, or set a7hacks.clang in local.properties")
+    if (!ndks) throw new GradleException("no NDK with clang in $sdk/ndk: install \"NDK (Side by side)\" in the SDK Manager")
     new File(ndks.last(), rel).absolutePath
 }
 def buildHelper = tasks.register('buildHelper', Exec) {
@@ -73,18 +72,20 @@ def buildHelper = tasks.register('buildHelper', Exec) {
     inputs.files(fileTree(src) { include '*.c', '*.h' })
     outputs.file(out)
     workingDir src
-    // -mfpu=none: no VFP/NEON registers (newer clang, like the NDK's, uses them for armv7-a by default, and a
-    // helper that does crashes the whole camera)
-    args '--target=arm-linux-gnueabi', '-march=armv7-a', '-mfpu=none', '-mfloat-abi=soft', '-static', '-nostdlib',
-        '-ffreestanding', '-Os', '-fuse-ld=lld', '-o', out.absolutePath, 'a7hacks.c'
+    // musleabi: floating point in software, no VFP or NEON instructions (see the top of native/a7hacks.c)
+    executable localZig
+    args 'cc', '-target', 'arm-linux-musleabi', '-mcpu=cortex_a5-neon', '-Os', '-static', '-s',
+        '-o', out.absolutePath, 'a7hacks.c'
+    // zig keeps its caches in build/, not in the home directory
+    environment 'ZIG_GLOBAL_CACHE_DIR', layout.buildDirectory.dir('zig-cache').get().asFile.absolutePath
+    environment 'ZIG_LOCAL_CACHE_DIR', layout.buildDirectory.dir('zig-cache').get().asFile.absolutePath
     doFirst {
         out.parentFile.mkdirs()
-        executable = localClang ?: ndkClang()
         // its build time (UTC), set here and not with the other arguments, so that it doesn't count as an input:
         // the helper is only rebuilt (and gets a new time) when native/ changes. No shell in between: the
         // quotes reach clang, which makes the macro a string literal.
         args '-DA7_BUILT="' + utcNow() + '"'
-        logger.lifecycle("liba7hacks.so with $executable")
+        logger.lifecycle("liba7hacks.so with $localZig")
     }
     // A new helper: the APKs built so far go. The Android plugin packs debug APKs incrementally, and a changed
     // entry this big (~4.5 MB packed) went in at the end with the old one's room left empty: the APK grew by that
@@ -98,10 +99,10 @@ tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn buildHelper }
 
 // libtweak.so, the root exec call from OpenMemories-Tweak (Shell.exec), built from ../native/tweak.c and the
 // OpenMemories-Platform submodule in ../native/openmemories-platform. Unlike the helper this is a real Android
-// library (it needs libc and Sony's libosal_uipc.so on the camera), so it needs the NDK's clang and its headers:
-// a7hacks.clang isn't used here. It links against a stub libosal_uipc.so (Platform's stubs/osal_uipc.S), which
+// library (it needs Bionic and Sony's libosal_uipc.so on the camera), so it needs the NDK's clang and its headers.
+// It links against a stub libosal_uipc.so (Platform's stubs/osal_uipc.S), which
 // only gives the linker the names and doesn't go into the APK.
-// armv7-a without VFP like the helper; API 21 is the oldest the NDK has, which only matters for the libc
+// armv7-a without VFP; API 21 is the oldest the NDK has, which only matters for the libc
 // headers (strlen, strcpy). SysV hash and no RELRO: Android 4.0's linker knows neither the GNU hash nor RELRO.
 def tweakDir = layout.buildDirectory.dir('tweak')
 def stubDir = layout.buildDirectory.dir('tweak-stub') // not under tweakDir: everything there goes into the APK
@@ -153,12 +154,6 @@ tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn buildTweak }
 // and make runs stay in build/ssh-work between builds; a fresh one takes a few minutes.
 def sshDir = layout.buildDirectory.dir('ssh')
 def sshWork = layout.buildDirectory.dir('ssh-work') // not under sshDir: everything there goes into the APK
-def localZig = {
-    def p = new Properties()
-    def f = rootProject.file('local.properties')
-    if (f.exists()) f.withInputStream { p.load(it) }
-    p.getProperty('a7hacks.zig') ?: System.getenv('ZIG') ?: 'zig'
-}()
 def buildSsh = tasks.register('buildSsh', Exec) {
     description = 'Builds liba7ssh.so, libdropbear.so, libsftpserver.so, liba7devname.so and libbusybox.so (native/ssh, native/dropbear, native/openssh-portable, native/busybox)'
     def script = rootProject.file('native/ssh/build.sh')

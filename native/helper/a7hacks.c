@@ -150,7 +150,7 @@ static int run(int argc, char **argv) {
 
 /* prints the answer and leaves "id answer" in STATUS (written to a temporary name, then renamed) */
 static int finish(int argc, char **argv, int code) {
-    if (mlen == 11 && eqn(msg, "error usage", 11)) out(" (see --help)");
+    if (mlen == 11 && same(msg, "error usage", 11)) out(" (see --help)");
     if (argc == 2 && (eq(argv[1], "--help") || eq(argv[1], "-h"))) return code;     /* the help is all */
     msg[mlen++] = '\n';
     sc(SYS_WRITE, 1, (long)msg, mlen, 0, 0);

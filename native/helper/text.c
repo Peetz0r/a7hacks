@@ -13,7 +13,7 @@ static u16 fr[226];                       /* fr[a] = 65536 / a: the blend's divi
 u16 overf(u16 s, u16 d) {
     u32 as = s & 15, ad = d & 15, ao = as * 15 + ad * (15 - as);
     if (!ao) return 0;
-    if (!fr[1]) for (u32 a = 1; a < 226; a++) fr[a] = (u16)(a == 1 ? 65535 : udiv(65536 + a / 2, a));
+    if (!fr[1]) for (u32 a = 1; a < 226; a++) fr[a] = (u16)(a == 1 ? 65535 : (65536 + a / 2) / a);
     u16 o = (u16)((ao + 7) / 15);
     for (int sh = 4; sh <= 12; sh += 4) {
         u32 c = ((s >> sh & 15) * as * 15 + (d >> sh & 15) * ad * (15 - as)) * fr[ao] + 32768;
@@ -75,7 +75,7 @@ int tftext(const struct tffont *f, u16 *src, int w, int h, int x, int y, u32 a, 
             int px = gx + k, py = y + G->y + r;
             u32 cov = f->px[G->off + (u32)(r * G->w + k)];
             if (px < 0 || py < 0 || px >= w || py >= h || !cov) continue;
-            u16 white = (u16)(0xfff0 | udiv(a * cov + 7, 15));
+            u16 white = (u16)(0xfff0 | (a * cov + 7) / 15);
             src[py * w + px] = overf(white, src[py * w + px]);
         }
         x += dig ? f->digadv : G->adv;

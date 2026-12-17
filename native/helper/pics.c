@@ -167,7 +167,7 @@ const u8 *picorig(int k, int i) {
         for (u32 j = 0; j < m; j++) porig[got + j] = pblk[from + j];
         got += m;
     }
-    return pfnv(porig, n) == P->old[i] ? porig : 0;
+    return fnv(porig, n) == P->old[i] ? porig : 0;
 }
 
 /* is picture i of file k n bytes with hash h in RAM (zeros after it)? */
@@ -175,14 +175,14 @@ static int picis(const struct pp *P, int i, u32 n, u32 h) {
     const u8 *p = P->map + P->off[i];
     if (!n || n > P->len[i]) return 0;
     for (u32 j = n; j < P->len[i]; j++) if (p[j]) return 0;
-    return pfnv(p, n) == h;
+    return fnv(p, n) == h;
 }
 /* picture i of file k in RAM: 1 = ours (this way: picwh), 0 = the original (by its hash), 2 = ours another way,
  * -1 = something else */
 static int picstate(int k, int i) {
     const struct pp *P = &pps[k];
     if (precn(k, i) && picis(P, i, precn(k, i), prech(k, i))) return precw(k, i) == picwh ? 1 : 2;
-    if (pfnv(P->map + P->off[i], P->len[i]) == P->old[i]) return 0;
+    if (fnv(P->map + P->off[i], P->len[i]) == P->old[i]) return 0;
     return -1;
 }
 /* does picture i of file k change this way? */
@@ -232,12 +232,12 @@ static int picset(int k, int i, int st) {
     if (n < 0 || (u32)n > P->len[i]) return -1;
     if (what == PB_MERGED || what == PB_PADDING || what == PB_KEPTFONT) picmerged++;
     u32 raw = P->raw[i] & PF_SIZE;
-    u32 uh = pfnv(what == PB_MERGED || what == PB_PADDING ? pmrg : pbuf, raw);
+    u32 uh = fnv(what == PB_MERGED || what == PB_PADDING ? pmrg : pbuf, raw);
     hold(1);                                   /* a stop waits until the picture is written whole */
     /* in the record first: should the patcher stop half way, the picture is neither Sony's nor this, and made again
      * from flash next time (one that kept our lettering in Sony's colours, as its colours didn't fit, is this way's
      * too) */
-    precn(k, i) = (u32)n; prech(k, i) = pfnv(pout, (u32)n); precw(k, i) = picwh; precu(k, i) = uh; precp(k, i) = prevu;
+    precn(k, i) = (u32)n; prech(k, i) = fnv(pout, (u32)n); precw(k, i) = picwh; precu(k, i) = uh; precp(k, i) = prevu;
     precdirty = 1;
     int r = picput(k, i, pout, (u32)n);
     hold(0);
@@ -429,7 +429,7 @@ static int colours1(struct ct *C, int on) {
     if (C->size > sizeof b) return -2;
     for (u32 i = 0; i < C->size; i++) b[i] = C->map[i];
     for (int k = 0; k < C->n; k++) wr32(b + C->off[k], C->old[k]);   /* (whatever hue they have now) */
-    if (pfnv(b, C->size) != C->hash) return -2;
+    if (fnv(b, C->size) != C->hash) return -2;
     int n = 0;
     hold(1);
     for (int k = 0; k < C->n; k++) {

@@ -121,7 +121,6 @@ static int picruns(const u8 *rz, u32 rl, u32 raw) {
         for (u32 j = 0; j < cnt; j++, pos++, q += 2) { pbuf[2 * pos] = q[0]; pbuf[2 * pos + 1] = q[1]; }
     }
 }
-u32 pfnv(const u8 *p, u32 n) { u32 h = 0x811c9dc5u; for (u32 i = 0; i < n; i++) h = (h ^ p[i]) * 0x01000193u; return h; }
 /* the least used shades merged, one more each time, until it fits room (packed into pout): the length, or 0.
  * The colours in order of use (most first, then by value); each one dropped goes to the nearest kept one (the
  * sum of the squared differences of R, G, B and alpha), on a tie the one used most. */
@@ -193,7 +192,7 @@ int picbuild(const u8 *orig, u32 room, u32 R, u32 wh, const u8 *rz, u32 rl, u32 
     if (font && picruns(rz, rl, raw) < 0) return -1;
     if (!tab) {                                    /* Sony's colours: known here */
         int n = lz_encode(pbuf, (int)raw, pout, (int)(fnlen >> 30));   /* how: LZ_CHEAPEST, LZ_QUICK, LZ_MEDIUM */
-        if ((u32)n != (fnlen & 0x3fffffffu) || pfnv(pout, (u32)n) != fnew) return -1;
+        if ((u32)n != (fnlen & 0x3fffffffu) || fnv(pout, (u32)n) != fnew) return -1;
         *what = PB_FONTONLY; return n;
     }
     for (u32 j = 0; j + 1 < raw; j += 2) {

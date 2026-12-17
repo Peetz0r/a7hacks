@@ -492,7 +492,7 @@ int clock24(int on) {
             if (!isold && !h24ours(P, q)) good = 0;
             for (int j = 0; j < P->n; j++) b[P->off - F->page + j] = P->old[j];
         }
-        ok[f] = good && pfnv(b, 4096) == F->hash;
+        ok[f] = good && fnv(b, 4096) == F->hash;
     }
     /* A feature's words go in only if every page it touches is one we know: a call in one page may lead to code in
      * another (a cave), and a page left alone (bytes we don't know: an older build's code, say) must not leave a

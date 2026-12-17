@@ -151,12 +151,12 @@ int gscan(void) {
     if (!sdn) return 0;
     /* fit: the full width or the full height, centred */
     u32 dw = OSDW, dh = OSDH;
-    if (gw * OSDH > gh * OSDW) dh = udiv(gh * OSDW, gw); else dw = udiv(gw * OSDH, gh);
+    if (gw * OSDH > gh * OSDW) dh = (gh * OSDW) / gw; else dw = (gw * OSDH) / gh;
     if (!dw) dw = 1;
     if (!dh) dh = 1;
     u32 x0 = (OSDW - dw) / 2, y0 = (OSDH - dh) / 2;
-    for (u32 x = 0; x < OSDW; x++) sdxm[x] = x < x0 || x >= x0 + dw ? -1 : (short)udiv((x - x0) * gw, dw);
-    for (u32 y = 0; y < OSDH; y++) sdym[y] = y < y0 || y >= y0 + dh ? -1 : (short)udiv((y - y0) * gh, dh);
+    for (u32 x = 0; x < OSDW; x++) sdxm[x] = x < x0 || x >= x0 + dw ? -1 : (short)((x - x0) * gw) / dw;
+    for (u32 y = 0; y < OSDH; y++) sdym[y] = y < y0 || y >= y0 + dh ? -1 : (short)((y - y0) * gh) / dh;
     greset();
     return 1;
 }

@@ -52,8 +52,6 @@ u32 sdbase;
 static u32 sdcode;
 static u32 sdcodeend;
 static int sddata;
-static u32 fnv32(const u8 *b, u32 n) { u32 h = 0x811c9dc5u; for (u32 i = 0; i < n; i++) h = (h ^ b[i]) * 0x01000193u; return h; }
-static int sameb(const u8 *a, const u8 *b, int n) { for (int i = 0; i < n; i++) if (a[i] != b[i]) return 0; return 1; }
 /* N bytes at A in the UI's memory (sdfd), read or written; 0 done */
 int sdrw(u32 a, void *b, int n, int wr) {
     unsigned long long res;
@@ -137,18 +135,18 @@ const char *sdin(int pid) {
     if (sdrw(sdbase + SD_FUNC, f, SD_FUNCN, 0) || sdrw(sdbase + SD_ORIG, g, 32, 0) || sdrw(sdbase + SD_CAVE, c, sizeof c, 0)) e = "error-read";
     if (!e) {
         u8 *site = f + (SD_SITE - SD_FUNC);
-        ours = sameb(site, sdour, 4);
-        if (!ours && !sameb(site, sdbl, 4)) e = "error-call";
+        ours = same(site, sdour, 4);
+        if (!ours && !same(site, sdbl, 4)) e = "error-call";
         for (int i = 0; i < 4; i++) site[i] = sdbl[i];
-        in = sameb(c, sdcave, sizeof c);
-        if (!e && (fnv32(f, SD_FUNCN) != SD_FNVFUNC || fnv32(g, 32) != SD_FNVORIG)) e = "error-libObj";
-        if (!e && !in && (ours || fnv32(c, sizeof c) != SD_FNVCAVE)) e = "error-cave";
+        in = same(c, sdcave, sizeof c);
+        if (!e && (fnv(f, SD_FUNCN) != SD_FNVFUNC || fnv(g, 32) != SD_FNVORIG)) e = "error-libObj";
+        if (!e && !in && (ours || fnv(c, sizeof c) != SD_FNVCAVE)) e = "error-cave";
     }
     u32 z[2] = {0, 0};
-    if (!e && !in && (sdrw(sdbase + SD_CAVE, (void *)sdcave, sizeof sdcave, 1) || sdrw(sdbase + SD_CAVE, c, sizeof c, 0) || !sameb(c, sdcave, sizeof c))) e = "error-write";
+    if (!e && !in && (sdrw(sdbase + SD_CAVE, (void *)sdcave, sizeof sdcave, 1) || sdrw(sdbase + SD_CAVE, c, sizeof c, 0) || !same(c, sdcave, sizeof c))) e = "error-write";
     if (!e && sdrw(sdbase + SD_DATA, z, 8, 1)) e = "error-write";
     u8 b[4];
-    if (!e && !ours && (sdrw(sdbase + SD_SITE, (void *)sdour, 4, 1) || sdrw(sdbase + SD_SITE, b, 4, 0) || !sameb(b, sdour, 4))) e = "error-write";
+    if (!e && !ours && (sdrw(sdbase + SD_SITE, (void *)sdour, 4, 1) || sdrw(sdbase + SD_SITE, b, 4, 0) || !same(b, sdour, 4))) e = "error-write";
     if (e) { sc(SYS_CLOSE, sdfd, 0, 0, 0, 0); sdfd = -1; return e; }
     return "ready";
 }
@@ -156,7 +154,7 @@ const char *sdin(int pid) {
 void sdout(void) {
     if (sdfd < 0) return;
     u8 b[4];
-    if (sdrw(sdbase + SD_SITE, b, 4, 0) == 0 && sameb(b, sdour, 4)) sdrw(sdbase + SD_SITE, (void *)sdbl, 4, 1);
+    if (sdrw(sdbase + SD_SITE, b, 4, 0) == 0 && same(b, sdour, 4)) sdrw(sdbase + SD_SITE, (void *)sdbl, 4, 1);
     sc(SYS_CLOSE, sdfd, 0, 0, 0, 0);
     sdfd = -1;
 }

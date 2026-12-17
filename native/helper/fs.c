@@ -34,7 +34,7 @@ static int filepage(const char *path, u32 size, u32 page, u32 n, u32 hash) {
     long a = ok ? sc6(SYS_MMAP2, 0, 4096, 1 /* PROT_READ */, 1 /* MAP_SHARED */, h, (long)(page >> 12)) : -1;
     sc(SYS_CLOSE, h, 0, 0, 0, 0);
     if (!ok || (unsigned long)a >= (unsigned long)-4095L) return 0;
-    ok = pfnv((const u8 *)a, n) == hash;
+    ok = fnv((const u8 *)a, n) == hash;
     sc(SYS_MUNMAP, a, 4096, 0, 0, 0);
     return ok;
 }

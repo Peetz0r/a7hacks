@@ -124,11 +124,7 @@ static int labfix(int pid, u32 va, int l) {
 
 static void uistatus(const char *s) { statusto(UISTATUS, UISTATUS ".t", s); }
 int scat(char *b, int k, const char *s) { while (*s && k < 78) b[k++] = *s++; b[k] = 0; return k; }   /* status lines: up to 78 characters (buffers of 80) */
-int scatn(char *b, int k, u32 v) {
-    char d[12]; int i = 11; d[i] = 0;
-    do { d[--i] = '0' + v % 10; v /= 10; } while (v && i > 0);
-    return scat(b, k, d + i);
-}
+int scatn(char *b, int k, u32 v) { char d[12]; return scat(b, k, dstr(v, d)); }
 
 int label(void) {
     swread();

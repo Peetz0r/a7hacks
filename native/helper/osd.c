@@ -8,12 +8,6 @@ int inround(int x, int y, int w, int h, int r) {
     int dx = x - cx, dy = y - cy;
     return dx * dx + dy * dy <= r * r;
 }
-/* N / D by shifting and subtracting (no divide instruction on this core, no libgcc here) */
-u32 udiv(u32 n, u32 d) {
-    u32 q = 0, r = 0;
-    for (int b = 31; b >= 0; b--) { r = r << 1 | (n >> b & 1); if (r >= d) { r -= d; q |= 1u << b; } }
-    return q;
-}
 /* RGBA4444 (R<<12 | G<<8 | B<<4 | A): S over D, straight alpha */
 u16 over4(u16 s, u16 d) {
     u32 as = s & 15, ad = d & 15, ao = as * 15 + ad * (15 - as);           /* alpha out, times 15 */
@@ -21,7 +15,7 @@ u16 over4(u16 s, u16 d) {
     u16 o = (u16)((ao + 7) / 15);
     for (int sh = 4; sh <= 12; sh += 4) {
         u32 cs = s >> sh & 15, cd = d >> sh & 15;
-        o |= (u16)(udiv(cs * as * 15 + cd * ad * (15 - as) + ao / 2, ao) << sh);
+        o |= (u16)((cs * as * 15 + cd * ad * (15 - as) + ao / 2) / ao << sh);
     }
     return o;
 }
@@ -542,6 +536,6 @@ int osdrun(u32 secs_, int loop) {
         say("repaint "); sayn(ckt[e]); say(ckb[e] & 1 ? " B" : " A"); say(ckb[e] & 2 ? " shown " : " hidden "); sayn(ckd[e]); say(" us\n");
     }
     out("clock test: "); outn(ticks); out(" seconds shown, "); outn(rp); out(" paints (max "); outn(maxd); out(" us, average ");
-    outn(rp ? udiv(sums, rp) : 0); out(" us), "); outn(missed); out(" after Sony had already flipped; Sony's pixels back in "); outn(back);
+    outn(rp ? sums / rp : 0); out(" us), "); outn(missed); out(" after Sony had already flipped; Sony's pixels back in "); outn(back);
     return 0;
 }

@@ -140,7 +140,7 @@ static int census1(u32 res, u32 tpa, u32 dim) {
     for (int j = 0; j < ntx; j++) if (txpa[j] == tpa) return 0;
     if (ntx < MAXTEX) txpa[ntx++] = tpa;
     if (pread_(tpa, pbuf, (int)raw) < 0) return 0;
-    say(pfnv(pbuf, raw) == pps[k].ohash[i] ? "S " : "N "); sayn((u32)k); say(" ");
+    say(fnv(pbuf, raw) == pps[k].ohash[i] ? "S " : "N "); sayn((u32)k); say(" ");
     sayx(0x02000000u | (res & 0xffffff)); say(" "); sayn(tw); say("x"); sayn(th); say(" "); sayx(tpa); say("\n");
     return 1;
 }
@@ -201,7 +201,7 @@ int bench(int hue) {
             for (u32 j = 0; j < np; j++) { pages++; res += vec[j] & 1; }
         for (int i = 0; i < P->count; i++) {
             if (!picchanges(P->raw[i], picway)) continue;
-            if (pfnv(P->map + P->off[i], P->len[i]) != P->old[i]) { notsony++; continue; }   /* made from Sony's only */
+            if (fnv(P->map + P->off[i], P->len[i]) != P->old[i]) { notsony++; continue; }   /* made from Sony's only */
             u32 a = usnow();
             int what = 0;
             int m = picbuild(P->map + P->off[i], P->len[i], P->raw[i], P->wh[i], P->runs + P->run[i], P->rlen[i], P->fnlen[i],
@@ -209,7 +209,7 @@ int bench(int hue) {
             u32 b = usnow();
             if (m <= 0) { kinds[0]++; continue; }
             kinds[what]++;
-            volatile u32 h = pfnv(pout, (u32)m); (void)h;
+            volatile u32 h = fnv(pout, (u32)m); (void)h;
             u32 c = usnow();
             vrw(mypid, (u32)(unsigned long)benchw, pout, m, 1);
             u32 d = usnow();
@@ -384,8 +384,8 @@ static char owi[2][1024];
 static int owlog = -1;
 static int owlines;
 static void owsay(const char *s) { int n = 0; while (s[n]) n++; if (owlog >= 0) sc(SYS_WRITE, owlog, (long)s, n, 0, 0); }
-static void owsayn(u32 v) { char b[12]; int i = 11; b[i] = 0; do { b[--i] = '0' + v % 10; v /= 10; } while (v && i > 0); owsay(b + i); }
-static void owsayx(u32 v) { char b[9]; for (int i = 0; i < 8; i++) b[i] = "0123456789abcdef"[(v >> (28 - 4 * i)) & 15]; b[8] = 0; owsay(b); }
+static void owsayn(u32 v) { char b[12]; owsay(dstr(v, b)); }
+static void owsayx(u32 v) { char b[9]; owsay(xstr(v, b)); }
 static int rdfile(const char *path, char *b, int max) {
     int f = sc(SYS_OPEN, (long)path, 0, 0, 0, 0), n = 0, r;
     if (f < 0) { b[0] = 0; return -1; }
@@ -889,8 +889,8 @@ int gifbench(void) {
             td += b - a; tr += c - b; tc += d - c; n++; if (b - a > maxd) maxd = b - a;
         }
     }
-    out("frames "); outn(n); out(" (of "); outn(gw); out("x"); outn(gh); out("): per frame decode "); outn(n ? udiv(td, n) : 0);
-    out(" us (max "); outn(maxd); out("), scale "); outn(n ? udiv(tr, n) : 0); out(" us, blend "); outn(n ? udiv(tc, n) : 0); out(" us");
+    out("frames "); outn(n); out(" (of "); outn(gw); out("x"); outn(gh); out("): per frame decode "); outn(n ? td / n : 0);
+    out(" us (max "); outn(maxd); out("), scale "); outn(n ? tr / n : 0); out(" us, blend "); outn(n ? tc / n : 0); out(" us");
     return 0;
 }
 /* --mem-bench: test: how fast 600 KB (an OSD buffer) can be copied, in us (best of 5) and MB/s: the shown OSD buffer
@@ -898,7 +898,7 @@ int gifbench(void) {
  * same pixels: nothing changes on screen, unless Sony draws in those ~0.1 s), and RAM to RAM; each a word at a time
  * and in 32-byte bursts (ldm/stm, as memcpy) */
 static void mbsay(const char *what, u32 us) {
-    out(what); outn(us); out(" us ("); outn(us ? udiv(OSDLEN, us) : 0); out(" MB/s)\n");
+    out(what); outn(us); out(" us ("); outn(us ? OSDLEN / us : 0); out(" MB/s)\n");
 }
 static u32 mbtime(void (*f)(volatile u32 *, const volatile u32 *, u32), volatile u32 *d, const volatile u32 *s) {
     u32 best = ~0u;
@@ -961,7 +961,7 @@ int osdprobe(void) {
     static const char *const nm[2] = {"live view 0x220", "OSD 0x320"};
     for (int k = 0; k < 2; k++) {
         say(nm[k]); say(": "); sayn(n[k]); say(" changes in 1 s");
-        if (n[k] > 1) { say(", us between: min "); sayn(mn[k]); say(" max "); sayn(mx[k]); say(" avg "); sayn(udiv(at[k] - first[k], n[k] - 1)); }
+        if (n[k] > 1) { say(", us between: min "); sayn(mn[k]); say(" max "); sayn(mx[k]); say(" avg "); sayn((at[k] - first[k]) / (n[k] - 1)); }
         say(", now "); sayx(last[k]); say("\n");
     }
     u32 osd = last[1];
@@ -1368,7 +1368,7 @@ static int rrun(int argc, char **argv) {
 /* prints the answer line (none after --help) */
 int main(int argc, char **argv) {
     int code = rrun(argc, argv);
-    if (mlen == 11 && eqn(msg, "error usage", 11)) out(" (see --help)");
+    if (mlen == 11 && same(msg, "error usage", 11)) out(" (see --help)");
     if (argc == 2 && (eq(argv[1], "--help") || eq(argv[1], "-h"))) return code;
     msg[mlen++] = '\n';
     sc(SYS_WRITE, 1, (long)msg, mlen, 0, 0);

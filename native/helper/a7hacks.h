@@ -8,6 +8,17 @@ typedef unsigned int u32;
 typedef unsigned char u8;
 typedef unsigned short u16;
 
+/* ---- util.c ---- */
+int same(const void *a, const void *b, int n);
+int eq(const char *a, const char *b);
+u32 fnv(const void *p, u32 n);
+u32 rd32(const u8 *p);
+void wr32(u8 *p, u32 v);
+int dec(const char *s, u32 *v);
+int hexv(char c);
+const char *dstr(u32 v, char *b);
+const char *xstr(u32 v, char *b);
+
 /* ---- sys.c ---- */
 #define STATUS "/android/dev/a7hacks.st"
 #define EXSTATUS "/android/dev/a7hacks.ex"
@@ -61,9 +72,6 @@ extern int mlen;
 void out(const char *s);
 void outb(const u8 *s, int n);
 void outn(u32 v);
-int dec(const char *s, u32 *v);
-int hexv(char c);
-int same(const u8 *a, const u8 *b, int n);
 void statusto(const char *path, const char *tmp, const char *s);
 void outx(u32 v);
 void hold(int on);
@@ -72,8 +80,6 @@ void sayn(u32 v);
 void sayx(u32 v);
 u32 usnow(void);
 u32 msclock(int id);
-int eqn(const char *a, const char *b, int n);
-int eq(const char *a, const char *b);
 
 /* ---- mem.c ---- */
 /* the mappings of one process worth looking through, from /proc/PID/maps */
@@ -84,8 +90,6 @@ int eq(const char *a, const char *b);
 extern int fd;
 int pread_(u32 a, u8 *buf, int n);
 int pwrite_(u32 a, const u8 *buf, int n);
-u32 rd32(const u8 *p);
-void wr32(u8 *p, u32 v);
 void procpath(char *b, int pid, const char *name);
 int pm_open(int pid);
 u32 pm_phys(const u8 *e, u32 va);
@@ -221,7 +225,6 @@ u32 hturn8(u32 v);
 int picchanges(u32 R, int way);
 extern u8 pbuf[];
 extern u8 pmrg[PIC_MERGE_MAX];
-u32 pfnv(const u8 *p, u32 n);
 int picbuild(const u8 *orig, u32 room, u32 R, u32 wh, const u8 *rz, u32 rl, u32 fnlen, u32 fnew, int way, int *what);
 extern u8 pout[];
 
@@ -366,7 +369,6 @@ extern volatile u32 sdgen;
 /* ---- osd.c ---- */
 #define CKW 112
 int inround(int x, int y, int w, int h, int r);
-u32 udiv(u32 n, u32 d);
 u16 over4(u16 s, u16 d);
 int osdrun(u32 secs_, int loop);
 int clocktest(const char *s);

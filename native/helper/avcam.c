@@ -117,9 +117,8 @@ int exposure(int keep) {
             if (!same(mbx, v, 2) && pwrite_(MAILBOX, v, 2) < 0) { exstatus("error write"); out("error write"); return 2; }
             if (!patched && pwrite_(SITE, site_patch, 4) < 0) { exstatus("error write"); out("error write"); return 2; }
             const char *p = "on "; while (*p) st[k++] = *p++;
-            char d[8]; int i = 7; d[i] = 0; u32 x = want;
-            do { d[--i] = '0' + x % 10; x /= 10; } while (x && i > 0);
-            while (d[i]) st[k++] = d[i++];
+            char d[12];
+            for (const char *s = dstr(want, d); *s; ) st[k++] = *s++;
         } else {
             if (patched && pwrite_(SITE, site_orig, 4) < 0) { exstatus("error write"); out("error write"); return 2; }
             if (!same(mbx, mailbox_orig, 2) && pwrite_(MAILBOX, mailbox_orig, 2) < 0) { exstatus("error write"); out("error write"); return 2; }

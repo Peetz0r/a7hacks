@@ -13,16 +13,13 @@ int pwrite_(u32 a, const u8 *buf, int n) {
     if (sc(SYS_LLSEEK, fd, 0, a, (long)&res, 0) < 0) return -1;
     return sc(SYS_WRITE, fd, (long)buf, n, 0, 0) == n ? 0 : -1;
 }
-u32 rd32(const u8 *p) { return p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24; }
-void wr32(u8 *p, u32 v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
 
 /* "/proc/<pid>/<name>" */
 void procpath(char *b, int pid, const char *name) {
     const char *p = "/proc/"; int k = 0;
     while (*p) b[k++] = *p++;
-    char d[12]; int i = 11; d[i] = 0; u32 x = (u32)pid;
-    do { d[--i] = '0' + x % 10; x /= 10; } while (x && i > 0);
-    while (d[i]) b[k++] = d[i++];
+    char d[12];
+    for (const char *s = dstr((u32)pid, d); *s; ) b[k++] = *s++;
     b[k++] = '/';
     while (*name) b[k++] = *name++;
     b[k] = 0;

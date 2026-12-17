@@ -74,7 +74,6 @@ int fontmap(int f, int lock) {
     return 0;
 }
 static void fontunmap(int f) { if (pfs[f].map) sc(SYS_MUNMAP, (long)pfs[f].map, pfs[f].size, 0, 0, 0); pfs[f].map = 0; }
-static u32 fnv(const u8 *p, int n) { u32 h = 0x811c9dc5u; for (int i = 0; i < n; i++) h = (h ^ p[i]) * 0x01000193u; return h; }
 /* range i of file f in RAM: 1 = new bytes, 0 = the original bytes (by their hash), -1 = something else */
 int frange(int f, int i) {
     const struct pf *P = &pfs[f];

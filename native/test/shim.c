@@ -14,6 +14,11 @@
  *    the OSD loop watches) flipping every 33 ms of the fake clock between the captured value and another;
  *  - "snap PA LEN" lines (run.py: the OSD buffers): those bytes of /dev/mem copied to /test/snap-PA when the stop
  *    time comes, just before the SIGTERM (what was on screen then: the loops put Sony's pixels back as they end);
+ *  - drop_caches: the file pages nobody has mapped (neither the UI, from the capture, nor the helper now) get the
+ *    file's own bytes again, as the kernel drops clean page cache and reads it from flash anew;
+ *  - FIGETBSZ and FIBMAP for the firmware's files ("fibmap PATH BLOCKSIZE INDEX COUNT" lines, the blocks in
+ *    /test/fibmap: their real places in the partition images run.py puts at the devices' paths), so the restores
+ *    read Sony's originals from the "flash" as on the camera;
  *  - writes to memory (/dev/mem, /proc/<pid>/mem), kill, settimeofday and ioctls go to /test/log in order,
  *    file pages as their file and offset.
  * /test/shim.conf, written by run.py: "stop SECONDS", "lvflip", "file PATH BASE SIZE" (hex), then "page PATH PAGE PA" lines
@@ -40,6 +45,10 @@ static unsigned long sh_stop = 1060;
 static int sh_stopped, sh_lvflip, sh_lvk;
 static unsigned sh_lv0, sh_lvms;
 static unsigned sh_snap[8], sh_snapn[8]; static int sh_nsnap;
+static char sh_fm[SH_FILES][96]; static unsigned sh_fmbs[SH_FILES], sh_fmidx[SH_FILES], sh_fmn[SH_FILES];
+static int sh_nfm, sh_fmfd = -1;
+#define SH_MAPS 64
+static unsigned long sh_mbase[SH_MAPS], sh_mlen[SH_MAPS]; static int sh_mfile[SH_MAPS], sh_nmap;   /* our file mappings */
 #define SH_LVREG 0xf3441220u
 static unsigned long sh_rt0 = 1795867200ul;    /* realtime at monotonic 0 (default 2026-11-28 12:00:00 UTC, + 1000 s
                                                    at the start); from the captured udate when there is one */
@@ -166,6 +175,12 @@ static void sh_start(void) {
         char w[96], path[96];
         sh_word(&p, w, sizeof w);
         if (sh_eq(w, "lvflip")) sh_lvflip = 1;
+        else if (sh_eq(w, "fibmap") && sh_nfm < SH_FILES) {
+            sh_word(&p, path, sizeof path); sh_cpy(sh_fm[sh_nfm], path, 96);
+            sh_fmbs[sh_nfm] = (unsigned)sh_hexv(&p); while (*p == ' ') p++;
+            sh_fmidx[sh_nfm] = (unsigned)sh_hexv(&p); while (*p == ' ') p++;
+            sh_fmn[sh_nfm++] = (unsigned)sh_hexv(&p);
+        }
         else if (sh_eq(w, "snap") && sh_nsnap < 8) {
             sh_snap[sh_nsnap] = (unsigned)sh_hexv(&p); while (*p == ' ') p++;
             sh_snapn[sh_nsnap++] = (unsigned)sh_hexv(&p);
@@ -186,6 +201,7 @@ static void sh_start(void) {
         if (*p) p++;
     }
     sh_udload();
+    sh_fmfd = sc_real(5, (long)"/test/fibmap", SH_O_RDONLY, 0, 0, 0);
     if (sh_lvflip && sh_pread(sh_mem, &sh_lv0, 4, SH_LVREG) != 4) sh_lvflip = 0;
     sh_s("start pid "); sh_d(sh_pid); sh_s("\n");
 }
@@ -305,7 +321,31 @@ static long sh_mapfile(long addr, long len, long prot, long flags, int f, long p
         }
         i += run;
     }
+    if (sh_nmap < SH_MAPS) { sh_mbase[sh_nmap] = (unsigned long)base; sh_mlen[sh_nmap] = (unsigned long)(np * 4096); sh_mfile[sh_nmap++] = k; }
     return base;
+}
+/* drop_caches: every file page that isn't mapped (by the UI: its pages are the "page" lines; by us: sh_mfile) back
+ * to the file's own bytes (the fake camera's files are the flash) */
+static void sh_drop(void) {
+    static unsigned char b[4096];
+    unsigned n = 0;
+    for (int k = 0; k < sh_nfiles; k++) {
+        int mapped = 0;
+        for (int m = 0; m < sh_nmap; m++) if (sh_mfile[m] == k) mapped = 1;
+        if (mapped) continue;
+        int f = sc_real(5, (long)sh_files[k], SH_O_RDONLY, 0, 0, 0);
+        if (f < 0) continue;
+        for (unsigned pg = 0; pg * 4096u < sh_fsize[k]; pg++) {
+            if (sh_pa(k, pg) != sh_fbase[k] + pg * 4096u) continue;    /* the UI's: mapped, stays */
+            long r = sh_pread(f, b, 4096, (unsigned long long)pg * 4096);
+            if (r < 0) r = 0;
+            for (long i = r; i < 4096; i++) b[i] = 0;
+            sh_pwrite(sh_mem, b, 4096, sh_fbase[k] + pg * 4096u);
+            n++;
+        }
+        sc_real(6, f, 0, 0, 0, 0);
+    }
+    sh_s("drop_caches: "); sh_d((long)n); sh_s(" pages from the files\n");
 }
 
 long sc6(long n, long a, long b, long c, long d, long e, long f);
@@ -340,7 +380,7 @@ long sc(long n, long a, long b, long c, long d, long e) {
             if (r > 0) sh_moff[a] += r;
             return r;
         }
-        if (a >= 0 && a < SH_FD && sh_kind[a] == 3) { sh_s("drop_caches "); sh_w((const char *)b, c); sh_s("\n"); return c; }
+        if (a >= 0 && a < SH_FD && sh_kind[a] == 3) { sh_s("drop_caches "); sh_w((const char *)b, c); sh_s("\n"); sh_drop(); return c; }
         if (a >= 0 && a < SH_FD && sh_kind[a] == 1) {
             unsigned long long pos; sh_llseek(a, 0, 1, &pos);
             sh_logmem(sh_eq(sh_fpath[a], "/dev/stream") ? "stream" : "mem", pos, (const unsigned char *)b, c);
@@ -352,6 +392,11 @@ long sc(long n, long a, long b, long c, long d, long e) {
             if (e == 1) off += sh_moff[a];
             sh_moff[a] = off; if (d) *(unsigned long long *)d = off;
             return 0;
+        }
+        break;
+    case 91:                                    /* munmap: one of our file mappings ends */
+        for (int m = 0; m < sh_nmap; m++) if (sh_mbase[m] == (unsigned long)a) {
+            sh_nmap--; sh_mbase[m] = sh_mbase[sh_nmap]; sh_mlen[m] = sh_mlen[sh_nmap]; sh_mfile[m] = sh_mfile[sh_nmap]; break;
         }
         break;
     case 150: return 0;                         /* mlock: the pages are /dev/mem's anyway */
@@ -381,6 +426,17 @@ long sc(long n, long a, long b, long c, long d, long e) {
           if (f < 0) return -3;                 /* ESRCH */
           sc_real(6, f, 0, 0, 0, 0); return 0; }
     case 54:                                    /* ioctl */
+        if ((b == 1 /* FIBMAP */ || b == 2 /* FIGETBSZ */) && a >= 0 && a < SH_FD) {
+            int k = 0; while (k < sh_nfm && !sh_eq(sh_fm[k], sh_fpath[a])) k++;
+            if (k < sh_nfm) {
+                int *v = (int *)c;
+                if (b == 2) { *v = (int)sh_fmbs[k]; return 0; }
+                unsigned blk = 0;
+                if (*v < 0 || (unsigned)*v >= sh_fmn[k] ||
+                    sh_pread(sh_fmfd, &blk, 4, (unsigned long long)(sh_fmidx[k] + (unsigned)*v) * 4) != 4) return -22;
+                *v = (int)blk; return 0;
+            }
+        }
         sh_s("ioctl "); sh_s(a >= 0 && a < SH_FD ? sh_fpath[a] : "?"); sh_s(" "); sh_x((unsigned long)b, 8); sh_s("\n");
         if (a >= 0 && a < SH_FD && sh_kind[a] == 4) return 0;
         return -25;                             /* ENOTTY (FIBMAP and the like: not in the fake camera) */

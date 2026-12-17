@@ -2,6 +2,7 @@
 """Before/after tests for the root helper (native/helper/): runs two builds of it on the same fake camera and
 says where they do something different. See --help."""
 import argparse
+import re
 import hashlib
 import os
 import shutil
@@ -30,7 +31,12 @@ ARM helper runs in it through qemu-user (Fedora: qemu-user, qemu-user-binfmt). I
   - from the unpacked firmware (--firmware, fwtool's nflasha folder): /usr/share/app, the libraries the helper
     patches, Android's fonts. Each file's page cache is a fixed place in /dev/mem, filled with the file, except the
     pages the UI has mapped, which keep its physical addresses (the shim does the mapping);
+  - the flash: the partitions' ext2 images (the firmware's nflashaN_unpacked) at their devices' paths from
+    /proc/mounts, and each firmware file's blocks in them (debugfs), for the shim's FIBMAP; drop_caches gives the
+    file pages nobody has mapped their files' bytes again (as the kernel reads them from flash anew);
   - the time: a fake clock (the shim), and each case's stop time, after which the helper gets SIGTERM.
+A case can be several steps in the same fake camera (first --font-patcher, then --font-restore). The shim is the
+tests' own: both builds get the working tree's native/test/shim.c.
 Captures and firmware hold Sony's data: they stay outside the repo (default: ../testdata, ../firmware/nflasha).
 
 Builds: commits with the old entry point (_start_c) with clang -nostdlib (a7hacks.clang in local.properties, else
@@ -72,7 +78,11 @@ CASES = [
     ("font-accentonly", ["--font-patcher"], {"/android/dev/a7hacks.on": "accentcolor=240\n"}, 300),
     ("font-none", ["--font-patcher"], {"/android/dev/a7hacks.on": "\n"}, 60),
     ("font-restore", ["--font-restore"], {}, 60),
+    ("font-then-restore", [["--font-patcher"], ["--font-restore"]], {"/android/dev/a7hacks.on": ALL, "/android/dev/a7hacks.ss": SS50,
+                                                                    "/android/dev/a7hacks.pk": "913622\n"}, 300),
     ("android-font", ["--android-font"], {}, 30),
+    ("android-font-off", [["--android-font"], ["--android-font", "--off"]], {}, 30),
+    ("pic-flash", ["--pic-flash"], {}, 120),
     ("fs-patcher", ["--fs-patcher"], {}, 60),
     ("fs-restore", ["--fs-restore"], {}, 10),
     ("set-clock", ["--set-clock"], {}, 10),
@@ -111,7 +121,7 @@ def localprop(name):
 
 # ---- builds ----
 # the cases that use the research binary (liba7research.so, research.c) since it has one; before, the helper
-RESEARCH = {"label-find", "label-find-all", "android-font", "glyph-cache", "glyph-cache-list", "pic-census", "pic-bench",
+RESEARCH = {"label-find", "label-find-all", "android-font", "android-font-off", "pic-flash", "glyph-cache", "glyph-cache-list", "pic-census", "pic-bench",
             "screenshot", "clock-test", "osd-probe", "reg-read", "mem-find", "ui-find", "memory-changes"}
 
 
@@ -168,6 +178,7 @@ def source(commit, work, name):
     if a.returncode:
         die("git archive %s: %s" % (commit, a.stderr.decode(errors="replace").strip()))
     subprocess.run(["tar", "-x", "-C", d], input=a.stdout, check=True)
+    shutil.copyfile(os.path.join(HERE, "shim.c"), os.path.join(d, "native", "test", "shim.c"))   # (the tests' own)
     return os.path.join(d, "native")
 
 
@@ -321,10 +332,51 @@ def master(args, work):
         lo, hi = (int(x, 16) for x in w[0].split("-"))
         if len(w) >= 6 and w[5] == "/dev/stream" and hi - lo == 640 * 480 * 2:
             conf.append("snap %x %x" % (int(w[2], 16), hi - lo))
+    conf.extend(blockdevs(root, args.firmware, [cam for cam, _ in files]))
     for (cam, pg), pa in sorted(uipages(root, ui, sizes).items(), key=lambda x: (order[x[0][0]], x[0][1])):
         conf.append("page %s %x %x" % (cam, pg, pa))
     wfile(root, "/test/shim.conf", "\n".join(conf) + "\n")
     return root
+
+
+def blockdevs(root, firmware, cams):
+    """The file systems' block devices, as on the camera: each mounted partition's ext2 image (the firmware's
+    nflashaN_unpacked) at its device path from /proc/mounts, and the blocks of each of our files in it (debugfs
+    stat), for the shim's FIBMAP: /test/fibmap holds them (u32 each), conf lines "fibmap PATH BLOCKSIZE INDEX COUNT"."""
+    mounts = []
+    for line in open(rpath(root, "/proc/mounts")):
+        w = line.split()
+        m = re.match(r"/dev/d(nflasha\d+)$", w[0]) if len(w) > 2 else None
+        if m and w[2] == "ext2" and os.path.isfile(os.path.join(firmware, m.group(1) + "_unpacked")):
+            mounts.append((w[1], w[0], os.path.join(firmware, m.group(1) + "_unpacked")))
+    mounts.sort(key=lambda x: -len(x[1]))
+    conf, table = [], []
+    for mnt, dev, img in sorted(mounts, key=lambda x: -len(x[0])):
+        pre = mnt.rstrip("/") + "/"
+        mine = [c for c in cams if c.startswith(pre) and not any(c.startswith(o.rstrip("/") + "/") and len(o) > len(mnt)
+                                                                  for o, _, _ in mounts)]
+        if not mine:
+            continue
+        subprocess.run(["cp", "--reflink=auto", img, rpath(root, dev)], check=True)
+        bs = int(re.search(r"Block size:\s+(\d+)", subprocess.run(["debugfs", "-R", "stats", img], capture_output=True,
+                                                                     text=True).stdout).group(1))
+        cmds = "".join("stat %s\n" % c[len(pre) - 1:] for c in mine)
+        out = subprocess.run(["debugfs", "-f", "-", img], input=cmds, capture_output=True, text=True).stdout
+        parts = re.split(r"^debugfs: stat ", out, flags=re.M)[1:]
+        for cam, part in zip(mine, parts):
+            if not part.startswith(cam[len(pre) - 1:]):
+                die("debugfs: stat %s answered for something else" % cam)
+            m = re.search(r"\nBLOCKS:\n(.*?)\nTOTAL:", part, re.S)
+            blocks = {}
+            for lo, hi, plo, phi in re.findall(r"\((\d+)(?:-(\d+))?\):(\d+)(?:-(\d+))?", m.group(1) if m else ""):
+                lo, plo = int(lo), int(plo)
+                for k in range((int(hi) if hi else lo) - lo + 1):
+                    blocks[lo + k] = plo + k
+            n = max(blocks) + 1 if blocks else 0
+            conf.append("fibmap %s %x %x %x" % (cam, bs, len(table), n))
+            table.extend(blocks.get(k, 0) for k in range(n))
+    wfile(root, "/test/fibmap", struct.pack("<%dI" % len(table), *table))
+    return conf
 
 
 # ---- a run ----
@@ -343,19 +395,23 @@ def run(root, work, helper, case, keep):
     os.chmod(rpath(d, "/test/a7"), 0o755)
     script = ('set -e; echo 9999 > /proc/sys/kernel/ns_last_pid; '
               'mount --rbind /usr/lib64 "$R/usr/lib64"; mount --bind /usr/bin/qemu-arm "$R/usr/bin/qemu-arm"; '
-              'set +e; chroot "$R" /test/a7 "$@"; echo $? > "$R/test/status"')
-    try:
-        r = subprocess.run(["unshare", "-rmpf", "--mount-proc", "sh", "-c", script, "sh"] + argv,
-                           env=dict(os.environ, R=d), capture_output=True, timeout=1800)
-        out, err = r.stdout, r.stderr
-    except subprocess.TimeoutExpired as e:
-        out, err = e.stdout or b"", (e.stderr or b"") + b"\n(run.py: no end within 30 minutes)"
+              'set +e; chroot "$R" /test/a7 "$@"; echo $? >> "$R/test/status"')
+    out, err = b"", b""
+    for k, step in enumerate(argv if isinstance(argv[0], list) else [argv]):   # several: one after the other
+        if k:
+            out += b"---- next step: " + " ".join(step).encode() + b"\n"
+        try:
+            r = subprocess.run(["unshare", "-rmpf", "--mount-proc", "sh", "-c", script, "sh"] + step,
+                               env=dict(os.environ, R=d), capture_output=True, timeout=1800)
+            out, err = out + r.stdout, err + r.stderr
+        except subprocess.TimeoutExpired as e:
+            out, err = out + (e.stdout or b""), err + (e.stderr or b"") + b"\n(run.py: no end within 30 minutes)"
     res = {"stdout": out.decode(errors="replace"), "stderr": err.decode(errors="replace")}
     if keep:
         wfile(d, "/test/stdout", out)
         wfile(d, "/test/stderr", err)
     try:
-        res["status"] = open(rpath(d, "/test/status")).read().strip()
+        res["status"] = " ".join(open(rpath(d, "/test/status")).read().split())
     except OSError:
         res["status"] = "none"
     try:
@@ -369,7 +425,7 @@ def run(root, work, helper, case, keep):
     return res
 
 
-SKIP = {"/dev/mem", "/dev/stream", "/test/log", "/test/selfpm", "/test/null", "/test/status", "/test/shim.conf",
+SKIP = {"/dev/mem", "/dev/stream", "/dev/dnflasha7", "/dev/dnflasha15", "/dev/dnflasha16", "/test/fibmap", "/test/log", "/test/selfpm", "/test/null", "/test/status", "/test/shim.conf",
         "/test/a7", "/test/udate", "/test/stdout", "/test/stderr"}
 
 
@@ -472,7 +528,8 @@ def main():
     args = ap.parse_args()
     if args.list:
         for name, argv, files, stop in CASES:
-            print("%-18s %s%s (stop after %d s)" % (name, " ".join(argv), "".join(
+            steps = " ; ".join(" ".join(a) for a in (argv if isinstance(argv[0], list) else [argv]))
+            print("%-18s %s%s (stop after %d s)" % (name, steps, "".join(
                 "\n%20s%s: %r" % ("", p, d) for p, d in files.items()), stop))
         return 0
     if not args.capture or not os.path.isfile(args.capture):

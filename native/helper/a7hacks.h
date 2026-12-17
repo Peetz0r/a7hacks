@@ -7,6 +7,7 @@
 typedef unsigned int u32;
 typedef unsigned char u8;
 typedef unsigned short u16;
+#include "../common/udate.h"     /* the camera's clock, parsed: shared with the SSH service */
 
 /* ---- util.c ---- */
 int same(const void *a, const void *b, int n);

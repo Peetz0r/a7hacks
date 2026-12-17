@@ -30,6 +30,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <linux/netlink.h>
+#include "../../common/udate.h"            /* the camera's clock, parsed: shared with the helper */
 
 #define LIBDIR "/android/data/lib/nl.peetz0r.a7hacks/lib/"
 #define DROPBEAR LIBDIR "libdropbear.so"

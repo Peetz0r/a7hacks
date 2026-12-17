@@ -73,7 +73,8 @@ def helperBinary = { String name, String task, String leftOut, String what ->
         def src = rootProject.file('native/helper')
         def out = helperDir.get().file("armeabi/$name").asFile
         def sources = fileTree(src) { include '*.c'; exclude leftOut }
-        inputs.files(fileTree(src) { include '*.c', '*.h' })
+        def common = rootProject.file('native/common')       // shared with the SSH service (the camera's clock)
+        inputs.files(fileTree(src) { include '*.c', '*.h' }, fileTree(common) { include '*.c', '*.h' })
         outputs.file(out)
         workingDir src
         // musleabi: floating point in software, no VFP or NEON instructions (see the top of native/helper/a7hacks.c)
@@ -90,6 +91,7 @@ def helperBinary = { String name, String task, String leftOut, String what ->
             // quotes reach clang, which makes the macro a string literal.
             args '-DA7_BUILT="' + utcNow() + '"'
             args sources.files.collect { it.name }.sort()     // each file compiled on its own
+            args fileTree(common) { include '*.c' }.files.collect { '../common/' + it.name }.sort()
             logger.lifecycle("$name with $localZig")
         }
         // A new helper: the APKs built so far go. The Android plugin packs debug APKs incrementally, and a changed
@@ -168,6 +170,7 @@ def buildSsh = tasks.register('buildSsh', Exec) {
     def out = sshDir.get().dir('armeabi').asFile
     inputs.files(script, rootProject.file('native/ssh/localoptions.h'),
                 fileTree(rootProject.file('native/ssh/a7ssh')) { include '*.c', '*.h' },
+                fileTree(rootProject.file('native/common')) { include '*.c', '*.h' },
                 rootProject.file('native/ssh/devname.c'), rootProject.file('native/ssh/busybox.config'),
                 fileTree(rootProject.file('native/ssh')) { include 'busybox-*.patch' })
     inputs.files(fileTree(rootProject.file('native/dropbear')) { exclude '.git' })

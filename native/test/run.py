@@ -158,6 +158,9 @@ def build(src, out, work):
             die("build failed in %s:\n%s" % (src, r.stderr[-3000:]))
         shutil.copyfile(out, out + "-research")
         return
+    common = os.path.join(os.path.dirname(src), "common")     # since native/common: shared with the SSH service
+    if os.path.isdir(common):
+        files = files + sorted(os.path.join("..", "common", f) for f in os.listdir(common) if f.endswith(".c"))
     gc = ["-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]
     for o, left in ((out, "research.c"), (out + "-research", "a7hacks.c")):
         k = cmd.index("-o")

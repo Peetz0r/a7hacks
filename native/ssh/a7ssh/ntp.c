@@ -15,27 +15,13 @@
 #include "a7ssh.h"
 
 /* ---- the time (--ntp SERVER, a child of the loop once connected): see the top of this file ---- */
-/* the camera's clock as UTC seconds: 1, or 0 unset / unreadable. /proc/udm/udate:
- *    [TIME]
- *     2026/11/22 14:5:3 [LOCAL TIME]
- *    [AREA]
- *     <TD>60 <DST>0 [VALID]
- * local = UTC + TD + DST (minutes); "[UTC]" instead of "[LOCAL TIME]": no area set */
+/* the camera's clock as UTC seconds: 1, or 0 unset / unreadable (native/common/udate.c parses it) */
 static int udate(long long *utc) {
-    char *b = readfile(UDATE, 0), *p = b ? strstr(b, "[TIME]") : 0;
-    int Y, M, D, h, mi, se, td = 0, dst = 0, n = 0, r = 0;
-    if (p && sscanf(p + 6, " %d/%d/%d %d:%d:%d %n", &Y, &M, &D, &h, &mi, &se, &n) == 6 && n) {
-        p += 6 + n;
-        char *a = strstr(p, "<TD>"), *s = strstr(p, "<DST>");
-        int local = !strncmp(p, "[LOCAL TIME]", 12);
-        if ((local && a && s && sscanf(a + 4, "%d", &td) == 1 && sscanf(s + 5, "%d", &dst) == 1) || !strncmp(p, "[UTC]", 5))
-            r = Y >= 2014 && Y <= 2099 && M >= 1 && M <= 12 && D >= 1 && D <= 31 && h <= 23 && mi <= 59 && se <= 60;
-    }
+    char *b = readfile(UDATE, 0);
+    long long t; int off, r = b ? udparse(b, &t, &off) : -1;
     free(b);
-    if (!r) return 0;
-    static const short cum[12] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
-    long long days = (long long)(Y - 1970) * 365 + (Y - 1969) / 4 + cum[M - 1] + D - 1 + (M > 2 && (Y & 3) == 0);
-    *utc = days * 86400 + h * 3600 + mi * 60 + se - (td + dst) * 60LL;
+    if (r != 1) return 0;
+    *utc = t - off * 60LL;
     return 1;
 }
 static int ntpanswer(const char *fmt, ...) {

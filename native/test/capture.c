@@ -3,7 +3,7 @@
  * changes nothing on the camera: it only reads /proc and /dev/mem.
  *
  * Into the pack:
- *  - every process's cmdline, maps, comm and exe link;
+ *  - every process's cmdline, maps, comm and exe link, and its open files (fd links, fdinfo);
  *  - the camera UI's (the process that maps libObj.so) pagemap for all its mappings, and the RAM pages present in
  *    them (zero pages only as a mark), with the /dev/stream ones it maps (the OSD pair: their file offset is the
  *    physical address) as physical ranges;
@@ -117,7 +117,7 @@ static void ui(int pid) {
 int main(int argc, char **argv) {
     if (argc < 2 || !strcmp(argv[1], "-h") || !strcmp(argv[1], "--help")) {
         printf("Usage: capture OUT [--phys START:LEN ...] [--limit MB]\n"
-               "  A read-only snapshot for native/test: every process's cmdline, maps, comm and exe link; the camera\n"
+               "  A read-only snapshot for native/test: every process's cmdline, maps, comm, exe and fd links; the camera\n"
                "  UI's pagemap and RAM pages (and the OSD buffers it maps from /dev/stream); the physical ranges\n"
                "  given (hex, e.g. f3441000:1000); /proc/mounts, /proc/udm/udate, /proc/cpuinfo. Written to OUT, at\n"
                "  most --limit MB (default 90). See the top of native/test/capture.c for the format.\n"
@@ -142,6 +142,18 @@ int main(int argc, char **argv) {
         snprintf(path, sizeof path, "/proc/%d/exe", pid);
         ssize_t n = readlink(path, link, sizeof link);
         if (n > 0) putblob(5, path, link, n);
+        snprintf(path, sizeof path, "/proc/%d/fd", pid);    /* the open files' links (findwindows reads them) */
+        DIR *fd = opendir(path);
+        struct dirent *fe;
+        while (fd && (fe = readdir(fd))) {
+            if (fe->d_name[0] == '.') continue;
+            char fp[96]; snprintf(fp, sizeof fp, "/proc/%d/fd/%s", pid, fe->d_name);
+            ssize_t m = readlink(fp, link, sizeof link);
+            if (m > 0) putblob(5, fp, link, m);
+            snprintf(fp, sizeof fp, "/proc/%d/fdinfo/%s", pid, fe->d_name);   /* pos: the read position */
+            putfile(fp);
+        }
+        if (fd) closedir(fd);
         if (!uipid && isui(pid)) uipid = pid;
     }
     closedir(d);

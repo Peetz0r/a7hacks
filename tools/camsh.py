@@ -265,7 +265,12 @@ def serve():
                     res = {'error': repr(e)}
                 answer(conn, res)
         finally:
-            try: cam.setTerminalEnable(False)
+            # then pmca stops service mode. Sony's usbg_sen.ko sometimes crashes the camera right at that stop (a
+            # race between its endpoint teardown and the senser daemon's receive, on the other core); a pause after
+            # the terminal's own teardown might narrow that window
+            try:
+                cam.setTerminalEnable(False)
+                time.sleep(2)
             except Exception: pass
 
     tried = {}                                   # device -> failed connect attempts on it

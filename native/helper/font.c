@@ -359,7 +359,7 @@ int font(int on) {
     int cache = -2;                  /* glyphs marked stale by the last flush; -1: no cache found; -2: none yet */
     int labels = -2;                 /* -1: no label cache found */
     u32 fwin[MAXWIN]; int fwf[MAXWIN], nfwin = -1; u32 fwt = 0;   /* read positions at that flush (-1: no recheck) */
-    for (u32 t = 0; ; t++) {
+    for (;;) {
         int done = 0, left = 0, wrote = 0, afw = 0; u32 pdone = 0;
         for (int f = 0; f < NPF; f++) if (act[f]) for (int i = 0; i < pfs[f].count; i++)
             { if (frange(f, i) == 1) done++; else left++; }

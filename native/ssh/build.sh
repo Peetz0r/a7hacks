@@ -37,7 +37,10 @@ command -v "$zig" >/dev/null || { echo "build.sh: no zig ($zig); install the zig
 
 # zig keeps its caches under WORKDIR, not in the home directory
 export ZIG_GLOBAL_CACHE_DIR="$work/zig-cache" ZIG_LOCAL_CACHE_DIR="$work/zig-cache"
-cc="$zig cc -target arm-linux-musleabi -mcpu=cortex_a5-neon"   # Cortex-A5 with VFPv4-D16, no NEON
+# -mcpu=cortex_a5-neon: the camera's Cortex-A5, without NEON (it has none). LLVM still assumes 32 double registers
+# there, but the CPU has VFPv4-D16 only, and an instruction on d16-d31 resets the whole camera (tested 2026-12-17).
+# Harmless here: musleabi (and gnueabi, for devname) do floating point in software, so no VFP instructions at all.
+cc="$zig cc -target arm-linux-musleabi -mcpu=cortex_a5-neon"
 # -O2 for Dropbear and sftp-server: the camera has no crypto instructions or engine, so the ciphers are plain C
 jobs=$(nproc 2>/dev/null || echo 2)
 

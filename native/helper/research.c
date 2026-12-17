@@ -5,7 +5,7 @@
 #include "picpatch.h"                   /* (PIC_MAXRAW) */
 /* M path: copies the UI's own data (its [heap] and anonymous mappings) to path, for looking at elsewhere.
  * Per mapping: u32 start, u32 end, then its bytes (pages that aren't there as zeros). Reads only. */
-int memdump(const char *path, int dev) {
+static int memdump(const char *path, int dev) {
     memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
     if (memfd < 0) { out("error open /dev/mem"); return 2; }
     findprocs(0);
@@ -75,7 +75,7 @@ static void cachelist(int pid, u32 s) {
 /* --glyph-cache: show the UI's glyph cache and label cache; --mark-stale: and mark the glyphs stale and take the drawn labels out
  * (the ones not in use right then); --list: list the glyphs drawn since */
 static int cacheall;
-int cacheshow(int mark) {
+static int cacheshow(int mark) {
     memfd = sc(SYS_OPEN, (long)"/dev/mem", mark == 1 ? 2 : 0, 0, 0, 0);
     if (memfd < 0) { out("error open /dev/mem"); return 2; }
     findprocs(cacheall);
@@ -144,7 +144,7 @@ static int census1(u32 res, u32 tpa, u32 dim) {
     sayx(0x02000000u | (res & 0xffffff)); say(" "); sayn(tw); say("x"); sayn(th); say(" "); sayx(tpa); say("\n");
     return 1;
 }
-int census(void) {
+static int census(void) {
     memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
     if (memfd < 0) { out("error open /dev/mem"); return 2; }
     for (int k = 0; k < NPP; k++) { pps[k].on = 0; if (picmap(k, 0) == 0) pps[k].on = 1; }
@@ -181,7 +181,7 @@ int census(void) {
  * First: how many of the files' pages are in RAM (mincore). */
 #define SYS_MINCORE 219
 static u8 benchw[PIC_MAXRAW + PIC_MAXRAW / 8 + 4096];
-int bench(int hue) {
+static int bench(int hue) {
     memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
     if (memfd < 0) { out("error open /dev/mem"); return 2; }
     mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
@@ -257,7 +257,7 @@ static int mcpass(u32 start, u32 nb, int second) {
     }
     return 0;
 }
-int memchanges(const char *s, const char *l, const char *m) {
+static int memchanges(const char *s, const char *l, const char *m) {
     u32 start = 0, len = 0, ms = 100;
     for (const char *p = s; *p; p++) { int v = hexv(*p); if (v < 0) { out("error usage"); return 1; } start = start << 4 | (u32)v; }
     for (const char *p = l; *p; p++) { int v = hexv(*p); if (v < 0) { out("error usage"); return 1; } len = len << 4 | (u32)v; }
@@ -284,7 +284,7 @@ int memchanges(const char *s, const char *l, const char *m) {
 /* --ui-find hex: where in the camera UI's own data (its [heap] and anonymous writable memory, pages in
  * RAM only) a byte string (1..16 bytes, in hex) is; prints each hit's virtual address and the 32 bytes around
  * it. Read only. Hits that cross a page edge are missed. */
-int uifind(const char *h) {
+static int uifind(const char *h) {
     u8 pat[16]; int n = 0;
     for (const char *p = h; *p && p[1]; p += 2) {
         if (n >= 16 || hexv(p[0]) < 0 || hexv(p[1]) < 0) { out("error usage"); return 1; }
@@ -316,7 +316,7 @@ int uifind(const char *h) {
 
 /* --mem-find hex start len: where in physical RAM (start, len in hex, whole pages) a byte string (1..16
  * bytes) is; prints each hit's address and the 32 bytes around it (at most 64 hits). Read only. */
-int memfind(const char *h, const char *s0, const char *l0) {
+static int memfind(const char *h, const char *s0, const char *l0) {
     u8 pat[16]; int n = 0; u32 st = 0, ln = 0;
     for (const char *p = h; *p && p[1]; p += 2) {
         if (n >= 16 || hexv(p[0]) < 0 || hexv(p[1]) < 0) { out("error usage"); return 1; }
@@ -348,7 +348,7 @@ int memfind(const char *h, const char *s0, const char *l0) {
  * zebra registers at 0xf3445100 / 0xf3446100, set by av-cam). Read only: /dev/mem opened read only, one page mapped
  * uncached (O_SYNC) and read, and only I/O space (0xf0000000 and up, never RAM) within that one page. /dev/mem's
  * read() refuses addresses above RAM ("Bad address"), hence the mapping. Prints "addr value" per register. */
-int regread(const char *s, const char *l) {
+static int regread(const char *s, const char *l) {
     u32 a = 0, n = 0;
     for (const char *p = s; *p; p++) { int v = hexv(*p); if (v < 0) { out("error usage"); return 1; } a = a << 4 | (u32)v; }
     for (const char *p = l; *p; p++) { int v = hexv(*p); if (v < 0) { out("error usage"); return 1; } n = n << 4 | (u32)v; }
@@ -407,7 +407,7 @@ static void owdiff(const char *tag, const char *a, const char *b) {
         a = *ea ? ea + 1 : ea; b = *eb ? eb + 1 : eb;
     }
 }
-int offwatch(const char *path, const char *s) {
+static int offwatch(const char *path, const char *s) {
     u32 secs_ = 0;
     if (!dec(s, &secs_) || !secs_ || secs_ > 3600) { out("error usage"); return 1; }
     memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
@@ -541,7 +541,7 @@ static int othas(const char *p, const char *e, const char *k) {
     for (; p < e; p++) { int i = 0; while (k[i] && p + i < e && p[i] == k[i]) i++; if (!k[i]) return 1; }
     return 0;
 }
-int offtiming(const char *path, const char *s) {
+static int offtiming(const char *path, const char *s) {
     u32 secs_ = 0;
     if (!dec(s, &secs_) || !secs_ || secs_ > 120) { out("error usage"); return 1; }
     char ul[2048]; u32 pba = 0, pbn = 0;
@@ -653,7 +653,7 @@ done:
  * after. */
 #define MARK 48
 static u16 marksave[MARK * MARK];
-int osdmark(const char *which, const char *s) {
+static int osdmark(const char *which, const char *s) {
     u32 secs_ = 0, want = eq(which, "shown") ? 1 : eq(which, "hidden") ? 2 : 0;
     if (!want || !dec(s, &secs_) || !secs_ || secs_ > 60) { out("error usage"); return 1; }
     memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
@@ -745,7 +745,7 @@ static u32 ttpaint(volatile u16 *ob, const volatile u16 *rb, int j, int x0, int 
     }
     return w;
 }
-int toasttest(const char *s, const char *mode) {
+static int toasttest(const char *s, const char *mode) {
     u32 secs_ = 0;
     int cached = mode && eq(mode, "cached"), again = cached || (mode && eq(mode, "repaint"));
     if (!dec(s, &secs_) || !secs_ || secs_ > 60 || (mode && !again)) { out("error usage"); return 1; }
@@ -875,7 +875,7 @@ int toasttest(const char *s, const char *mode) {
 
 /* --gif-bench: test: how long each step of showing SDPIC's frames takes here (decode, scale, blend over a
  * half-transparent made-up OSD), in us per frame, averaged over every frame (twice round) */
-int gifbench(void) {
+static int gifbench(void) {
     if (!sdload() || !sdgif) { out("error no GIF in " SDPIC); return 1; }
     for (u32 i = 0; i < OSDW * OSDH / 2; i++) sdsnap[i] = 0x88868886u;
     u32 td = 0, tr = 0, tc = 0, n = 0, maxd = 0;
@@ -905,7 +905,7 @@ static u32 mbtime(void (*f)(volatile u32 *, const volatile u32 *, u32), volatile
     for (int k = 0; k < 5; k++) { u32 a = usnow(); f(d, s, OSDLEN / 4); u32 t = usnow() - a; if (t < best) best = t; }
     return best;
 }
-int membench(void) {
+static int membench(void) {
     memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
     if (memfd < 0) { out("error open /dev/mem"); return 2; }
     findprocs(0);
@@ -941,7 +941,7 @@ int membench(void) {
  * view's buffer register (0xf3441220) and the OSD's (0xf3441320) change, with the shortest, longest and average
  * time between changes; then Sony's pixels in the shown OSD buffer at the menu check's places (y 436 and 476,
  * x 16..120 in steps of 8: the black bar above and below the clock's menu place). */
-int osdprobe(void) {
+static int osdprobe(void) {
     int f = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
     if (f < 0) { out("error open /dev/mem"); return 2; }
     long rm = sc6(SYS_MMAP2, 0, 0x1000, 1, 1, f, (long)(0xf3441000u >> 12));
@@ -991,7 +991,7 @@ int osdprobe(void) {
 static u32 otu[OTMAX];
 static u8 otr[OTMAX];
 static u8 otl[OTMAX][2];
-int osdtrace(const char *s) {
+static int osdtrace(const char *s) {
     u32 secs_ = 0;
     if (!dec(s, &secs_) || !secs_ || secs_ > 5) { out("error usage"); return 1; }
     memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
@@ -1090,7 +1090,7 @@ int osdtrace(const char *s) {
 static u32 lvtt[LVTMAX];
 static u32 lvtv[LVTMAX];
 static u8 lvtw[LVTMAX];
-int lvtiming(const char *s) {
+static int lvtiming(const char *s) {
     u32 ms = 0;
     if (!dec(s, &ms) || !ms || ms > 5000) { out("error usage"); return 1; }
     static const u32 cbuf[3] = {0x8eb00000u, 0x8ec34000u, 0x8ed68000u};
@@ -1147,7 +1147,7 @@ int lvtiming(const char *s) {
 #define RWMAX 4096
 static u32 rwv[RWMAX];
 static u8 rwn[RWMAX];
-int ramwatch(int argc, char **argv) {
+static int ramwatch(int argc, char **argv) {
     u32 secs_ = 0, ra[16], rl[16], nr = 0, tot = 0;
     if (!dec(argv[3], &secs_) || !secs_ || secs_ > 3600) { out("error usage"); return 1; }
     for (int i = 4; i < argc && nr < 16; i++) {
@@ -1206,7 +1206,7 @@ done:
 /* --arm7-sram path: the 16 KB SRAM of the SoC's small ARM7 core (physical 0x0-0x3fff, /proc/iomem "arm7sram") to
  * path, read twice 100 ms apart through an uncached read-only mapping, in words; says how many words differ
  * between the two reads (something running there changes some). Only this SRAM is read, not arm7io. */
-int arm7sram(const char *path) {
+static int arm7sram(const char *path) {
     static u32 a[0x1000], b2[0x1000];
     int f = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
     if (f < 0) { out("error open /dev/mem"); return 2; }
@@ -1231,7 +1231,7 @@ int arm7sram(const char *path) {
 /* --android-font: Comic Relief into Android's fonts only (by hand, to try it), then keeps its pages locked until
  * stopped, saying "on N" (ranges written) on stdout; --android-font --off: Sony's back from flash, "off" or
  * "error N left". Not the file we know: "badfile", nothing written. */
-int afont(int on) {
+static int afont(int on) {
     memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
     if (memfd < 0) { say("error open /dev/mem\n"); return 2; }
     mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
@@ -1256,7 +1256,7 @@ int afont(int on) {
 }
 
 /* --pic-flash: every picture's original read from flash and checked (changes nothing) */
-int picflash(void) {
+static int picflash(void) {
     u32 t0 = usnow(), ok = 0, bad = 0;
     for (int k = 0; k < NPP; k++) for (int i = 0; i < pps[k].count; i++) { if (picorig(k, i)) ok++; else bad++; }
     out("flash "); outn(ok); out(" originals as Sony made them, "); outn(bad); out(" not, in "); outn((usnow() - t0) / 1000u);

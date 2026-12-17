@@ -408,29 +408,6 @@ int screenshot(int argc, char **argv);
 /* for research.c's tools */
 extern u8 rowa[];
 
-/* ---- research.c ---- */
-int memdump(const char *path, int dev);
-int cacheshow(int mark);
-int census(void);
-int bench(int hue);
-int memchanges(const char *s, const char *l, const char *m);
-int uifind(const char *h);
-int memfind(const char *h, const char *s0, const char *l0);
-int regread(const char *s, const char *l);
-int offwatch(const char *path, const char *s);
-int offtiming(const char *path, const char *s);
-int osdmark(const char *which, const char *s);
-int toasttest(const char *s, const char *mode);
-int gifbench(void);
-int membench(void);
-int osdprobe(void);
-int osdtrace(const char *s);
-int lvtiming(const char *s);
-int ramwatch(int argc, char **argv);
-int arm7sram(const char *path);
-int afont(int on);
-int picflash(void);
-
 /* ---- a7hacks.c ---- */
 
 #endif

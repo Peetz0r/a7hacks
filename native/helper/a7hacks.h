@@ -82,6 +82,12 @@ u32 usnow(void);
 u32 msclock(int id);
 
 /* ---- mem.c ---- */
+/* one line of /proc/PID/maps: start, end, offset, permissions, the path (n characters, not 0-terminated) */
+struct mapline { u32 s, e, off; char r, w, x; const char *path; int n; };
+#define MAXPIDS 1024
+int eachmap(int pid, void (*line)(const struct mapline *));
+int numdir(const char *dir, int *num, int max);
+int mountdev(const char *mnt);
 /* the mappings of one process worth looking through, from /proc/PID/maps */
 #define MAXRNG 4000
 #define MAXSTREAM 64
@@ -104,13 +110,11 @@ const char *hexp(const char *p, const char *end, u32 *v);
 int starts(const char *p, int n, const char *s);
 extern u32 futext;
 extern int fuin;
-extern char mbuf[8192];
 int readmaps(int pid);
 extern u8 pg[32 + 4096 + 32];
 extern u8 pme[8 * 512];
 extern u32 scanned;
 extern int plist[MAXP];
-extern char dbuf[4096];
 void findprocs(int all);
 extern int np_;
 extern u32 libctext;

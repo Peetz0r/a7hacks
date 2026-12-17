@@ -117,28 +117,7 @@ u32 pbsz;
 static u32 pbsh;                   /* the file system's block size, and its log2 (no division here) */
 static u8 porig[PIC_MAXRAW + PIC_MAXRAW / 8 + 4096];
 u8 pblk[4096];
-static void picbdev(void) {
-    static char t[4096];
-    pbdev = -1;
-    int f = sc(SYS_OPEN, (long)"/proc/mounts", 0, 0, 0, 0);
-    if (f < 0) return;
-    int n = 0, r;
-    while (n < (int)sizeof t - 1 && (r = sc(SYS_READ, f, (long)(t + n), (long)sizeof t - 1 - n, 0, 0)) > 0) n += r;
-    sc(SYS_CLOSE, f, 0, 0, 0, 0);
-    t[n] = 0;
-    /* the line "DEVICE /usr ..." (PICDIR is /usr/share/app/) */
-    for (int i = 0; i < n; ) {
-        int e = i; while (e < n && t[e] != '\n') e++;
-        int sp = i; while (sp < e && t[sp] != ' ') sp++;
-        if (e - sp > 5 && t[sp + 1] == '/' && t[sp + 2] == 'u' && t[sp + 3] == 's' && t[sp + 4] == 'r' && t[sp + 5] == ' '
-            && sp - i > 5 && t[i] == '/') {
-            t[sp] = 0;
-            pbdev = sc(SYS_OPEN, (long)(t + i), 0, 0, 0, 0);
-            return;
-        }
-        i = e + 1;
-    }
-}
+static void picbdev(void) { pbdev = mountdev("/usr"); }     /* (PICDIR is /usr/share/app/) */
 /* Sony's original (packed) of picture i of file k, from flash: a pointer to it (porig), or 0 */
 const u8 *picorig(int k, int i) {
     const struct pp *P = &pps[k];

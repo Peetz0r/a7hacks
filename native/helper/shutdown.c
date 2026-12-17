@@ -59,35 +59,14 @@ int sdrw(u32 a, void *b, int n, int wr) {
     return sc(wr ? SYS_WRITE : SYS_READ, sdfd, (long)b, n, 0, 0) == n ? 0 : -1;
 }
 /* libObj.so's code mapping in the UI (the first executable one) and whether SD_DATA is in a writable one */
-static void sdline(const char *p, const char *end) {
-    u32 s, e;
-    if (!(p = hexp(p, end, &s)) || p >= end || *p++ != '-') return;
-    if (!(p = hexp(p, end, &e)) || p >= end || *p++ != ' ') return;
-    if (end - p < 5 || p[4] != ' ') return;
-    char w = p[1], x = p[2];
-    int n = 0; const char *q = end; while (q > p && q[-1] != ' ') { q--; n++; }
-    if (!sdcode && x == 'x' && n >= 10 && starts(end - 10, 10, "/libObj.so")) { sdcode = s; sdcodeend = e; }
-    if (sdcode && w == 'w' && s <= sdcode + SD_DATA && sdcode + SD_DATA + 8 <= e) sddata = 1;
+static void sdline(const struct mapline *m) {
+    const char *p = m->path; int n = m->n;
+    if (!sdcode && m->x == 'x' && n >= 10 && starts(p + n - 10, 10, "/libObj.so")) { sdcode = m->s; sdcodeend = m->e; }
+    if (sdcode && m->w == 'w' && m->s <= sdcode + SD_DATA && sdcode + SD_DATA + 8 <= m->e) sddata = 1;
 }
 static int sdmaps(int pid) {
-    char path[40]; procpath(path, pid, "maps");
     sdcode = sdcodeend = 0; sddata = 0;
-    int f = sc(SYS_OPEN, (long)path, 0, 0, 0, 0);
-    if (f < 0) return -1;
-    int have = 0;
-    for (;;) {
-        int r = sc(SYS_READ, f, (long)(mbuf + have), (int)sizeof mbuf - have, 0, 0);
-        if (r <= 0) break;
-        have += r;
-        int st = 0;
-        for (int i = 0; i < have; i++) if (mbuf[i] == '\n') { sdline(mbuf + st, mbuf + i); st = i + 1; }
-        for (int i = st; i < have; i++) mbuf[i - st] = mbuf[i];
-        have -= st;
-        if (have == (int)sizeof mbuf) have = 0;
-    }
-    if (have) sdline(mbuf, mbuf + have);
-    sc(SYS_CLOSE, f, 0, 0, 0, 0);
-    return 0;
+    return eachmap(pid, sdline);
 }
 /* the picture from SDPIC (ShutdownPicture): "A7SD" and one 640 x 480 RGBA4444 frame, or "A7SG" and SHUTDOWN.GIF as
  * it is; mapped, read only; 1 there */

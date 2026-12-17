@@ -106,25 +106,6 @@ static int fset1(int f, int i) {
  * As with the pictures (pics.c, picorig): the partition's block device has a cache of its own that never saw our
  * bytes, so the original bytes of range i of file f are still there, at the blocks the file system says the file
  * has (FIBMAP). Used only if they hash to the original's hash. */
-static int mountdev(const char *mnt) {
-    static char t[4096];
-    int f = sc(SYS_OPEN, (long)"/proc/mounts", 0, 0, 0, 0);
-    if (f < 0) return -1;
-    int n = 0, r;
-    while (n < (int)sizeof t - 1 && (r = sc(SYS_READ, f, (long)(t + n), (long)sizeof t - 1 - n, 0, 0)) > 0) n += r;
-    sc(SYS_CLOSE, f, 0, 0, 0, 0);
-    int m = 0; while (mnt[m]) m++;
-    for (int i = 0; i < n; ) {                         /* the line "DEVICE MNT ..." */
-        int e = i; while (e < n && t[e] != '\n') e++;
-        int sp = i; while (sp < e && t[sp] != ' ') sp++;
-        if (t[i] == '/' && e - sp > m + 1 && same((const u8 *)t + sp + 1, (const u8 *)mnt, m) && t[sp + 1 + m] == ' ') {
-            t[sp] = 0;
-            return sc(SYS_OPEN, (long)(t + i), 0, 0, 0, 0);
-        }
-        i = e + 1;
-    }
-    return -1;
-}
 static u8 forigb[65536];                /* a range is at most 64 KB (u16 lengths) */
 static const u8 *forig(int f, int i) {
     static int dev = -2;
@@ -162,33 +143,21 @@ static const u8 *forig(int f, int i) {
 static const char *const arapps[] = {"com.sony.scalar.dlsys.scalaralauncher", "com.sony.scalar.dlsys.scalarasoftkeyboard"};
 static int arestart(void) {
     static char cbuf[64];
-    int d = sc(SYS_OPEN, (long)"/proc", 0, 0, 0, 0), k = 0;
-    if (d < 0) return 0;
-    for (;;) {
-        int n = sc(SYS_GETDENTS64, d, (long)dbuf, sizeof dbuf, 0, 0);
-        if (n <= 0) break;
-        for (int o = 0; o + 19 < n; ) {
-            int reclen = (u8)dbuf[o + 16] | (u8)dbuf[o + 17] << 8;
-            const char *name = dbuf + o + 19;
-            int pid = 0, ok = *name != 0;
-            for (const char *c = name; *c; c++) { if (*c < '0' || *c > '9') { ok = 0; break; } pid = pid * 10 + (*c - '0'); }
-            if (ok) {
-                char path[64]; procpath(path, pid, "cmdline");
-                int h = sc(SYS_OPEN, (long)path, 0, 0, 0, 0);
-                int r = h >= 0 ? sc(SYS_READ, h, (long)cbuf, sizeof cbuf - 1, 0, 0) : 0;
-                if (h >= 0) sc(SYS_CLOSE, h, 0, 0, 0, 0);
-                for (int a = 0; r > 0 && a < (int)(sizeof arapps / sizeof arapps[0]); a++) {
-                    int m = 0; while (arapps[a][m]) m++;
-                    if (r > m && same((const u8 *)cbuf, (const u8 *)arapps[a], m) && !cbuf[m]) {
-                        if (sc(SYS_KILL, pid, 15 /* SIGTERM */, 0, 0, 0) == 0) k++;
-                    }
-                }
+    static int all[MAXPIDS];
+    int n = numdir("/proc", all, MAXPIDS), k = 0;
+    for (int i = 0; i < n; i++) {
+        int pid = all[i];
+        char path[64]; procpath(path, pid, "cmdline");
+        int h = sc(SYS_OPEN, (long)path, 0, 0, 0, 0);
+        int r = h >= 0 ? sc(SYS_READ, h, (long)cbuf, sizeof cbuf - 1, 0, 0) : 0;
+        if (h >= 0) sc(SYS_CLOSE, h, 0, 0, 0, 0);
+        for (int a = 0; r > 0 && a < (int)(sizeof arapps / sizeof arapps[0]); a++) {
+            int m = 0; while (arapps[a][m]) m++;
+            if (r > m && same(cbuf, arapps[a], m) && !cbuf[m]) {
+                if (sc(SYS_KILL, pid, 15 /* SIGTERM */, 0, 0, 0) == 0) k++;
             }
-            if (reclen <= 0) break;
-            o += reclen;
         }
     }
-    sc(SYS_CLOSE, d, 0, 0, 0, 0);
     return k;
 }
 /* puts range i of file f back as it is on flash (the file mapped): 0, or -1 */
@@ -211,55 +180,45 @@ int funset(int f, int i) {
 static u32 win[MAXWIN];
 static int winf[MAXWIN];
 static int nwin;
-static char dbuf2[2048];
 static void findwindows(void) {
     nwin = 0;
     findprocs(0);
+    static int fds[MAXPIDS];
     for (int k = 0; k < np_; k++) {
         char path[64], link[128];
         procpath(path, plist[k], "fd");
-        int d = sc(SYS_OPEN, (long)path, 0, 0, 0, 0);
-        if (d < 0) continue;
-        for (;;) {
-            int n = sc(SYS_GETDENTS64, d, (long)dbuf2, sizeof dbuf2, 0, 0);
-            if (n <= 0) break;
-            for (int o = 0; o + 19 < n; ) {
-                int reclen = (u8)dbuf2[o + 16] | (u8)dbuf2[o + 17] << 8;
-                const char *name = dbuf2 + o + 19;
-                if (*name >= '0' && *name <= '9') {
-                    char fdp[48]; int j = 0;
-                    const char *q = "fd/"; while (*q) fdp[j++] = *q++;
-                    for (q = name; *q && j < 40; ) fdp[j++] = *q++;
-                    fdp[j] = 0;
-                    procpath(path, plist[k], fdp);
-                    int l = sc(SYS_READLINK, (long)path, (long)link, sizeof link - 1, 0, 0);
-                    for (int f = 0; f < NPF; f++) {
-                        if (!act[f]) continue;
-                        const char *want = pfs[f].path; int m = 0; while (want[m]) m++;
-                        if (l != m || !same((const u8 *)link, (const u8 *)want, m) || nwin >= MAXWIN) continue;
-                        char info[48]; int t = 0;
-                        q = "fdinfo/"; while (*q) info[t++] = *q++;
-                        for (q = name; *q && t < 44; ) info[t++] = *q++;
-                        info[t] = 0;
-                        procpath(path, plist[k], info);
-                        int h = sc(SYS_OPEN, (long)path, 0, 0, 0, 0);
-                        if (h >= 0) {
-                            char b[128]; int r = sc(SYS_READ, h, (long)b, sizeof b - 1, 0, 0);
-                            sc(SYS_CLOSE, h, 0, 0, 0, 0);
-                            if (r > 5 && same((const u8 *)b, (const u8 *)"pos:", 4)) {
-                                u32 v = 0; int z = 4;
-                                while (z < r && (b[z] == ' ' || b[z] == '\t')) z++;
-                                while (z < r && b[z] >= '0' && b[z] <= '9') v = v * 10 + (b[z++] - '0');
-                                win[nwin] = v; winf[nwin] = f; nwin++;
-                            }
-                        }
+        int nf = numdir(path, fds, MAXPIDS);
+        for (int i = 0; i < nf; i++) {
+            char d[12], fdp[48], info[48];
+            const char *name = dstr((u32)fds[i], d);
+            int j = 0, t = 0; const char *q;
+            for (q = "fd/"; *q; ) fdp[j++] = *q++;
+            for (q = name; *q; ) fdp[j++] = *q++;
+            fdp[j] = 0;
+            procpath(path, plist[k], fdp);
+            int l = sc(SYS_READLINK, (long)path, (long)link, sizeof link - 1, 0, 0);
+            for (int f = 0; f < NPF; f++) {
+                if (!act[f]) continue;
+                const char *want = pfs[f].path; int m = 0; while (want[m]) m++;
+                if (l != m || !same(link, want, m) || nwin >= MAXWIN) continue;
+                t = 0;
+                for (q = "fdinfo/"; *q; ) info[t++] = *q++;
+                for (q = name; *q; ) info[t++] = *q++;
+                info[t] = 0;
+                procpath(path, plist[k], info);
+                int h = sc(SYS_OPEN, (long)path, 0, 0, 0, 0);
+                if (h >= 0) {
+                    char b[128]; int r = sc(SYS_READ, h, (long)b, sizeof b - 1, 0, 0);
+                    sc(SYS_CLOSE, h, 0, 0, 0, 0);
+                    if (r > 5 && same(b, "pos:", 4)) {
+                        u32 v = 0; int z = 4;
+                        while (z < r && (b[z] == ' ' || b[z] == '\t')) z++;
+                        while (z < r && b[z] >= '0' && b[z] <= '9') v = v * 10 + (b[z++] - '0');
+                        win[nwin] = v; winf[nwin] = f; nwin++;
                     }
                 }
-                if (reclen <= 0) break;
-                o += reclen;
             }
         }
-        sc(SYS_CLOSE, d, 0, 0, 0, 0);
     }
 }
 static int crossesedge(int f, int i) {

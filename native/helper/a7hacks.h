@@ -169,22 +169,23 @@ int labshow(int all);
 #define TC_USED 0x48
 #define TC_SIZE 0x58
 #define MAXCAND 64
-extern u32 srv[MAXSRV];
-extern int nsrv;
-extern u8 sbuf[SRV_SIZE];
 int inrng(u32 a);
 void findservers(int pid);
 int walkcache(int pid, u32 s, int mark, u32 *cnt, u32 *stale, u32 *marked);
 int flushcache(void);
-extern u32 tcm;
 extern int nold;
-extern u8 tbuf[TC_SIZE];
 extern u32 tctaken;
-extern u32 cm[MAXCAND];
-extern int tcnc;
 void findlabels(int pid);
 int tcwalk(int pid, int fresh, u32 *txt, u32 *taken);
 int labelflush(int fresh);
+/* for research.c's tools */
+extern u32 srv[MAXSRV];
+extern int nsrv;
+extern u8 sbuf[SRV_SIZE];
+extern u32 tcm;
+extern u8 tbuf[TC_SIZE];
+extern u32 cm[MAXCAND];
+extern int tcnc;
 extern u32 tcpages;
 extern u32 tcmatch;
 extern u32 cn[MAXCAND];
@@ -209,6 +210,7 @@ int funset(int f, int i);
 u32 secs(void);
 extern u32 tookf;
 extern u32 tookp;
+/* for research.c's tools */
 extern struct pf pfs[];
 
 #include "uxclz.h"
@@ -245,9 +247,6 @@ struct ct {
     const char *path; u32 size, hash; int n; const u32 *off, *old; u32 *nw; const u8 *map;
 };
 extern int texd;
-extern u32 txpa[MAXTEX];
-extern int ntx;
-extern u8 tpg[4096];
 int texpass(void);
 extern int picway;
 extern u32 picwh;
@@ -258,8 +257,6 @@ extern int picflush;
 u32 pwhcode(int way, int hue);
 void picunmap(int k);
 int picmap(int k, int lock);
-extern int pbdev;
-extern u32 pbsz;
 const u8 *picorig(int k, int i);
 int picsopen(void);
 extern int picfirstin;
@@ -273,6 +270,12 @@ int colours(int on);
 extern u8 pblk[4096];
 extern int texe;
 extern int texa;
+/* for research.c's tools */
+extern u32 txpa[MAXTEX];
+extern int ntx;
+extern u8 tpg[4096];
+extern int pbdev;
+extern u32 pbsz;
 extern struct pp pps[];
 
 /* ---- codepatch.c ---- */
@@ -325,7 +328,6 @@ extern const struct tffont tfsmall;
 #define SDMAXPX (640u * 480u * 2u)
 extern const u8 *gd;
 extern u32 gn;
-extern u32 gw;
 extern u32 sdcvw[SDMAXPX / 2];
 extern int gdirect;
 extern u32 sdraw[];
@@ -333,6 +335,8 @@ int gstep(void);
 void greset(void);
 void grender(void);
 int gscan(void);
+/* for research.c's tools */
+extern u32 gw;
 extern u32 gh;
 
 /* ---- shutdown.c ---- */
@@ -384,12 +388,12 @@ int clocktest(const char *s);
 #define LVLEN (LVW * LVH * 2)
 #define LVA 0x93022000u
 #define LVB 0x930ed800u
-extern u8 rowa[];
 int screenshot(int argc, char **argv);
+/* for research.c's tools */
+extern u8 rowa[];
 
 /* ---- research.c ---- */
 int memdump(const char *path, int dev);
-extern int cacheall;
 int cacheshow(int mark);
 int census(void);
 int bench(int hue);

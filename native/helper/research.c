@@ -74,7 +74,7 @@ static void cachelist(int pid, u32 s) {
 
 /* --glyph-cache: show the UI's glyph cache and label cache; --mark-stale: and mark the glyphs stale and take the drawn labels out
  * (the ones not in use right then); --list: list the glyphs drawn since */
-int cacheall;
+static int cacheall;
 int cacheshow(int mark) {
     memfd = sc(SYS_OPEN, (long)"/dev/mem", mark == 1 ? 2 : 0, 0, 0, 0);
     if (memfd < 0) { out("error open /dev/mem"); return 2; }

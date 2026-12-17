@@ -9,7 +9,7 @@ import java.util.GregorianCalendar;
 import java.util.TimeZone;
 
 /**
- * The camera's clock from a time server. The SSH loop (liba7ssh.so, native/ssh/a7ssh.c, "--ntp") asks one once per
+ * The camera's clock from a time server. The SSH loop (liba7ssh.so, native/ssh/a7ssh/ntp.c, "--ntp") asks one once per
  * Wi-Fi connection (A7HACKS.INI [ssh] ntp, default pool.ntp.org) with BusyBox's ntpd, and measures how far the
  * camera's clock is off (to some ms); it answers in /dev/a7hacks.nt:
  *   "ntp step +SECONDS SERVER MONO" (0.1 s or more) | "ntp same +SECONDS SERVER MONO" | "ntp error WHAT"

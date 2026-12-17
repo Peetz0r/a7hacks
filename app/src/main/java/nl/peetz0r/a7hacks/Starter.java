@@ -176,7 +176,7 @@ public class Starter {
 
 
     /**
-     * SSH/SFTP: "liba7ssh.so --run" (native/ssh/a7ssh.c) runs as a root loop of its own while A7HACKS.INI's [ssh]
+     * SSH/SFTP: "liba7ssh.so --run" (native/ssh/a7ssh/) runs as a root loop of its own while A7HACKS.INI's [ssh]
      * says enabled = on; it reads that section itself and brings Wi-Fi and the server up while airplane mode is off.
      * Stopping it takes Wi-Fi down (a few seconds); stopSsh waits for that, so a new loop never meets an old one's
      * drivers. Status in /dev/a7hacks.sh: "up IPV4 [IPV6]" | "connecting" | "waiting airplane" | "waiting sony" |

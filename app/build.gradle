@@ -155,7 +155,7 @@ def buildTweak = tasks.register('buildTweak', Exec) {
 android.sourceSets.main.jniLibs.srcDirs += tweakDir.get().asFile
 tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn buildTweak }
 
-// The SSH service: liba7ssh.so (its loop, native/ssh/a7ssh.c), libdropbear.so (Dropbear's server),
+// The SSH service: liba7ssh.so (its loop, native/ssh/a7ssh/), libdropbear.so (Dropbear's server),
 // libsftpserver.so (OpenSSH's sftp-server) and libbusybox.so (BusyBox, for shells), static ARM executables built by
 // native/ssh/build.sh from the submodules native/dropbear, native/openssh-portable and native/busybox with
 // zig cc (musl). zig: a7hacks.zig in local.properties, ZIG in the environment, or zig from PATH. The configure
@@ -166,7 +166,8 @@ def buildSsh = tasks.register('buildSsh', Exec) {
     description = 'Builds liba7ssh.so, libdropbear.so, libsftpserver.so, liba7devname.so and libbusybox.so (native/ssh, native/dropbear, native/openssh-portable, native/busybox)'
     def script = rootProject.file('native/ssh/build.sh')
     def out = sshDir.get().dir('armeabi').asFile
-    inputs.files(script, rootProject.file('native/ssh/localoptions.h'), rootProject.file('native/ssh/a7ssh.c'),
+    inputs.files(script, rootProject.file('native/ssh/localoptions.h'),
+                fileTree(rootProject.file('native/ssh/a7ssh')) { include '*.c', '*.h' },
                 rootProject.file('native/ssh/devname.c'), rootProject.file('native/ssh/busybox.config'),
                 fileTree(rootProject.file('native/ssh')) { include 'busybox-*.patch' })
     inputs.files(fileTree(rootProject.file('native/dropbear')) { exclude '.git' })

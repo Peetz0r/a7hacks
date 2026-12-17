@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the SSH service for the camera: its loop (a7ssh.c), Dropbear (the server only) and OpenSSH's sftp-server,
+# Builds the SSH service for the camera: its loop (a7ssh/), Dropbear (the server only) and OpenSSH's sftp-server,
 # the last two from the submodules native/dropbear and native/openssh-portable; static ARM binaries (musl, zig cc).
 # Plus devname.c, which reads the device name through Sony's own libraries: dynamic, for the camera's glibc 2.11,
 # and BusyBox (submodule native/busybox) with all its applets.
@@ -9,7 +9,7 @@ usage() {
 	cat <<'EOF'
 usage: build.sh [--help] OUTDIR WORKDIR
 
-Builds liba7ssh.so (the service loop, native/ssh/a7ssh.c), libdropbear.so (Dropbear's server),
+Builds liba7ssh.so (the service loop, native/ssh/a7ssh/*.c), libdropbear.so (Dropbear's server),
 libsftpserver.so (OpenSSH's sftp-server), liba7devname.so (native/ssh/devname.c) and libbusybox.so (BusyBox,
 every applet, native/ssh/busybox.config) for the camera into OUTDIR, configuring and compiling out of tree in
 WORKDIR (so the submodules stay untouched). All but liba7devname.so are static ARM executables linked against
@@ -100,7 +100,7 @@ make -j"$jobs" CC="$cc" HOSTCC="$zig cc" AR="$zig ar" STRIP="$(command -v llvm-s
 
 # the service loop
 cd "$work"
-$cc -Os -static -Wall -Werror -o a7ssh "$here/a7ssh.c"
+$cc -Os -static -Wall -Werror -o a7ssh "$here"/a7ssh/*.c
 $zig cc -target arm-linux-gnueabi.2.11 -mcpu=cortex_a5-neon -Os -Wall -Werror -o devname "$here/devname.c" -ldl
 
 # llvm-strip (zig objcopy can't strip these yet)

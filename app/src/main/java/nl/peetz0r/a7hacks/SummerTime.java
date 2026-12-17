@@ -107,7 +107,7 @@ final class SummerTime {
     }
 
     /** The zone as a POSIX TZ string ("CET-1CEST,M3.5.0,M10.5.0/3") for the SSH loop, which gives it to each new
-     *  session as TZ (liba7ssh.so, native/ssh/a7ssh.c): the shell's date, ls and touch -d then go by the camera's
+     *  session as TZ (liba7ssh.so, native/ssh/a7ssh/session.c): the shell's date, ls and touch -d then go by the camera's
      *  time zone, not UTC. In RAM, written anew only when it changes (the rule-less ones, TzData.posix, change at
      *  their transitions); null: none (no timezone in A7HACKS.INI), the file goes. */
     static final java.io.File TZ_FILE = new java.io.File("/mnt/wv_cache/a7hacks-tz");     // /android/mnt/... for root

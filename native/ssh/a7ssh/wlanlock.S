@@ -2,7 +2,7 @@
 @ Each entry loads the original function's address and goes to common, which takes flock(LOCK_EX) on the library
 @ file (the same lock liba7ssh takes around its own bring-up and teardown), calls the original, and drops the lock.
 @ Re-entrant per thread: the owner's tid is kept in the unused word after .bss (startWlan calls initializeWlan itself).
-@ Built into native/ssh/a7ssh.c as bytes: clang -target armv7a-linux-gnueabi -c, llvm-objcopy -O binary --only-section=.text.
+@ Built into native/ssh/a7ssh/sony.c as bytes: clang -target armv7a-linux-gnueabi -c, llvm-objcopy -O binary --only-section=.text.
 	.syntax unified
 	.arm
 	.text

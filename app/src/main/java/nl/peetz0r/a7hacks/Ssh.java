@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The SSH/SFTP service's section of A7HACKS.INI. The service itself (liba7ssh.so --run, native/ssh/a7ssh.c) reads
+ * The SSH/SFTP service's section of A7HACKS.INI. The service itself (liba7ssh.so --run, native/ssh/a7ssh/, the INI in settings.c) reads
  * the whole section; the app only needs "enabled" (the settings' checkbox, and whether the root loop runs) and
  * the section as a whole (a changed one: the loop starts anew, with the new keys and options); the settings
  * screen also shows and sets sftp and shell.

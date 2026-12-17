@@ -14,7 +14,7 @@ every command costs a mode change (each one sends the camera back through its US
   camsh.py pull REMOTE LOCAL     copy a file from the camera
   camsh.py push LOCAL REMOTE     copy a file to the camera (big ones to the SD card: /android/dev is RAM, ~4 MB free)
   camsh.py shot OUT.png          screenshot of the camera's screen as shown: Sony's OSD over the live view (the
-                                 helper's --screenshot into RAM, copied over, removed)
+                                 research binary's --screenshot into RAM, copied over, removed)
   camsh.py shot OSD.png LV.png OUT.png
                                  the same, plus the OSD and the live view each on its own (via the SD card: three
                                  PNGs don't fit in the camera's free RAM)
@@ -49,9 +49,10 @@ def pmca_path():
 SHOT_REMOTE = '/android/dev/a7shot.png'      # /android/dev is tmpfs: RAM
 SHOT = ('chroot /android /system/bin/sh -c "ANDROID_ROOT=/system ANDROID_DATA=/data '
         'LD_LIBRARY_PATH=/system/lib /system/bin/screencap -p /dev/a7shot.png"')
-# the helper's --screenshot: the test copy when there is one (an install removes it, so it's the newer one)
+# --screenshot: the research binary's (a newer one can simply be pushed over it: nothing keeps it open), else the
+# helper's (an install from before liba7research.so existed)
 LIBDIR = '/android/data/lib/nl.peetz0r.a7hacks/lib/'
-HELPER = ('h=%sliba7test.so; [ -x $h ] || h=%sliba7hacks.so; echo "($h)"; $h --screenshot' % (LIBDIR, LIBDIR))
+HELPER = ('h=%sliba7research.so; [ -x $h ] || h=%sliba7hacks.so; echo "($h)"; $h --screenshot' % (LIBDIR, LIBDIR))
 SHOT3_REMOTE = ['/android/storage/sdcard0/A7SHOT_O.PNG', '/android/storage/sdcard0/A7SHOT_L.PNG',
                 '/android/storage/sdcard0/A7SHOT_B.PNG']   # SD card (8.3 names), removed afterwards
 

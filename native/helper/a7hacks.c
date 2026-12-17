@@ -1,8 +1,10 @@
-#include "a7hacks.h"
 /* a7hacks - the root side of Peetz0r's α7-hacks (ILCE-7M2 firmware 4.01 only). Shipped in the app as its "native
  * library" liba7hacks.so, so that Android installs it executable; the app runs it as root.
  *
- * Usage (as root): see usage[] below, or run it with --help.
+ * Usage (as root): see usage[] below, or run it with --help. The research and test modes (--screenshot,
+ * --label-find, --glyph-cache, --android-font, --pic-bench, the memory, register and OSD tests ...) are a binary of
+ * their own, liba7research.so: research.c, built from this directory's files but this one (and this one without
+ * research.c). The app uses none of them.
  *
  * Manual lens EXIF info (--lens-write, --lens-read): the camera fills EXIF LensModel / FocalLength / FNumber /
  * MaxApertureValue from this block when no electronic lens is attached (it is what CameraEx.setExifInfo()
@@ -74,12 +76,16 @@
  * camera's offset from UTC in their times. Status in /android/dev/a7hacks.fs; --fs-restore puts the camera's own back (see "the file
  * system patches" in fs.c).
  *
- * Static, with musl; the app's Gradle build makes it (task buildHelper, into app/build/helper/armeabi) with
- *   zig cc -target arm-linux-musleabi -mcpu=cortex_a5-neon -Os -static -s -o liba7hacks.so *.c
+ * Static, with musl; the app's Gradle build makes both (task buildHelper, into app/build/helper/armeabi) with
+ *   zig cc -target arm-linux-musleabi -mcpu=cortex_a5-neon -Os -static -s -ffunction-sections -fdata-sections \
+ *          -Wl,--gc-sections -o liba7hacks.so  (every .c but research.c)
+ * and the same for liba7research.so (every .c but a7hacks.c); --gc-sections leaves out what a binary doesn't use.
  * musleabi does all floating point in software, so no VFP or NEON instructions (the CPU, a Cortex-A5, has VFPv4
  * with 16 double registers and no NEON; a test with VFP and NEON instructions reset the whole camera, 2026-12-17)
  * (named lib*.so so that Android installs it, executable, with the app's native libraries)
  */
+#include "a7hacks.h"
+
 /* When this helper was built: "yyyy-mm-dd HH:MM:SS", UTC (Gradle's buildHelper passes it). --version prints it; the
  * app runs that (as itself, no root needed) for its info dialog. */
 #ifndef A7_BUILT
@@ -99,57 +105,19 @@ static const char usage[] =
     "  liba7hacks.so --exposure-patcher              run forever: exposure focal length (see the source)\n"
     "  liba7hacks.so --exposure-restore              exposure focal length: put the camera's own back\n"
     "  liba7hacks.so --label-patcher                 run forever: menu label (see the source)\n"
-    "  liba7hacks.so --label-find [--all]            menu label, read only: show where the label is\n"
     "  liba7hacks.so --font-patcher                  run forever: UI font, icon and picture lettering, accent colour,\n"
     "                                                24 hour time, F--, DISP Level, peaking colour (each as switched)\n"
     "  liba7hacks.so --font-restore                  all of those: put the camera's own back (the pictures: at the\n"
     "                                                next start of the camera)\n"
-    "  liba7hacks.so --android-font [--off]          test: Comic in Android's fonts only (Univers, Roboto Bold, the\n"
-    "                                                icons), held until stopped (--off: Sony's back, from flash)\n"
     "  liba7hacks.so --fs-patcher                   run forever: SD card file names in any case, long file names,\n"
     "                                                files' UTC offset\n"
     "  liba7hacks.so --fs-restore                    those three: put the camera's own back\n"
     "  liba7hacks.so --set-clock                     Linux's clock: set it from the camera's own (see the source)\n"
     "  liba7hacks.so --version                       when this helper was built (UTC)\n"
     "  liba7hacks.so --help                          this text\n"
-    "  liba7hacks.so --memory-dump path [--all]      copy the UI's own data to path (for study elsewhere;\n"
-    "                                                --all: and the driver memory it has mapped, RAM pages only)\n"
-    "  liba7hacks.so --memory-changes start len [ms]  which 64 KB blocks of physical memory change (read only)\n"
-    "  liba7hacks.so --reg-read addr n               n 32-bit hardware registers from addr on (read only)\n"
-    "  liba7hacks.so --mem-find hex start len        where a byte string is in physical RAM (read only)\n"
-    "  liba7hacks.so --off-watch path seconds        log what changes around a switch-off (read only)\n"
-    "  liba7hacks.so --off-timing path seconds       display vs power-off log line at a switch-off, ~1 ms (read only)\n"
-    "  liba7hacks.so --gif-bench                     test: time per frame of the shutdown GIF (decode, scale, blend)\n"
-    "  liba7hacks.so --mem-bench                     test: copy speeds into/out of the shown OSD buffer and RAM\n"
-    "  liba7hacks.so --lv-timing ms                  when the live view buffers change and flip (read only)\n"
-    "  liba7hacks.so --ram-watch path secs start:len ...\n"
-    "                                                which words of physical RAM change, and when (read only)\n"
-    "  liba7hacks.so --arm7-sram path                the ARM7 core's 16 KB SRAM to path (read only)\n"
-    "  liba7hacks.so --osd-mark shown|hidden secs    test: a magenta square in the shown/hidden OSD buffer\n"
-    "  liba7hacks.so --toast-test secs [repaint|cached] test: a translucent box in both OSD buffers; how Sony's redraws\n"
-    "                                                treat it (printed), then Sony's pixels back where ours still are;\n"
-    "                                                repaint: put it back every ~1 ms where Sony painted over it;\n"
-    "                                                cached: the same, reading Sony's pixels through the cache\n"
     "  liba7hacks.so --osd-loop                      the loop for our own things on Sony's OSD (A7HACKS.INI osd): the\n"
     "                                                clock; and the shutdown screen (A7HACKS.INI shutdown); status in\n"
     "                                                " ODSTATUS "; SIGTERM: Sony's pixels and call back, end\n"
-    "  liba7hacks.so --clock-test secs               test: the same for secs (at most 600), printing what it did\n"
-    "  liba7hacks.so --osd-probe                     the live view's and OSD's flips for 1 s, and Sony's pixels where\n"
-    "                                                the clock looks for a menu (read only)\n"
-    "  liba7hacks.so --osd-trace secs                test: how Sony redraws its OSD pair (registers, box rows lost),\n"
-    "                                                at ~0.1 ms, at most 5 s; Sony's pixels back at the end\n"
-    "  liba7hacks.so --ui-find hex                   where a byte string is in the UI's own data (read only)\n"
-    "  liba7hacks.so --screenshot [osd.png lv.png] both.png\n"
-    "                                                Sony's own screen as a PNG: its OSD over the live view (LCD or\n"
-    "                                                EVF, as shown); with three names also each on its own\n"
-    "  liba7hacks.so --pic-census                    which of our pictures the UI has unpacked now (read only)\n"
-    "  liba7hacks.so --pic-flash                     read every picture's original from flash and check it (changes nothing)\n"
-    "  liba7hacks.so --pic-bench [HUE]               time the picture patcher on the camera, the switches' way, or with the\n"
-    "                                                accent in HUE (-999 .. 999; changes nothing)\n"
-    "  liba7hacks.so --glyph-cache [--mark-stale | --list] [--all]\n"
-    "                                                UI font: show the UI's glyph cache (--mark-stale: and mark it\n"
-    "                                                stale; --list: and list, with pictures, the glyphs drawn since;\n"
-    "                                                --all: look in every process, not just the UI)\n"
     "\n"
     "The patchers do what /android/dev/a7hacks.on switches on (the app writes it from A7HACKS.INI; no file:\n"
     "all but font and accentcolor; see \"the switches\" in native/helper/switches.c).\n"
@@ -158,12 +126,12 @@ static const char usage[] =
     "is one line on stdout (the lens modes also write it to /android/dev/a7hacks.st); the patchers report to\n"
     "/android/dev/a7hacks.*.\n"
     "\n"
+    "The research and test modes (--screenshot, --glyph-cache, --memory-dump ...) are in liba7research.so: see its\n"
+    "--help.\n"
+    "\n"
     "This help text was written by an LLM\n";
-static int eqn(const char *a, const char *b, int n) { for (int i = 0; i < n; i++) if (a[i] != b[i]) return 0; return 1; }
-int eq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 static int run(int argc, char **argv) {
     const char *o = argc >= 2 ? argv[1] : "";
-    const char *o2 = argc >= 3 ? argv[2] : "";
     if (argc == 2 && (eq(o, "--help") || eq(o, "-h"))) { say(usage); return 0; }
     if (argc == 2 && eq(o, "--version")) { out(built); out(" UTC"); return 0; }
     if (argc == 2 && eq(o, "--exposure-patcher")) return exposure(1);
@@ -171,50 +139,10 @@ static int run(int argc, char **argv) {
     if (argc == 2 && eq(o, "--label-patcher")) return label();
     if (argc == 2 && eq(o, "--font-patcher")) return font(1);
     if (argc == 2 && eq(o, "--font-restore")) return font(0);
-    if (argc == 2 && eq(o, "--android-font")) return afont(1);
-    if (argc == 3 && eq(o, "--android-font") && eq(o2, "--off")) return afont(0);
     if (argc == 2 && eq(o, "--fs-patcher")) return fspatch(1);
     if (argc == 2 && eq(o, "--fs-restore")) return fspatch(0);
     if (argc == 2 && eq(o, "--set-clock")) return setclock();
-    if (eq(o, "--screenshot") && (argc == 3 || argc == 5)) return screenshot(argc, argv);
-    if (argc == 2 && eq(o, "--pic-census")) return census();
-    if (argc == 2 && eq(o, "--pic-bench")) return bench(999);
-    if (argc == 2 && eq(o, "--pic-flash")) return picflash();
-    if (argc == 3 && eq(o, "--pic-bench")) {
-        const char *a = argv[2]; int neg = *a == '-', h = 0, any = 0;
-        for (a += neg; *a >= '0' && *a <= '9' && h < 1000; a++, any = 1) h = h * 10 + *a - '0';
-        if (!any || *a) { out("--pic-bench: a hue, -999 .. 999"); return 1; }
-        return bench(neg ? -h : h);
-    }
-    if (eq(o, "--memory-dump") && (argc == 3 || (argc == 4 && eq(argv[3], "--all")))) return memdump(argv[2], argc == 4);
-    if (eq(o, "--memory-changes") && (argc == 4 || argc == 5)) return memchanges(argv[2], argv[3], argc == 5 ? argv[4] : 0);
-    if (argc == 4 && eq(o, "--reg-read")) return regread(argv[2], argv[3]);
-    if (argc == 4 && eq(o, "--off-watch")) return offwatch(argv[2], argv[3]);
-    if (argc == 4 && eq(o, "--off-timing")) return offtiming(argv[2], argv[3]);
-    if (argc == 2 && eq(o, "--gif-bench")) return gifbench();
-    if (argc == 2 && eq(o, "--mem-bench")) return membench();
-    if (argc == 3 && eq(o, "--lv-timing")) return lvtiming(argv[2]);
-    if (argc >= 5 && eq(o, "--ram-watch")) return ramwatch(argc, argv);
-    if (argc == 3 && eq(o, "--arm7-sram")) return arm7sram(argv[2]);
-    if (argc == 4 && eq(o, "--osd-mark")) return osdmark(argv[2], argv[3]);
-    if (argc == 3 && eq(o, "--osd-trace")) return osdtrace(argv[2]);
-    if (argc == 3 && eq(o, "--clock-test")) return clocktest(argv[2]);
     if (argc == 2 && eq(o, "--osd-loop")) return osdrun(0, 1);
-    if (argc == 2 && eq(o, "--osd-probe")) return osdprobe();
-    if ((argc == 3 || argc == 4) && eq(o, "--toast-test")) return toasttest(argv[2], argc == 4 ? argv[3] : 0);
-    if (argc == 3 && eq(o, "--ui-find")) return uifind(argv[2]);
-    if (argc == 5 && eq(o, "--mem-find")) return memfind(argv[2], argv[3], argv[4]);
-    if (eq(o, "--glyph-cache")) {
-        int mode = 0;
-        for (int i = 2; i < argc; i++) {
-            if (eq(argv[i], "--mark-stale")) mode = 1;
-            else if (eq(argv[i], "--list")) mode = 2;
-            else if (eq(argv[i], "--all")) cacheall = 1;
-            else { out("error usage"); return 1; }
-        }
-        return cacheshow(mode);
-    }
-    if (eq(o, "--label-find") && (argc == 2 || (argc == 3 && eq(o2, "--all")))) return labshow(argc == 3);
     char m = eq(o, "--lens-write") ? 'L' : eq(o, "--lens-read") ? 'R' : 0;
     if (!m || argc < 3) { out("error usage"); return 1; }
     return lens(argc, argv, m);

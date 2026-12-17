@@ -85,3 +85,6 @@ u32 usnow(void) {          /* microseconds, wrapping: only differences count */
     return (u32)ts[0] * 1000000u + (u32)ts[1] / 1000u;
 }
 u32 msclock(int id) { long ts[2] = {0, 0}; sc(SYS_CLOCK_GETTIME, id, (long)ts, 0, 0, 0); return (u32)ts[0] * 1000u + (u32)ts[1] / 1000000u; }
+/* string compares: the first n bytes; whole strings */
+int eqn(const char *a, const char *b, int n) { for (int i = 0; i < n; i++) if (a[i] != b[i]) return 0; return 1; }
+int eq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }

@@ -34,7 +34,9 @@ ARM helper runs in it through qemu-user (Fedora: qemu-user, qemu-user-binfmt). I
 Captures and firmware hold Sony's data: they stay outside the repo (default: ../testdata, ../firmware/nflasha).
 
 Builds: commits with the old entry point (_start_c) with clang -nostdlib (a7hacks.clang in local.properties, else
-clang); later ones with zig cc and musl (a7hacks.zig, ZIG, else zig), as app/build.gradle does.
+clang); later ones with zig cc and musl (a7hacks.zig, ZIG, else zig), as app/build.gradle does. Since research.c
+has a main of its own, each side is two binaries, the helper and liba7research.so; the research cases (RESEARCH)
+run the second (before that, one binary did both).
 
 Usage: run.py [--ref COMMIT] [--new COMMIT] [--case NAME ...] [--list] [--keep] [--capture FILE] [--firmware DIR]
   --list      the cases, with what each runs
@@ -108,12 +110,20 @@ def localprop(name):
 
 
 # ---- builds ----
+# the cases that use the research binary (liba7research.so, research.c) since it has one; before, the helper
+RESEARCH = {"label-find", "label-find-all", "android-font", "glyph-cache", "glyph-cache-list", "pic-census", "pic-bench",
+            "screenshot", "clock-test", "osd-probe", "reg-read", "mem-find", "ui-find", "memory-changes"}
+
+
 def build(src, out, work):
-    """the test helper from a native/ folder"""
+    """the test helper (out) and research binary (out + "-research") from a native/ folder; both one file before
+    the research binary had its own main"""
     helper = os.path.join(src, "helper")
+    two = False
     if os.path.isdir(helper):                   # since the split: native/helper/*.c, each compiled on its own
         files = sorted(f for f in os.listdir(helper) if f.endswith(".c"))
         c = open(os.path.join(helper, "sys.c"), encoding="utf-8", errors="replace").read()
+        two = "int main(" in open(os.path.join(helper, "research.c"), encoding="utf-8", errors="replace").read()
         src = helper
     else:                                       # before: one native/a7hacks.c
         files = ["a7hacks.c"]
@@ -132,9 +142,19 @@ def build(src, out, work):
               ["-o", out] + files
         env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=os.path.join(work, "zig-cache"),
                    ZIG_LOCAL_CACHE_DIR=os.path.join(work, "zig-cache"))
-    r = subprocess.run(cmd, cwd=src, env=env, capture_output=True, text=True)
-    if r.returncode:
-        die("build failed in %s:\n%s" % (src, r.stderr[-3000:]))
+    if not two:
+        r = subprocess.run(cmd, cwd=src, env=env, capture_output=True, text=True)
+        if r.returncode:
+            die("build failed in %s:\n%s" % (src, r.stderr[-3000:]))
+        shutil.copyfile(out, out + "-research")
+        return
+    gc = ["-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]
+    for o, left in ((out, "research.c"), (out + "-research", "a7hacks.c")):
+        k = cmd.index("-o")
+        r = subprocess.run(cmd[:k] + gc + ["-o", o] + [f for f in files if f != left], cwd=src, env=env,
+                           capture_output=True, text=True)
+        if r.returncode:
+            die("build failed in %s:\n%s" % (src, r.stderr[-3000:]))
 
 
 def source(commit, work, name):
@@ -474,8 +494,9 @@ def main():
     print("ref: %s, new: %s; %d cases" % (args.ref, args.new or "the working tree", len(cases)))
     ok = True
     for c in cases:
-        a = run(root, work, ref, c, args.keep)
-        b = run(root, work, new, c, args.keep)
+        x = "-research" if c[0] in RESEARCH else ""
+        a = run(root, work, ref + x, c, args.keep)
+        b = run(root, work, new + x, c, args.keep)
         ok &= compare(c[0], a, b, conf, args.show)
     print("all the same" if ok else "SOME CASES DIFFER")
     return 0 if ok else 1

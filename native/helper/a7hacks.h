@@ -72,6 +72,8 @@ void sayn(u32 v);
 void sayx(u32 v);
 u32 usnow(void);
 u32 msclock(int id);
+int eqn(const char *a, const char *b, int n);
+int eq(const char *a, const char *b);
 
 /* ---- mem.c ---- */
 /* the mappings of one process worth looking through, from /proc/PID/maps */
@@ -406,6 +408,5 @@ int afont(int on);
 int picflash(void);
 
 /* ---- a7hacks.c ---- */
-int eq(const char *a, const char *b);
 
 #endif

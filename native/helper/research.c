@@ -1,4 +1,4 @@
-/* research.c: the research and test modes, not used by the app: memory dumps and watches, register reads, benchmarks,
+/* research.c: liba7research.so, the research and test modes, not used by the app: memory dumps and watches, register reads, benchmarks,
  * OSD and timing tests, --android-font, --pic-census, --pic-bench, --pic-flash, --glyph-cache. */
 #include "a7hacks.h"
 
@@ -1262,4 +1262,115 @@ int picflash(void) {
     out("flash "); outn(ok); out(" originals as Sony made them, "); outn(bad); out(" not, in "); outn((usnow() - t0) / 1000u);
     out(" ms (block size "); outn(pbsz); out(pbdev < 0 ? ", no block device)" : ")");
     return bad ? 1 : 0;
+}
+
+/* ---- liba7research.so: its own main ---- */
+#ifndef A7_BUILT
+#define A7_BUILT "unknown"
+#endif
+static const char rbuilt[] = "a7hacks research tools built " A7_BUILT;
+
+/* --help: the research and test modes (the helper's own modes: liba7hacks.so --help) */
+static const char rusage[] =
+    "Usage (as root): the research and test modes of the α7-hacks helper (the app uses none of them)\n"
+    "  liba7research.so --label-find [--all]         menu label, read only: show where the label is\n"
+    "  liba7research.so --android-font [--off]       test: Comic in Android's fonts only (Univers, Roboto Bold, the\n"
+    "                                                icons), held until stopped (--off: Sony's back, from flash)\n"
+    "  liba7research.so --memory-dump path [--all]   copy the UI's own data to path (for study elsewhere;\n"
+    "                                                --all: and the driver memory it has mapped, RAM pages only)\n"
+    "  liba7research.so --memory-changes start len [ms]  which 64 KB blocks of physical memory change (read only)\n"
+    "  liba7research.so --reg-read addr n            n 32-bit hardware registers from addr on (read only)\n"
+    "  liba7research.so --mem-find hex start len     where a byte string is in physical RAM (read only)\n"
+    "  liba7research.so --off-watch path seconds     log what changes around a switch-off (read only)\n"
+    "  liba7research.so --off-timing path seconds    display vs power-off log line at a switch-off, ~1 ms (read only)\n"
+    "  liba7research.so --gif-bench                  test: time per frame of the shutdown GIF (decode, scale, blend)\n"
+    "  liba7research.so --mem-bench                  test: copy speeds into/out of the shown OSD buffer and RAM\n"
+    "  liba7research.so --lv-timing ms               when the live view buffers change and flip (read only)\n"
+    "  liba7research.so --ram-watch path secs start:len ...\n"
+    "                                                which words of physical RAM change, and when (read only)\n"
+    "  liba7research.so --arm7-sram path             the ARM7 core's 16 KB SRAM to path (read only)\n"
+    "  liba7research.so --osd-mark shown|hidden secs test: a magenta square in the shown/hidden OSD buffer\n"
+    "  liba7research.so --toast-test secs [repaint|cached] test: a translucent box in both OSD buffers; how Sony's redraws\n"
+    "                                                treat it (printed), then Sony's pixels back where ours still are;\n"
+    "                                                repaint: put it back every ~1 ms where Sony painted over it;\n"
+    "                                                cached: the same, reading Sony's pixels through the cache\n"
+    "  liba7research.so --clock-test secs            test: the same for secs (at most 600), printing what it did\n"
+    "  liba7research.so --osd-probe                  the live view's and OSD's flips for 1 s, and Sony's pixels where\n"
+    "                                                the clock looks for a menu (read only)\n"
+    "  liba7research.so --osd-trace secs             test: how Sony redraws its OSD pair (registers, box rows lost),\n"
+    "                                                at ~0.1 ms, at most 5 s; Sony's pixels back at the end\n"
+    "  liba7research.so --ui-find hex                where a byte string is in the UI's own data (read only)\n"
+    "  liba7research.so --screenshot [osd.png lv.png] both.png\n"
+    "                                                Sony's own screen as a PNG: its OSD over the live view (LCD or\n"
+    "                                                EVF, as shown); with three names also each on its own\n"
+    "  liba7research.so --pic-census                 which of our pictures the UI has unpacked now (read only)\n"
+    "  liba7research.so --pic-flash                  read every picture's original from flash and check it (changes nothing)\n"
+    "  liba7research.so --pic-bench [HUE]            time the picture patcher on the camera, the switches' way, or with the\n"
+    "                                                accent in HUE (-999 .. 999; changes nothing)\n"
+    "  liba7research.so --glyph-cache [--mark-stale | --list] [--all]\n"
+    "                                                UI font: show the UI's glyph cache (--mark-stale: and mark it\n"
+    "                                                stale; --list: and list, with pictures, the glyphs drawn since;\n"
+    "                                                --all: look in every process, not just the UI)\n"
+    "  liba7research.so --version                       when this was built (UTC)\n"
+    "  liba7research.so --help                          this text\n"
+    "\n"
+    "Each mode is described in native/helper/: the comment above its code (most in research.c). The answer is\n"
+    "one line on stdout; some modes print more before it.\n"
+    "\n"
+    "This help text was written by an LLM\n";
+static int rrun(int argc, char **argv) {
+    const char *o = argc >= 2 ? argv[1] : "";
+    const char *o2 = argc >= 3 ? argv[2] : "";
+    if (argc == 2 && (eq(o, "--help") || eq(o, "-h"))) { say(rusage); return 0; }
+    if (argc == 2 && eq(o, "--version")) { out(rbuilt); out(" UTC"); return 0; }
+    if (argc == 2 && eq(o, "--android-font")) return afont(1);
+    if (argc == 3 && eq(o, "--android-font") && eq(o2, "--off")) return afont(0);
+    if (eq(o, "--screenshot") && (argc == 3 || argc == 5)) return screenshot(argc, argv);
+    if (argc == 2 && eq(o, "--pic-census")) return census();
+    if (argc == 2 && eq(o, "--pic-bench")) return bench(999);
+    if (argc == 2 && eq(o, "--pic-flash")) return picflash();
+    if (argc == 3 && eq(o, "--pic-bench")) {
+        const char *a = argv[2]; int neg = *a == '-', h = 0, any = 0;
+        for (a += neg; *a >= '0' && *a <= '9' && h < 1000; a++, any = 1) h = h * 10 + *a - '0';
+        if (!any || *a) { out("--pic-bench: a hue, -999 .. 999"); return 1; }
+        return bench(neg ? -h : h);
+    }
+    if (eq(o, "--memory-dump") && (argc == 3 || (argc == 4 && eq(argv[3], "--all")))) return memdump(argv[2], argc == 4);
+    if (eq(o, "--memory-changes") && (argc == 4 || argc == 5)) return memchanges(argv[2], argv[3], argc == 5 ? argv[4] : 0);
+    if (argc == 4 && eq(o, "--reg-read")) return regread(argv[2], argv[3]);
+    if (argc == 4 && eq(o, "--off-watch")) return offwatch(argv[2], argv[3]);
+    if (argc == 4 && eq(o, "--off-timing")) return offtiming(argv[2], argv[3]);
+    if (argc == 2 && eq(o, "--gif-bench")) return gifbench();
+    if (argc == 2 && eq(o, "--mem-bench")) return membench();
+    if (argc == 3 && eq(o, "--lv-timing")) return lvtiming(argv[2]);
+    if (argc >= 5 && eq(o, "--ram-watch")) return ramwatch(argc, argv);
+    if (argc == 3 && eq(o, "--arm7-sram")) return arm7sram(argv[2]);
+    if (argc == 4 && eq(o, "--osd-mark")) return osdmark(argv[2], argv[3]);
+    if (argc == 3 && eq(o, "--osd-trace")) return osdtrace(argv[2]);
+    if (argc == 3 && eq(o, "--clock-test")) return clocktest(argv[2]);
+    if (argc == 2 && eq(o, "--osd-probe")) return osdprobe();
+    if ((argc == 3 || argc == 4) && eq(o, "--toast-test")) return toasttest(argv[2], argc == 4 ? argv[3] : 0);
+    if (argc == 3 && eq(o, "--ui-find")) return uifind(argv[2]);
+    if (argc == 5 && eq(o, "--mem-find")) return memfind(argv[2], argv[3], argv[4]);
+    if (eq(o, "--glyph-cache")) {
+        int mode = 0;
+        for (int i = 2; i < argc; i++) {
+            if (eq(argv[i], "--mark-stale")) mode = 1;
+            else if (eq(argv[i], "--list")) mode = 2;
+            else if (eq(argv[i], "--all")) cacheall = 1;
+            else { out("error usage"); return 1; }
+        }
+        return cacheshow(mode);
+    }
+    if (eq(o, "--label-find") && (argc == 2 || (argc == 3 && eq(o2, "--all")))) return labshow(argc == 3);
+    out("error usage"); return 1;
+}
+/* prints the answer line (none after --help) */
+int main(int argc, char **argv) {
+    int code = rrun(argc, argv);
+    if (mlen == 11 && eqn(msg, "error usage", 11)) out(" (see --help)");
+    if (argc == 2 && (eq(argv[1], "--help") || eq(argv[1], "-h"))) return code;
+    msg[mlen++] = '\n';
+    sc(SYS_WRITE, 1, (long)msg, mlen, 0, 0);
+    return code;
 }

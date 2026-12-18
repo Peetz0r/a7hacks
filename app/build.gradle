@@ -7,6 +7,28 @@ static String utcNow() {
     java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).format(java.time.format.DateTimeFormatter.ofPattern('yyyy-MM-dd HH:mm:ss'))
 }
 
+// The first group of the first line in a submodule file that matches, or "unknown" (a submodule not checked out:
+// buildSsh stops the build then anyway)
+String sourceVersion(String path, String regex) {
+    def f = rootProject.file('native/' + path)
+    if (!f.exists()) return 'unknown'
+    def m = f.text =~ regex
+    m.find() ? m.group(1) : 'unknown'
+}
+// "2026.94", from DROPBEAR_VERSION
+String dropbearVersion() { sourceVersion('dropbear/src/sysoptions.h', /(?m)^#define DROPBEAR_VERSION "([^"]+)"/) }
+// "10.6p1", from SSH_VERSION ("OpenSSH_10.6") and SSH_PORTABLE ("p1")
+String opensshVersion() {
+    sourceVersion('openssh-portable/version.h', /(?m)^#define SSH_VERSION\s+"OpenSSH_([^"]+)"/) +
+        sourceVersion('openssh-portable/version.h', /(?m)^#define SSH_PORTABLE\s+"([^"]*)"/).replace('unknown', '')
+}
+// "1.38.0", from the Makefile's VERSION, PATCHLEVEL and SUBLEVEL
+String busyboxVersion() {
+    ['VERSION', 'PATCHLEVEL', 'SUBLEVEL'].collect {
+        sourceVersion('busybox/Makefile', /(?m)^/ + it + /\s*=\s*(\d+)/)
+    }.join('.').replaceAll(/.*unknown.*/, 'unknown')
+}
+
 android {
     namespace 'nl.peetz0r.a7hacks'
     compileSdk 37
@@ -20,6 +42,10 @@ android {
         versionName '1.0'
         // when the app was built, in UTC (yyyy-MM-dd HH:mm:ss); the info dialog shows it in local time
         buildConfigField 'String', 'BUILT', '"' + utcNow() + '"'
+        // the versions of the SSH service's parts, from their submodules' sources, for the info dialog
+        buildConfigField 'String', 'DROPBEAR', '"' + dropbearVersion() + '"'
+        buildConfigField 'String', 'OPENSSH', '"' + opensshVersion() + '"'
+        buildConfigField 'String', 'BUSYBOX', '"' + busyboxVersion() + '"'
     }
 
     buildFeatures {

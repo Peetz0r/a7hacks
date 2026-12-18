@@ -5,8 +5,12 @@ import android.app.AlertDialog;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Paint;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewTreeObserver;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -26,14 +30,16 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** The info dialog: when the app and the helper were built (stored in UTC, shown in the camera's local time, the
- *  zone AppLog.setZone took from the camera's clock), the tzdata the summer time switch uses, and where the
- *  project lives. */
+ *  zone AppLog.setZone took from the camera's clock), the tzdata the summer time switch uses, the versions of
+ *  the SSH service's Dropbear, sftp-server and BusyBox, and where the project lives. */
 final class About {
     private static final int LINK = 0xFF33B5E5;     // Holo blue (android.R.color.holo_blue_light), as a link
     private static final Pattern VERSION = Pattern.compile("built (\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d) UTC");
     private static final String PATTERN = "yyyy-MM-dd HH:mm:ss";
+    private static final String SHOWN = "yyyy-MM-dd HH:mm";      // as shown: no seconds (room in the dialog)
     private static final int MODULE = 3;            // px per QR module
     private static final int QUIET = 2;             // white modules around it
+    private static final int TZ_POLL = 500;         // ms, see show()
     private static volatile String helperBuilt;     // UTC, once found ("unknown" if not)
 
     private About() {}
@@ -56,8 +62,12 @@ final class About {
             }.start();
         }
 
-        String tz = SummerTime.inUse;      // the summer time switch's tzdata, once read
-        row(table, "tzdata", tz != null ? tz : "...");
+        String tz = SummerTime.inUse;      // the summer time switch's tzdata, once read (null: not yet, see below)
+        final TextView tzRow = row(table, "tzdata", tz != null ? tz : "...");
+        // the SSH service's parts: their versions as built (app/build.gradle reads them from the submodules)
+        row(table, "Dropbear", BuildConfig.DROPBEAR);
+        row(table, "sftp-server", "OpenSSH " + BuildConfig.OPENSSH);    // only that one program of OpenSSH's
+        row(table, "BusyBox", BuildConfig.BUSYBOX);
 
         TextView link = new TextView(a);    // not clickable (no browser on the camera), but it looks like a link
         link.setText("peetz0r.nl/a7hacks");
@@ -65,7 +75,7 @@ final class About {
         link.setTextColor(LINK);
         link.setPaintFlags(link.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
         Fonts.comic(link, false);
-        link.setPadding(0, 16, 0, 0);
+        link.setSingleLine(true);
 
         // our own OK, not the dialog's: on the camera that one comes out lower than its background image (a
         // nine-patch) needs, which then gets drawn with its edges through the middle. Like the restart button
@@ -80,28 +90,30 @@ final class About {
         // (4 bits per colour) shows as a darker rectangle around the text. Onto an empty layer, then blended as a
         // whole, it comes out even.
         ok.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+
+        // two columns: the times and versions at the left; the QR code, the link and OK under each other at the
+        // right (one row each for the link and OK under the table pushed OK off the bottom of the camera's screen)
+        LinearLayout right = new LinearLayout(a);
+        right.setOrientation(LinearLayout.VERTICAL);
+        right.setGravity(Gravity.CENTER_HORIZONTAL);
+        right.addView(qr(a));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = 8;
+        right.addView(link, lp);
         LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT);
-        op.gravity = Gravity.CENTER_HORIZONTAL;
         op.topMargin = 16;
-
-        LinearLayout text = new LinearLayout(a);
-        text.setOrientation(LinearLayout.VERTICAL);
-        text.addView(table);
-        text.addView(link);
-        LinearLayout top = new LinearLayout(a);     // the times and the link, the QR code at their right
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        top.addView(text);
-        LinearLayout.LayoutParams qp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT);
-        qp.leftMargin = 64;
-        top.addView(qr(a), qp);
+        right.addView(ok, op);
 
         LinearLayout box = new LinearLayout(a);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(24, 16, 24, 16);
-        box.addView(top);
-        box.addView(ok, op);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setPadding(20, 16, 20, 16);
+        box.addView(table);
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT);
+        rp.leftMargin = 24;         // the gap between the columns: small, so that the link fits at the full screen width
+        box.addView(right, rp);
 
         final AlertDialog d = new AlertDialog.Builder(a)
             .setIcon(R.drawable.ic_launcher)
@@ -113,7 +125,39 @@ final class About {
         });
         Navigation.keys(a, d);
         d.show();
+        // as wide as its content (at most the screen), not Holo's ~530 px of the camera's 640: the two columns need
+        // more with the link on one line. Measured here, as neither a fixed 620 px (cut off the link's last letters)
+        // nor WRAP_CONTENT does it: Android 4.x measures a WRAP_CONTENT dialog at a preferred width, then halfway to
+        // the screen's, and a single-line TextView never says that's too narrow. After the first layout: what the
+        // dialog's frame adds around our box, plus the box's own width, unconstrained.
+        final View decor = d.getWindow().getDecorView();
+        final LinearLayout content = box;
+        decor.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
+            public void onGlobalLayout() {
+                if (content.getWidth() == 0) return;            // not laid out yet
+                decor.getViewTreeObserver().removeGlobalOnLayoutListener(this);
+                content.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+                int frame = decor.getWidth() - content.getWidth();
+                int want = Math.min(content.getMeasuredWidth() + frame, a.getResources().getDisplayMetrics().widthPixels);
+                if (want != decor.getWidth())
+                    d.getWindow().setLayout(want, WindowManager.LayoutParams.WRAP_CONTENT);
+            }
+        });
         ok.requestFocus();
+
+        // the tzdata not read yet: the summer time worker (StartService) reads it on its own schedule, so look
+        // again every TZ_POLL ms while the dialog is open, until it's there
+        if (tz == null) {
+            final Handler h = new Handler(Looper.getMainLooper());
+            h.postDelayed(new Runnable() {
+                public void run() {
+                    if (!d.isShowing()) return;
+                    String now = SummerTime.inUse;
+                    if (now != null) tzRow.setText(now);
+                    else h.postDelayed(this, TZ_POLL);
+                }
+            }, TZ_POLL);
+        }
     }
 
     /** the link as a QR code: res/drawable-nodpi/qr.png has one pixel per module (made with
@@ -127,6 +171,10 @@ final class About {
         v.setImageBitmap(Bitmap.createScaledBitmap(b, b.getWidth() * MODULE, b.getHeight() * MODULE, false));
         v.setBackgroundColor(0xFFFFFFFF);
         v.setPadding(QUIET * MODULE, QUIET * MODULE, QUIET * MODULE, QUIET * MODULE);
+        // exactly the code and its quiet zone: in the right column it was otherwise stretched to the column's width,
+        // and the white background with it
+        int quiet = 2 * QUIET * MODULE;
+        v.setLayoutParams(new LinearLayout.LayoutParams(b.getWidth() * MODULE + quiet, b.getHeight() * MODULE + quiet));
         return v;
     }
 
@@ -146,14 +194,14 @@ final class About {
         return v;
     }
 
-    /** a time in UTC ("yyyy-MM-dd HH:mm:ss") in local time, in the same notation; anything else as it is */
+    /** a time in UTC ("yyyy-MM-dd HH:mm:ss") in local time, without the seconds; anything else as it is */
     static String local(String utc) {
         SimpleDateFormat in = new SimpleDateFormat(PATTERN, Locale.US);
         in.setTimeZone(TimeZone.getTimeZone("UTC"));
         in.setLenient(false);
         try {
             Date t = in.parse(utc);
-            SimpleDateFormat out = new SimpleDateFormat(PATTERN, Locale.US);
+            SimpleDateFormat out = new SimpleDateFormat(SHOWN, Locale.US);
             out.setTimeZone(TimeZone.getDefault());
             return out.format(t);
         } catch (ParseException e) {

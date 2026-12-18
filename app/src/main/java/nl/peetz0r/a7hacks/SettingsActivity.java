@@ -83,7 +83,7 @@ public class SettingsActivity extends Activity {
     private SeekBar shutdownBar;         // the shutdown screen's time, below its checkbox (progress = quarters past 0.5 s)
     private int shutdownMs;              // A7HACKS.INI's, until the slider moves (it may be past the slider's end)
     private ImageView peakSquare;        // the colour peaking gets, at the end of its line
-    private boolean peakShown;           // the picker put a colour on the camera (put A7HACKS.INI's back without Apply)
+    private boolean peakShown;           // the picker put a colour on the camera (put A7HACKS.INI's back: onDestroy)
     private boolean applied;             // Apply wrote A7HACKS.INI (the service hands its colour to the helper)
     private final TreeMap<String, List<String>> zones = new TreeMap<String, List<String>>();   // area -> places
     private boolean zonesRead;           // the names are in (before: Apply leaves the timezone as it is)
@@ -667,13 +667,15 @@ public class SettingsActivity extends Activity {
         }
     }
 
-    /** Closed without Apply after the picker showed a colour: the camera gets A7HACKS.INI's back (as read last). */
+    /** Closed without Apply after the picker showed a colour: the camera gets A7HACKS.INI's back (as read last; the
+     *  picker's own Apply keeps it up to date). Here and not in finish(): a camera key (the shutter half-press, say)
+     *  has Sony's launcher close our screens, which doesn't go through finish(). */
     @Override
-    public void finish() {
+    protected void onDestroy() {
         final Switches s = StartService.switches;
         if (peakShown && !applied && s != null)
             new Thread() { public void run() { PeakingColor.apply(s); } }.start();    // a root command: not here
-        super.finish();
+        super.onDestroy();
     }
 
     private void apply() {

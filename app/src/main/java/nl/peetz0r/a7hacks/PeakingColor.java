@@ -15,6 +15,7 @@ import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.ImageButton;
@@ -34,8 +35,8 @@ import java.util.Locale;
  * Y, Cb, Cr as the camera's display uses them (BT.601, 16..235). The colour is A7HACKS.INI's (peaking = RRGGBB, or
  * accent: the accent colour's; see Switches); peaking off: no file, Sony's Yellow. The file is written each time A7HACKS.INI has been read (it
  * doesn't survive a reboot) and, while the settings' picker is open, as it moves: the helper shows a new colour on
- * the camera at once when Custom is the one in use. The settings put back the one A7HACKS.INI has when they close
- * without Apply.
+ * the camera at once when Custom is the one in use. The picker's Apply writes it into A7HACKS.INI too
+ * (SettingsActivity.savePeak), its Cancel puts the one before back.
  */
 final class PeakingColor {
     private static final int FOCUS = 0xFF33B5E5;        // Holo blue (holo_blue_light): the focused slider's name
@@ -145,9 +146,9 @@ final class PeakingColor {
     interface Done { void done(int rgb); }
 
     /** The picker, starting at before (RGB, the one the camera shows now): hue, saturation and brightness on sliders
-     *  (left and right move them), a row of ready colours, and the colour itself with its RGB value. OK hands the
-     *  colour to done (on the main thread; A7HACKS.INI gets it at the settings' Apply); Cancel (or Back) puts the one
-     *  before back on the camera. */
+     *  (left and right move them, and wheel 2), a row of ready colours, and the colour itself with its RGB value.
+     *  Apply hands the colour to done (on the main thread), which writes it into A7HACKS.INI; Cancel (or MENU) puts
+     *  the one before back on the camera. */
     static void pick(final Activity a, int beforeRgb, final Done done) {
         final int before = beforeRgb | 0xFF000000;
         final Writer writer = new Writer(null);     // the first colour written too (the file may say another)
@@ -248,7 +249,7 @@ final class PeakingColor {
         }
 
         Button cancel = button(a, "Cancel");
-        Button ok = button(a, "OK");
+        final Button ok = button(a, "Apply");
         LinearLayout buttons = new LinearLayout(a);
         buttons.setGravity(Gravity.CENTER_HORIZONTAL);
         buttons.addView(cancel);
@@ -294,7 +295,23 @@ final class PeakingColor {
                 if (!kept[0]) writer.show(Integer.valueOf(before));   // Cancel, Back: the one from before
             }
         });
-        Navigation.keys(a, d);           // MENU: as Cancel (the dismiss listener puts the one from before back)
+        // MENU: as Cancel (the dismiss listener puts the one from before back). The control wheels and C1 as in the
+        // settings (SettingsActivity.dispatchKeyEvent): wheel 1 the next or the one before, round (the sliders, the
+        // ready colours, Cancel, Apply), wheel 2 the slider there a step (at its end it stays), wheel 3 nothing, C1
+        // to Apply (without applying). Clockwise is down and on.
+        final LinearLayout keysIn = box;
+        Navigation.keys(a, d, new DialogInterface.OnKeyListener() {
+            public boolean onKey(DialogInterface di, int keyCode, KeyEvent e) {
+                int w = Navigation.wheel(e.getScanCode());
+                if (w == 0 && e.getScanCode() != Navigation.C1) return false;
+                if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
+                View cur = d.getCurrentFocus();
+                if (e.getScanCode() == Navigation.C1) ok.requestFocus();
+                else if (Math.abs(w) == 1) Navigation.ring(keysIn, cur, w > 0 ? 1 : -1);
+                else if (Math.abs(w) == 2 && cur instanceof SeekBar) Navigation.nudge(cur, w > 0 ? 1 : -1);
+                return true;
+            }
+        });
         update.run();
         d.show();
         bars[0].requestFocus();

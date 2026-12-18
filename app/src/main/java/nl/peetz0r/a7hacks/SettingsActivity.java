@@ -43,7 +43,7 @@ import java.util.TreeMap;
 
 /**
  * The settings: A7HACKS.INI's switches as checkboxes (the accent colour with its hue on a slider below it, focus
- * peaking with its colour picker) and its
+ * peaking with its colour picker, whose own Apply writes its colour at once: savePeak) and its
  * timezone as two lists (area, then place). Apply writes
  * them into A7HACKS.INI (IniFile: only the values in [config] change, comments and lenses stay) and restarts the loops
  * (StartService.restart), which reads it again. The file is written by root (the camera's SD card layer, under the
@@ -243,7 +243,7 @@ public class SettingsActivity extends Activity {
     /** below "Custom focus peaking color": a button that opens the picker, "Use accent color" (then the accent
      *  colour as the slider below says, and no picker), and at the end of the line a square in the colour peaking
      *  gets, like the accent colour's; only while the checkbox is on. The picker's colour shows on the camera as it
-     *  moves; A7HACKS.INI gets it at Apply, like the rest (closing without Apply puts A7HACKS.INI's back: finish). */
+     *  moves; its Apply writes it into A7HACKS.INI at once (savePeak), its Cancel puts the one before back. */
     private View peakingRow(Switches sw) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -261,6 +261,7 @@ public class SettingsActivity extends Activity {
                     public void done(int rgb) {
                         peak = rgb & 0xFFFFFF;
                         showPeak();
+                        savePeak(peak);
                     }
                 });
             }
@@ -285,6 +286,41 @@ public class SettingsActivity extends Activity {
         row.addView(peakSquare);
         showPeak();
         return row;
+    }
+
+    /** The picker's Apply: its colour into A7HACKS.INI at once ("peaking = RRGGBB"), the rest of the file as it is
+     *  (the page's other changes wait for the page's own Apply). Peaking off in the file: the loops start anew, as at
+     *  Apply, so they take it (its label, its colour); on: the helper has the colour already (the picker wrote it). */
+    private void savePeak(final int rgb) {
+        final String before = text;
+        new Thread() {
+            public void run() {
+                Map<String, String> options = before != null ? LensProfiles.parseOptions(before) : null;
+                Switches file = options != null
+                    ? Switches.from(options, new Switches.Log() { public void log(String line) { } }) : Switches.defaults();
+                String tz = options != null ? options.get("timezone") : null;
+                boolean wasOn = file.get(Switches.PEAKING);
+                file.set(Switches.PEAKING, true);
+                file.setPeak(rgb);
+                file.setPeakAccent(false);
+                final String ini = IniFile.withConfig(before, file, tz == null || tz.equalsIgnoreCase("off") ? null : tz);
+                final String error = write(ini, file.get(Switches.FS));
+                if (error == null) {
+                    Switches s = StartService.switches;
+                    if (s != null) { s.setPeak(rgb); s.setPeakAccent(false); }      // (closing: nothing to put back)
+                    if (!wasOn) StartService.restart(SettingsActivity.this);
+                }
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (error == null) { text = ini; peakShown = false; return; }
+                        AlertDialog d = new AlertDialog.Builder(SettingsActivity.this).setTitle("Custom focus peaking color")
+                            .setMessage(error).setPositiveButton(android.R.string.ok, null).create();
+                        Navigation.keys(SettingsActivity.this, d);
+                        d.show();
+                    }
+                });
+            }
+        }.start();
     }
 
     /** peaking's line as its checkboxes say: the picker only for its own colour, the square in the colour it gets
@@ -823,9 +859,7 @@ public class SettingsActivity extends Activity {
     private void change(View v, int dir) {
         if (v == null || !v.isEnabled()) return;
         if (v instanceof SeekBar) {
-            int k = dir > 0 ? KeyEvent.KEYCODE_DPAD_RIGHT : KeyEvent.KEYCODE_DPAD_LEFT;
-            v.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, k));
-            v.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, k));
+            Navigation.nudge(v, dir);
             return;
         }
         for (Picker p : pickers)

@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.view.KeyEvent;
 import android.view.View;
 
+import java.util.ArrayList;
+
 /**
  * The camera's keys, the same on every screen: MENU goes back one step (a dialog or drop-down list closes, the
  * settings go back to the main screen, the main screen leaves the app), the shutter half-press goes straight to
@@ -88,6 +90,34 @@ public class Navigation {
                 return closeOn(a, keyCode, event, new Runnable() { public void run() { d.dismiss(); } });
             }
         });
+    }
+
+    /** The same, with FIRST in front: the keys it takes (true) go no further */
+    static void keys(final Activity a, final Dialog d, final DialogInterface.OnKeyListener first) {
+        d.setOnKeyListener(new DialogInterface.OnKeyListener() {
+            public boolean onKey(DialogInterface di, int keyCode, KeyEvent event) {
+                return first.onKey(di, keyCode, event)
+                    || closeOn(a, keyCode, event, new Runnable() { public void run() { d.dismiss(); } });
+            }
+        });
+    }
+
+    /** wheel 2 on a slider: a step (DIR 1 up, -1 down), as right and left do, but at its end it stays (never on to
+     *  another view) */
+    static void nudge(View slider, int dir) {
+        int k = dir > 0 ? KeyEvent.KEYCODE_DPAD_RIGHT : KeyEvent.KEYCODE_DPAD_LEFT;
+        slider.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, k));
+        slider.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, k));
+    }
+
+    /** wheel 1: the next view in ROOT that can take the focus now (DIR 1) or the one before (-1), after CUR, in a ring
+     *  (top down, left to right in a row); never changes anything */
+    static void ring(View root, View cur, int dir) {
+        ArrayList<View> r = new ArrayList<View>();
+        for (View v : root.getFocusables(View.FOCUS_FORWARD)) if (v.isEnabled() && v.isShown()) r.add(v);
+        if (r.isEmpty()) return;
+        int i = r.indexOf(cur), n = r.size();
+        r.get(i < 0 ? (dir > 0 ? 0 : n - 1) : ((i + dir) % n + n) % n).requestFocus();
     }
 
     /** The same for a view that has the keys of something else that closes (a drop-down list): close runs on MENU and

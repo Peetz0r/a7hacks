@@ -38,25 +38,19 @@ static const u8 sdcave[88] = {
     0x00, 0x00, 0x00, 0x00, 0x80, 0x96, 0x98, 0x00, 0x80, 0x03, 0x00, 0x00, 0x0c, 0xd1, 0x11, 0x00};
 /* the picture (SDPIC, mapped): one 640 x 480 RGBA4444 frame (SHUTDOWN.PNG), or SHUTDOWN.GIF itself, decoded here
  * frame by frame when each is due (all its frames made beforehand took 24 MB of RAM for 40 of them: tmpfs can't be
- * paged out, the camera's code was, and its UI got slow, 2026-12-16). sdms: each frame's time (ms), sdloop the
- * whole loop's; sdcur: the frame in the OSD now (640 x 480 RGBA4444, two pixels a word), sdcuri its number */
+ * paged out, the camera's code was, and its UI got slow, 2026-12-16). sdf.ms: each frame's time (ms), sd.loop the
+ * whole loop's; sd.cur: the frame in the OSD now (640 x 480 RGBA4444, two pixels a word), sd.curi its number */
 static const u32 *sdfr;
-u32 sdn;
-u32 sdms[SDMAXFR];
-u32 sdloop;
-const u32 *sdcur;
-int sdcuri = -1;
-int sdgif;                                 /* SDPIC holds a GIF */
-int sdfd = -1;                             /* the UI's /proc/PID/mem while ours is in */
-u32 sdbase;
+struct sdstate sd = {.curi = -1, .fd = -1};
+struct sdframes sdf;
 static u32 sdcode;
 static u32 sdcodeend;
 static int sddata;
-/* N bytes at A in the UI's memory (sdfd), read or written; 0 done */
+/* N bytes at A in the UI's memory (sd.fd), read or written; 0 done */
 int sdrw(u32 a, void *b, int n, int wr) {
     unsigned long long res;
-    if (sc(SYS_LLSEEK, sdfd, 0, (long)a, (long)&res, 0) < 0) return -1;
-    return sc(wr ? SYS_WRITE : SYS_READ, sdfd, (long)b, n, 0, 0) == n ? 0 : -1;
+    if (sc(SYS_LLSEEK, sd.fd, 0, (long)a, (long)&res, 0) < 0) return -1;
+    return sc(wr ? SYS_WRITE : SYS_READ, sd.fd, (long)b, n, 0, 0) == n ? 0 : -1;
 }
 /* libObj.so's code mapping in the UI (the first executable one) and whether SD_DATA is in a writable one */
 static void sdline(const struct mapline *m) {
@@ -85,19 +79,19 @@ int sdload(void) {
     u32 sum = 0; const volatile u8 *b = (const volatile u8 *)mp;   /* every page there: read through once */
     for (long i = 0; i < size; i += 4096) sum += b[i];
     (void)sum;
-    sdgif = m[3] == 'G';
-    if (!sdgif) { sdfr = (const u32 *)(mp + 4); sdn = 1; sdms[0] = sdloop = 1000; sdcur = sdfr; sdcuri = 0; return 1; }
-    gd = (const u8 *)(mp + 4); gn = (u32)size - 4;
+    sd.gif = m[3] == 'G';
+    if (!sd.gif) { sdfr = (const u32 *)(mp + 4); sd.n = 1; sdf.ms[0] = sd.loop = 1000; sd.cur = sdfr; sd.curi = 0; return 1; }
+    gif.d = (const u8 *)(mp + 4); gif.n = (u32)size - 4;
     return gscan();
 }
-/* frame I into sdcur (a GIF: decoded on from the one shown, from the start when it went round) */
+/* frame I into sd.cur (a GIF: decoded on from the one shown, from the start when it went round) */
 void sdgo(int i) {
-    if (!sdgif) return;
-    if (sdcuri < 0 || i < sdcuri) { greset(); sdcuri = -1; }
-    while (sdcuri < i) { if (!gstep()) break; sdcuri++; }
-    if (sdcuri < 0) sdcuri = 0;
-    if (gdirect) sdcur = sdcvw;                  /* the picture is the frame */
-    else { grender(); sdcur = sdraw; }
+    if (!sd.gif) return;
+    if (sd.curi < 0 || i < sd.curi) { greset(); sd.curi = -1; }
+    while (sd.curi < i) { if (!gstep()) break; sd.curi++; }
+    if (sd.curi < 0) sd.curi = 0;
+    if (gif.direct) sd.cur = gif.cvw;                  /* the picture is the frame */
+    else { grender(); sd.cur = gif.raw; }
 }
 /* ours in, in UI process PID: "ready", "nopicture" (nothing written), or "error-WHAT" (nothing written, or only
  * what was ours already) */
@@ -105,13 +99,13 @@ const char *sdin(int pid) {
     if (!sdload()) return "nopicture";
     if (sdmaps(pid) < 0 || !sdcode || sdcodeend < sdcode + SD_CAVE + sizeof sdcave || !sddata) return "error-maps";
     char path[40]; procpath(path, pid, "mem");
-    sdfd = sc(SYS_OPEN, (long)path, 2 /* O_RDWR */, 0, 0, 0);
-    if (sdfd < 0) return "error-mem";
-    sdbase = sdcode;
+    sd.fd = sc(SYS_OPEN, (long)path, 2 /* O_RDWR */, 0, 0, 0);
+    if (sd.fd < 0) return "error-mem";
+    sd.base = sdcode;
     static u8 f[SD_FUNCN]; u8 g[32], c[sizeof sdcave];
     const char *e = 0;
     int ours = 0, in = 0;
-    if (sdrw(sdbase + SD_FUNC, f, SD_FUNCN, 0) || sdrw(sdbase + SD_ORIG, g, 32, 0) || sdrw(sdbase + SD_CAVE, c, sizeof c, 0)) e = "error-read";
+    if (sdrw(sd.base + SD_FUNC, f, SD_FUNCN, 0) || sdrw(sd.base + SD_ORIG, g, 32, 0) || sdrw(sd.base + SD_CAVE, c, sizeof c, 0)) e = "error-read";
     if (!e) {
         u8 *site = f + (SD_SITE - SD_FUNC);
         ours = same(site, sdour, 4);
@@ -122,35 +116,33 @@ const char *sdin(int pid) {
         if (!e && !in && (ours || fnv(c, sizeof c) != SD_FNVCAVE)) e = "error-cave";
     }
     u32 z[2] = {0, 0};
-    if (!e && !in && (sdrw(sdbase + SD_CAVE, (void *)sdcave, sizeof sdcave, 1) || sdrw(sdbase + SD_CAVE, c, sizeof c, 0) || !same(c, sdcave, sizeof c))) e = "error-write";
-    if (!e && sdrw(sdbase + SD_DATA, z, 8, 1)) e = "error-write";
+    if (!e && !in && (sdrw(sd.base + SD_CAVE, (void *)sdcave, sizeof sdcave, 1) || sdrw(sd.base + SD_CAVE, c, sizeof c, 0) || !same(c, sdcave, sizeof c))) e = "error-write";
+    if (!e && sdrw(sd.base + SD_DATA, z, 8, 1)) e = "error-write";
     u8 b[4];
-    if (!e && !ours && (sdrw(sdbase + SD_SITE, (void *)sdour, 4, 1) || sdrw(sdbase + SD_SITE, b, 4, 0) || !same(b, sdour, 4))) e = "error-write";
-    if (e) { sc(SYS_CLOSE, sdfd, 0, 0, 0, 0); sdfd = -1; return e; }
+    if (!e && !ours && (sdrw(sd.base + SD_SITE, (void *)sdour, 4, 1) || sdrw(sd.base + SD_SITE, b, 4, 0) || !same(b, sdour, 4))) e = "error-write";
+    if (e) { sc(SYS_CLOSE, sd.fd, 0, 0, 0, 0); sd.fd = -1; return e; }
     return "ready";
 }
 /* Sony's call back (the cave stays: unused) */
 void sdout(void) {
-    if (sdfd < 0) return;
+    if (sd.fd < 0) return;
     u8 b[4];
-    if (sdrw(sdbase + SD_SITE, b, 4, 0) == 0 && same(b, sdour, 4)) sdrw(sdbase + SD_SITE, (void *)sdbl, 4, 1);
-    sc(SYS_CLOSE, sdfd, 0, 0, 0, 0);
-    sdfd = -1;
+    if (sdrw(sd.base + SD_SITE, b, 4, 0) == 0 && same(b, sdour, 4)) sdrw(sd.base + SD_SITE, (void *)sdbl, 4, 1);
+    sc(SYS_CLOSE, sd.fd, 0, 0, 0, 0);
+    sd.fd = -1;
 }
-/* where the picture isn't opaque it goes over Sony's OSD as it was when the hold began (sdsnap; Sony's UI doesn't
- * draw during the hold): sdcomp, the frame as painted */
-u32 sdsnap[OSDW * OSDH / 2];
-u32 sdcomp[OSDW * OSDH / 2];
+/* where the picture isn't opaque it goes over Sony's OSD as it was when the hold began (sdf.snap; Sony's UI doesn't
+ * draw during the hold): sdf.comp, the frame as painted */
 void sdcompose(void) {
     for (u32 i = 0; i < OSDW * OSDH / 2; i++) {
-        u32 w = sdcur[i];
-        if ((w & 0x000f000fu) == 0x000f000fu) { sdcomp[i] = w; continue; }       /* both opaque: as is */
+        u32 w = sd.cur[i];
+        if ((w & 0x000f000fu) == 0x000f000fu) { sdf.comp[i] = w; continue; }       /* both opaque: as is */
         u32 n = 0;
         for (int h = 0; h < 32; h += 16) {
-            u16 f = (u16)(w >> h), d = (u16)(sdsnap[i] >> h);
+            u16 f = (u16)(w >> h), d = (u16)(sdf.snap[i] >> h);
             n |= (u32)((f & 15) == 15 ? f : !(f & 15) ? d : overf(f, d)) << h;
         }
-        sdcomp[i] = n;
+        sdf.comp[i] = n;
     }
 }
 void cpw(volatile u32 *d, const volatile u32 *s, u32 n) { for (u32 i = 0; i < n; i++) d[i] = s[i]; }
@@ -162,7 +154,7 @@ void cpb(volatile u32 *d, const volatile u32 *s, u32 n) {    /* n: a multiple of
  * for Sony's made the two repaint each other in turn: the clock flickered) */
 int sddamaged(const volatile u16 *ob) {
     const volatile u32 *o = (const volatile u32 *)ob;
-    for (u32 i = 160 * OSDW / 2; i < 320 * OSDW / 2; i += 797) if (o[i] != sdcomp[i]) return 1;
+    for (u32 i = 160 * OSDW / 2; i < 320 * OSDW / 2; i += 797) if (o[i] != sdf.comp[i]) return 1;
     return 0;
 }
 static const u32 sdzero[OSDW / 2];
@@ -171,40 +163,37 @@ void sdclear(volatile u16 *ob) { volatile u32 *o = (volatile u32 *)ob; for (u32 
 /* ---- the shutdown screen's decoder thread ----
  * A GIF frame costs ~42 ms to decode and ~15-35 ms to blend and paint (in live view, 2026-12-16): one after the other
  * that's ~13 fps. So a thread of ours (on another of the 4 cores) decodes, always one frame ahead, and hands each
- * frame over in sdslot; the loop blends and paints it meanwhile. sdq: the frame waiting there (-1: none; the loop
+ * frame over in sdf.slot; the loop blends and paints it meanwhile. sdq: the frame waiting there (-1: none; the loop
  * takes it and sets -1), sdqg the generation it belongs to (a reset at the end of a hold: the thread starts again
  * at frame 0, which is ready long before the next switch-off). The thread waits on a futex (sdqseq) when there is
  * nothing to do. */
 #define SYS_CLONE 120
 #define SYS_FUTEX 240
-u32 sdslot[OSDW * OSDH / 2];
 static volatile int sdq = -1;
 static volatile int sdqquit;
 static volatile int sdqgone;
-volatile int sdthr;
 static volatile u32 sdqseq;
-volatile u32 sdgen;
 static volatile u32 sdqg;
 static u8 sdstack[65536] __attribute__((aligned(16)));
 static void dmb(void) { __asm__ volatile("dmb" ::: "memory"); }
 void sdpoke(void) { dmb(); sdqseq++; sc(SYS_FUTEX, (long)&sdqseq, 1 | 128 /* FUTEX_WAKE_PRIVATE */, 1, 0, 0); }
 static void sdthread(void) {
     int k = -1, pend = 0;                         /* the frame on sdcv; it is decoded but not handed over yet */
-    u32 g = sdgen;
+    u32 g = sd.gen;
     for (;;) {
         u32 seen = sdqseq;
         dmb();
         if (sdqquit) break;
-        if (g != sdgen) { g = sdgen; greset(); k = -1; pend = 0; continue; }    /* back to frame 0 */
+        if (g != sd.gen) { g = sd.gen; greset(); k = -1; pend = 0; continue; }    /* back to frame 0 */
         if (!pend) {                              /* the next frame (after the last: from the start again) */
-            if (k + 1 >= (int)sdn) { greset(); k = -1; }
+            if (k + 1 >= (int)sd.n) { greset(); k = -1; }
             if (!gstep()) { greset(); k = -1; if (!gstep()) { sc(SYS_FUTEX, (long)&sdqseq, 0 | 128, seen, 0, 0); continue; } }
             k++; pend = 1;
             continue;
         }
         if (sdq >= 0) { sc(SYS_FUTEX, (long)&sdqseq, 0 | 128 /* FUTEX_WAIT_PRIVATE */, seen, 0, 0); continue; }
-        if (gdirect) cpb(sdslot, sdcvw, OSDW * OSDH / 2);
-        else { grender(); cpb(sdslot, sdraw, OSDW * OSDH / 2); }
+        if (gif.direct) cpb(sdf.slot, gif.cvw, OSDW * OSDH / 2);
+        else { grender(); cpb(sdf.slot, gif.raw, OSDW * OSDH / 2); }
         sdqg = g;
         dmb();
         sdq = k; pend = 0;
@@ -235,13 +224,13 @@ int sdready(void) {
     int q = sdq;
     dmb();
     if (q < 0) return -1;
-    if (sdqg != sdgen) { sdq = -1; sdpoke(); return -1; }
+    if (sdqg != sd.gen) { sdq = -1; sdpoke(); return -1; }
     return q;
 }
-void sdtaken(void) { sdq = -1; sdpoke(); }   /* (after it was blended: sdcomp has it now) */
+void sdtaken(void) { sdq = -1; sdpoke(); }   /* (after it was blended: sdf.comp has it now) */
 void sdstop(void) {
-    if (!sdthr) return;
+    if (!sd.thr) return;
     sdqquit = 1; sdpoke();
     for (int i = 0; i < 200 && !sdqgone; i++) { long ts[2] = {0, 5000000}; sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0); }
-    sdthr = 0;
+    sd.thr = 0;
 }

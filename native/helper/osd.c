@@ -96,10 +96,10 @@ static int bdamaged(const volatile u16 *o, int j, const struct obox *B) {
         if (o[(u32)(B->y0 + y) * OSDW + (u32)(B->x0 + x)] != B->ours[j][y * B->w + x]) return 1;
     return 0;
 }
-/* Sony's OSD as shown in OB (J) into sdsnap: where a box of ours is, Sony's pixels it saved */
+/* Sony's OSD as shown in OB (J) into sdf.snap: where a box of ours is, Sony's pixels it saved */
 static void sdsnapshot(const volatile u16 *ob, int j) {
-    cpb(sdsnap, (const volatile u32 *)ob, OSDW * OSDH / 2);   /* (in bursts: a word at a time is 5x slower here) */
-    u16 *sn = (u16 *)sdsnap;
+    cpb(sdf.snap, (const volatile u32 *)ob, OSDW * OSDH / 2);   /* (in bursts: a word at a time is 5x slower here) */
+    u16 *sn = (u16 *)sdf.snap;
     struct obox *bs[2] = {&clk, &tbox};
     for (int k = 0; k < 2; k++) {
         struct obox *B = bs[k];
@@ -109,7 +109,7 @@ static void sdsnapshot(const volatile u16 *ob, int j) {
         }
     }
 }
-/* row Y of the shutdown screen's frame (sdcomp) into buffer OB (J): in 32-byte bursts (the OSD is uncached: 3x
+/* row Y of the shutdown screen's frame (sdf.comp) into buffer OB (J): in 32-byte bursts (the OSD is uncached: 3x
  * faster than a word at a time, 2026-12-16); where a box of ours (the clock, a toast) is, the frame goes in under
  * it (as that box's saved background) with the box over it, so the box is never gone for a moment (an animation's
  * every new frame made the clock flicker, 2026-12-14) */
@@ -118,8 +118,8 @@ static void sdrow(volatile u16 *ob, int j, int y) {
     int any = 0;
     for (int k = 0; k < 2; k++) if (bs[k]->on && y >= bs[k]->y0 && y < bs[k]->y0 + bs[k]->h) any = 1;
     u32 r = (u32)y * OSDW;
-    if (!any) { cpb((volatile u32 *)ob + r / 2, sdcomp + r / 2, OSDW / 2); return; }
-    const u16 *f = (const u16 *)sdcomp;
+    if (!any) { cpb((volatile u32 *)ob + r / 2, sdf.comp + r / 2, OSDW / 2); return; }
+    const u16 *f = (const u16 *)sdf.comp;
     for (int x = 0; x < OSDW; x++) {
         u16 n = f[r + (u32)x];
         for (int k = 0; k < 2; k++) {
@@ -133,22 +133,22 @@ static void sdrow(volatile u16 *ob, int j, int y) {
         ob[r + (u32)x] = n;
     }
 }
-/* the frame as it is (sdcomp) into buffer OB (J) */
+/* the frame as it is (sdf.comp) into buffer OB (J) */
 static void sdpaint(volatile u16 *ob, int j) { for (int y = 0; y < OSDH; y++) sdrow(ob, j, y); }
-/* a new frame (sdcur) blended over sdsnap into sdcomp and into buffer OB (J), a row at a time (each row painted
+/* a new frame (sd.cur) blended over sdf.snap into sdf.comp and into buffer OB (J), a row at a time (each row painted
  * while it is still in the cache: one pass less over the slow memory) */
 static void sdshow(volatile u16 *ob, int j) {
     for (int y = 0; y < OSDH; y++) {
         u32 i0 = (u32)y * (OSDW / 2);
         for (u32 i = i0; i < i0 + OSDW / 2; i++) {
-            u32 w = sdcur[i];
-            if ((w & 0x000f000fu) == 0x000f000fu) { sdcomp[i] = w; continue; }   /* both opaque: as is */
+            u32 w = sd.cur[i];
+            if ((w & 0x000f000fu) == 0x000f000fu) { sdf.comp[i] = w; continue; }   /* both opaque: as is */
             u32 n = 0;
             for (int h = 0; h < 32; h += 16) {
-                u16 f = (u16)(w >> h), d = (u16)(sdsnap[i] >> h);
+                u16 f = (u16)(w >> h), d = (u16)(sdf.snap[i] >> h);
                 n |= (u32)((f & 15) == 15 ? f : !(f & 15) ? d : overf(f, d)) << h;
             }
-            sdcomp[i] = n;
+            sdf.comp[i] = n;
         }
         sdrow(ob, j, y);
     }
@@ -278,9 +278,9 @@ static void sdlog(u32 t, int due, int was, u32 dec_us, u32 show_us) {
     sc(SYS_WRITE, sdlogf, (long)b, k, 0, 0);
 }
 /* the loop's status: "on PLACE FONT", then " shutdown WHAT" while the switch is on (sdin's answer) */
-static void odsay(const char *place, const char *font, const char *sd) {
+static void odsay(const char *place, const char *font, const char *sdwhat) {
     char b[80]; int k = scat(b, scat(b, 0, "on "), place); k = scat(b, scat(b, k, " "), font);
-    if (sd) scat(b, scat(b, k, " shutdown "), sd);
+    if (sdwhat) scat(b, scat(b, k, " shutdown "), sdwhat);
     odstatus(b);
 }
 int osdrun(u32 secs_, int loop) {
@@ -364,7 +364,7 @@ int osdrun(u32 secs_, int loop) {
     int osdon = (sw & SW_OSD) != 0, sdst = 0;      /* sdst: 0 waiting, 1 showing (Sony held), 2 showing (let go) */
     u32 sdt = 0, sdt0 = 0, sdnext = 0;               /* sdnext: when the next frame is due (usnow) */
     const char *sds = sw & SW_SHUTDOWN ? sdin(pids[0]) : 0;
-    if (sdfd >= 0 && sdgif) sdthr = sdspawn();      /* (without it, this loop decodes itself: slower) */
+    if (sd.fd >= 0 && sd.gif) sd.thr = sdspawn();      /* (without it, this loop decodes itself: slower) */
     if (loop) odsay("none", fname, sds);
     for (;;) {
         u32 now = usnow() - t0;                           /* wraps after 71 min: only differences count */
@@ -372,25 +372,25 @@ int osdrun(u32 secs_, int loop) {
         /* the shutdown screen: a request from the cave (Sony's switch-off held) -> the picture, the shown buffer
          * first; after shutdown's seconds Sony goes on, the picture stays until the display shows neither layer
          * (or 1.5 s), then both buffers go transparent and our boxes start afresh */
-        if (sdfd >= 0) {
+        if (sd.fd >= 0) {
             u32 w[2], one = 1, two = 2;
-            if (sdrw(sdbase + SD_DATA, w, 8, 0) == 0) {
+            if (sdrw(sd.base + SD_DATA, w, 8, 0) == 0) {
                 if (!sdst && w[0] && !w[1]) {
-                    sdrw(sdbase + SD_DATA + 4, &one, 4, 1);
+                    sdrw(sd.base + SD_DATA + 4, &one, 4, 1);
                     int j = *reg == buf[1];
                     sdlogf = sc(SYS_OPEN, (long)SDLOG, 01 | 0100 | 01000, 0644, 0, 0);   /* (anew each switch-off) */
                     u32 ta = usnow();
                     sdsnapshot(o[j], j);
-                    if (sdthr) {                      /* frame 0 from the thread (decoded long before; else wait) */
+                    if (sd.thr) {                      /* frame 0 from the thread (decoded long before; else wait) */
                         for (int i = 0; i < 40 && sdready() != 0; i++) { long ts[2] = {0, 5000000}; sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0); }
-                        if (sdready() == 0) { sdcur = sdslot; sdcuri = 0; }
-                        else { sdcur = sdsnap; sdcuri = 0; }   /* (not there: Sony's OSD as it is, frames follow) */
-                    } else { if (sdgif) { greset(); sdcuri = -1; } sdgo(0); }
+                        if (sdready() == 0) { sd.cur = sdf.slot; sd.curi = 0; }
+                        else { sd.cur = sdf.snap; sd.curi = 0; }   /* (not there: Sony's OSD as it is, frames follow) */
+                    } else { if (sd.gif) { greset(); sd.curi = -1; } sdgo(0); }
                     u32 tb = usnow();
                     sdshow(o[j], j);                  /* the shown buffer only: Sony doesn't flip during the hold */
-                    if (sdthr) sdtaken();
+                    if (sd.thr) sdtaken();
                     sdlog(0, 0, -1, tb - ta, usnow() - tb);
-                    sdnext = ta + sdms[0] * 1000;
+                    sdnext = ta + sdf.ms[0] * 1000;
                     sdst = 1; sdt = sdt0 = now;
                 } else if (sdst) {
                     /* an animation: the next frame when it is due, but not once Sony goes on: a frame paint (~47 ms)
@@ -398,33 +398,33 @@ int osdrun(u32 secs_, int loop) {
                      * Always the next one, never a jump ahead: each GIF frame builds on the one before, so a late loop
                      * had to decode the ones in between too, fell further behind each time and showed a third of
                      * them (2026-12-16). Late, the time goes on from now (a little slower, every frame shown). */
-                    int fi = sdcuri;
+                    int fi = sd.curi;
                     u32 tn = usnow();
-                    if (sdst == 1 && sdn > 1 && (int)(tn - sdnext) >= 0) {
-                        if (!sdthr) fi = sdcuri + 1 >= (int)sdn ? 0 : sdcuri + 1;
+                    if (sdst == 1 && sd.n > 1 && (int)(tn - sdnext) >= 0) {
+                        if (!sd.thr) fi = sd.curi + 1 >= (int)sd.n ? 0 : sd.curi + 1;
                         else { int q = sdready(); if (q >= 0) fi = q; }   /* (not decoded yet: next round) */
                     }
                     int j = *reg == buf[1];
-                    if (fi != sdcuri) {
-                        int was = sdcuri; u32 ta = usnow();
-                        if (sdthr) { sdcur = sdslot; sdcuri = fi; } else sdgo(fi);
+                    if (fi != sd.curi) {
+                        int was = sd.curi; u32 ta = usnow();
+                        if (sd.thr) { sd.cur = sdf.slot; sd.curi = fi; } else sdgo(fi);
                         u32 tb = usnow();
                         sdshow(o[j], j);
-                        if (sdthr) sdtaken();
+                        if (sd.thr) sdtaken();
                         sdlog(now - sdt0, fi, was, tb - ta, usnow() - tb);
-                        u32 d = sdms[fi] * 1000;
+                        u32 d = sdf.ms[fi] * 1000;
                         sdnext = tn - sdnext > d ? tn + d : sdnext + d;   /* more than a frame late: on from when it was shown */
                     }
                     else for (int k = 0; k < 2; k++) if ((sdst == 2 || k == j) && sddamaged(o[k])) sdpaint(o[k], k);
                     if (sdst == 1 && (!w[0] || now - sdt >= swms * 1000u)) {
                         sdpaint(o[!j], !j);               /* the other buffer too, before Sony draws and flips */
-                        sdrw(sdbase + SD_DATA + 4, &two, 4, 1); sdst = 2; sdt = now;
+                        sdrw(sd.base + SD_DATA + 4, &two, 4, 1); sdst = 2; sdt = now;
                     }
                     else if (sdst == 2 && (!(*layers & 3) || now - sdt > 1500000u)) {
                         sdclear(o[0]); sdclear(o[1]);
                         clk.on = tbox.on = 0; place = 0; tplace = 0; sdst = 0;
                         if (sdlogf >= 0) { sc(SYS_CLOSE, sdlogf, 0, 0, 0, 0); sdlogf = -1; }
-                        if (sdthr) { sdgen++; sdpoke(); }          /* the thread: frame 0 again, for the next time */
+                        if (sd.thr) { sd.gen++; sdpoke(); }          /* the thread: frame 0 again, for the next time */
                     }
                 }
             }
@@ -523,7 +523,7 @@ int osdrun(u32 secs_, int loop) {
     if (sdst) {                                       /* stopped while the picture was up: away with it, Sony goes on */
         u32 two = 2;
         sdclear(o[0]); sdclear(o[1]);
-        if (sdst == 1) sdrw(sdbase + SD_DATA + 4, &two, 4, 1);
+        if (sdst == 1) sdrw(sd.base + SD_DATA + 4, &two, 4, 1);
     }
     sdstop();                                         /* (before this thread ends: the process would stay) */
     sdout();

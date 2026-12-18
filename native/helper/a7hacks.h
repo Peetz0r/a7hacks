@@ -348,52 +348,65 @@ int tfwidth(const struct tffont *f, const char *text);
 extern const struct tffont tfsmall;
 
 /* ---- gif.c ---- */
+#define OSDW 640                  /* Sony's OSD: 640 x 480, RGBA4444 (gif.c, shutdown.c, osd.c, screenshot.c) */
+#define OSDH 480
+#define OSDLEN (OSDW * OSDH * 2)
 #define SDMAXPX (640u * 480u * 2u)
-extern const u8 *gd;
-extern u32 gn;
-extern u32 sdcvw[SDMAXPX / 2];
-extern int gdirect;
-extern u32 sdraw[];
+/* SHUTDOWN.GIF and what the decoder makes of it: for the shutdown screen (shutdown.c), and research.c's --gif-bench */
+struct gifst {
+    const u8 *d;                  /* the GIF's bytes (in SDPIC, after "A7SG": shutdown.c sdload), */
+    u32 n;                        /* how many */
+    u32 w, h;                     /* its size (gscan) */
+    int direct;                   /* 640 x 480: the decoded picture (cvw) is the frame itself, no scaling */
+    u32 cvw[SDMAXPX / 2];         /* the picture as decoded so far, at its own size (RGBA4444, two pixels a word) */
+    u32 raw[OSDW * OSDH / 2];     /* the frame: cvw scaled to fit 640 x 480 (grender) */
+};
+extern struct gifst gif;
 int gstep(void);
 void greset(void);
 void grender(void);
 int gscan(void);
-/* for research.c's tools */
-extern u32 gw;
-extern u32 gh;
 
 /* ---- shutdown.c ---- */
 #define SDPIC "/android/mnt/wv_cache/a7hacks-shutdown.bin"
 #define SD_DATA 0xff33c0u                         /* after .bss's end (0xff33b8), in its last page */
 #define SDMAXFR 4096
-extern u32 sdn;
-extern const u32 *sdcur;
-extern int sdcuri;
-extern int sdgif;
-extern int sdfd;
-extern u32 sdbase;
+/* the shutdown screen, which the OSD loop (osd.c) shows: its state (sd, with its starting values) and its frames
+ * (sdf, all zeros at the start: two of them, so that the 1.8 MB of frames stay out of the binary's file) */
+struct sdstate {
+    u32 n;                        /* frames */
+    u32 loop;                     /* the whole loop's time (ms) */
+    const u32 *cur;               /* the frame in the OSD now (640 x 480 RGBA4444, two pixels a word), */
+    int curi;                     /* its number (-1: none yet) */
+    int gif;                      /* SDPIC holds a GIF (else one frame: SHUTDOWN.PNG) */
+    int fd;                       /* the UI's /proc/PID/mem while ours is in (-1: not) */
+    u32 base;                     /* libObj.so's code mapping there (SD_* are from it) */
+    volatile int thr;             /* the decoder thread runs (sdspawn) */
+    volatile u32 gen;             /* its generation: one up at a hold's end (the thread goes back to frame 0) */
+};
+extern struct sdstate sd;
+struct sdframes {
+    u32 ms[SDMAXFR];              /* each frame's time (ms) */
+    u32 snap[OSDW * OSDH / 2];    /* Sony's OSD as it was when the hold began (under a picture not opaque) */
+    u32 comp[OSDW * OSDH / 2];    /* the frame as painted: sd.cur over snap (sdcompose) */
+    u32 slot[OSDW * OSDH / 2];    /* the decoder thread's frame for the loop (sdready, sdtaken) */
+};
+extern struct sdframes sdf;
 int sdrw(u32 a, void *b, int n, int wr);
 int sdload(void);
 void sdgo(int i);
 const char *sdin(int pid);
 void sdout(void);
-extern u32 sdsnap[];
 void sdcompose(void);
 void cpw(volatile u32 *d, const volatile u32 *s, u32 n);
 void cpb(volatile u32 *d, const volatile u32 *s, u32 n);
 int sddamaged(const volatile u16 *ob);
 void sdclear(volatile u16 *ob);
-extern u32 sdslot[];
 void sdpoke(void);
 int sdspawn(void);
 int sdready(void);
 void sdtaken(void);
 void sdstop(void);
-extern u32 sdloop;
-extern u32 sdms[];
-extern u32 sdcomp[];
-extern volatile int sdthr;
-extern volatile u32 sdgen;
 
 /* ---- osd.c ---- */
 #define CKW 112
@@ -403,9 +416,6 @@ int osdrun(u32 secs_, int loop);
 int clocktest(const char *s);
 
 /* ---- screenshot.c ---- */
-#define OSDW 640
-#define OSDH 480
-#define OSDLEN (OSDW * OSDH * 2)
 #define LVW 640
 #define LVH 426
 #define LVLEN (LVW * LVH * 2)

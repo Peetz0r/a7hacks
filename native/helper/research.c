@@ -878,20 +878,20 @@ static int toasttest(const char *s, const char *mode) {
 /* --gif-bench: test: how long each step of showing SDPIC's frames takes here (decode, scale, blend over a
  * half-transparent made-up OSD), in us per frame, averaged over every frame (twice round) */
 static int gifbench(void) {
-    if (!sdload() || !sdgif) { out("error no GIF in " SDPIC); return 1; }
-    for (u32 i = 0; i < OSDW * OSDH / 2; i++) sdsnap[i] = 0x88868886u;
+    if (!sdload() || !sd.gif) { out("error no GIF in " SDPIC); return 1; }
+    for (u32 i = 0; i < OSDW * OSDH / 2; i++) sdf.snap[i] = 0x88868886u;
     u32 td = 0, tr = 0, tc = 0, n = 0, maxd = 0;
     for (int round = 0; round < 2; round++) {
         greset();
-        for (u32 i = 0; i < sdn; i++) {
+        for (u32 i = 0; i < sd.n; i++) {
             u32 a = usnow(); if (!gstep()) break;
-            u32 b = usnow(); if (gdirect) sdcur = sdcvw; else { grender(); sdcur = sdraw; }
+            u32 b = usnow(); if (gif.direct) sd.cur = gif.cvw; else { grender(); sd.cur = gif.raw; }
             u32 c = usnow(); sdcompose();
             u32 d = usnow();
             td += b - a; tr += c - b; tc += d - c; n++; if (b - a > maxd) maxd = b - a;
         }
     }
-    out("frames "); outn(n); out(" (of "); outn(gw); out("x"); outn(gh); out("): per frame decode "); outn(n ? td / n : 0);
+    out("frames "); outn(n); out(" (of "); outn(gif.w); out("x"); outn(gif.h); out("): per frame decode "); outn(n ? td / n : 0);
     out(" us (max "); outn(maxd); out("), scale "); outn(n ? tr / n : 0); out(" us, blend "); outn(n ? tc / n : 0); out(" us");
     return 0;
 }
@@ -929,14 +929,14 @@ static int membench(void) {
         m[c] = (volatile u32 *)mp;
     }
     out("OSD buffer "); outx(shown); out(", 600 KB:\n");
-    mbsay("  uncached read, words   ", mbtime(cpw, sdraw, m[0]));
-    mbsay("  uncached read, bursts  ", mbtime(cpb, sdraw, m[0]));
-    mbsay("  uncached write, words  ", mbtime(cpw, m[0], sdraw));      /* (sdraw: what was read: the same pixels) */
-    mbsay("  uncached write, bursts ", mbtime(cpb, m[0], sdraw));
-    mbsay("  cached read, words     ", mbtime(cpw, sdraw, m[1]));
-    mbsay("  cached read, bursts    ", mbtime(cpb, sdraw, m[1]));
-    mbsay("  RAM to RAM, words      ", mbtime(cpw, sdcomp, sdraw));
-    mbsay("  RAM to RAM, bursts     ", mbtime(cpb, sdcomp, sdraw));
+    mbsay("  uncached read, words   ", mbtime(cpw, gif.raw, m[0]));
+    mbsay("  uncached read, bursts  ", mbtime(cpb, gif.raw, m[0]));
+    mbsay("  uncached write, words  ", mbtime(cpw, m[0], gif.raw));      /* (gif.raw: what was read: the same pixels) */
+    mbsay("  uncached write, bursts ", mbtime(cpb, m[0], gif.raw));
+    mbsay("  cached read, words     ", mbtime(cpw, gif.raw, m[1]));
+    mbsay("  cached read, bursts    ", mbtime(cpb, gif.raw, m[1]));
+    mbsay("  RAM to RAM, words      ", mbtime(cpw, sdf.comp, gif.raw));
+    mbsay("  RAM to RAM, bursts     ", mbtime(cpb, sdf.comp, gif.raw));
     return 0;
 }
 /* --osd-probe: for telling the clock's places apart (LCD, EVF, menu). For 1 s, read only: how often the live

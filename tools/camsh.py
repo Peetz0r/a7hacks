@@ -22,12 +22,18 @@ every command costs a mode change (each one sends the camera back through its US
                                  Android's own frame instead (screencap into RAM), in full colour: the panel (and
                                  so shot without --android) gets it cut to 4 bits per channel (v >> 4, RGBA4444)
   camsh.py status                what serve is doing (ready, waiting for the camera, connecting ...) and since when
-  camsh.py quit                  end the session properly and serve with it (before an install, say)
+  camsh.py quit                  end the session and serve with it (before an install, say): pmca stops service
+                                 mode (the camera goes back to mass storage), the terminal still on (see below)
+  camsh.py quit --no-stop        the same without stopping service mode: the camera stays in it (a power switch off
+                                 and on, or a replug, takes it back to mass storage)
 
 shot re-encodes the PNGs it copied (lossless; the camera writes them uncompressed): with optipng when that's
 installed, else with Python's zlib.
 
-The terminal is switched on once and left on; files are read while it is on. serve uses pmca (Sony-PMCA-RE: the
+The terminal is switched on once and left on, also at the end: switching it off before pmca's stop of service
+mode sometimes crashed the camera (Sony's usbg_sen.ko, at that stop: a NULL pointer, then the watchdog's warm
+boot; 2026-12-11 to 12-18, with or without a pause in between), while with it on, 5 quits in a row didn't. Files
+are read while it is on. serve uses pmca (Sony-PMCA-RE: the
 folder in $PMCA_RE, else Sony-PMCA-RE next to this repo, else ~/Sony-PMCA-RE) as a library, since its own
 terminal only ends on a real Ctrl+C: run it with the Python that has pmca's dependencies (its venv, say). The other commands only need Python. The socket is in $XDG_RUNTIME_DIR.
 
@@ -173,6 +179,8 @@ def serve():
     sys.path.insert(0, pmca_path())
     from pmca.commands.usb import senserShellCommand
     from pmca.platform.backend.senser import SenserPlatformBackend
+    from pmca.usb.sony import SonySenserAuthDevice
+    end = {'how': None}                          # quit's option: None or '--no-stop'
 
     def log(msg):
         print('%s %s' % (time.strftime('%H:%M:%S'), msg), flush=True)
@@ -230,48 +238,42 @@ def serve():
         b.start()
         cam.setTerminalEnable(False)
         cam.setTerminalEnable(True)
-        try:
-            time.sleep(1)
-            while cam.dev.readTerminal(): pass   # the banner
-            sh(cam, 'cd /')
-            set_state('ready on %s' % SOCK)
-            while True:
-                if pending:
-                    conn, req, _ = pending.pop(0)
-                else:
-                    c = take()
-                    if not c:                    # idle: still the same device (a replug or a mode switch: another)
-                        if sony_usb() != key:
-                            raise Lost('the camera left service mode (%s)' % (sony_usb() or 'unplugged'))
-                        continue
-                    conn, req = c
-                if req[0] == 'quit':
-                    answer(conn, {'ok': 'session ended'})
-                    return
-                if req[0] == 'status':
-                    answer(conn, status())
+        time.sleep(1)
+        while cam.dev.readTerminal(): pass   # the banner
+        sh(cam, 'cd /')
+        set_state('ready on %s' % SOCK)
+        while True:
+            if pending:
+                conn, req, _ = pending.pop(0)
+            else:
+                c = take()
+                if not c:                    # idle: still the same device (a replug or a mode switch: another)
+                    if sony_usb() != key:
+                        raise Lost('the camera left service mode (%s)' % (sony_usb() or 'unplugged'))
                     continue
-                try:
-                    res = command(cam, b, req)
-                except Exception as e:
-                    # a USB error, or the shell no longer answering: the session is gone, start a new one
-                    gone = sony_usb() != key
-                    if not gone:
-                        try: sh(cam, 'true', 5)
-                        except Exception: gone = True
-                    if gone:
-                        answer(conn, {'error': '%r; the session was lost, camsh serve connects again' % e})
-                        raise Lost(repr(e))
-                    res = {'error': repr(e)}
-                answer(conn, res)
-        finally:
-            # then pmca stops service mode. Sony's usbg_sen.ko sometimes crashes the camera right at that stop (a
-            # race between its endpoint teardown and the senser daemon's receive, on the other core); a pause after
-            # the terminal's own teardown might narrow that window
+                conn, req = c
+            if req[0] == 'quit':
+                end['how'] = req[1] if len(req) > 1 else None
+                if end['how'] == '--no-stop':    # pmca's stop at the end (senserShellCommand) does nothing
+                    SonySenserAuthDevice.stop = lambda self: None
+                answer(conn, {'ok': 'session ended' + (' (%s)' % end['how'] if end['how'] else '')})
+                return
+            if req[0] == 'status':
+                answer(conn, status())
+                continue
             try:
-                cam.setTerminalEnable(False)
-                time.sleep(2)
-            except Exception: pass
+                res = command(cam, b, req)
+            except Exception as e:
+                # a USB error, or the shell no longer answering: the session is gone, start a new one
+                gone = sony_usb() != key
+                if not gone:
+                    try: sh(cam, 'true', 5)
+                    except Exception: gone = True
+                if gone:
+                    answer(conn, {'error': '%r; the session was lost, camsh serve connects again' % e})
+                    raise Lost(repr(e))
+                res = {'error': repr(e)}
+            answer(conn, res)
 
     tried = {}                                   # device -> failed connect attempts on it
     seen = {}                                    # device -> when it was first seen
@@ -467,6 +469,8 @@ if __name__ == '__main__':
         print(__doc__)
         sys.exit(0)
     usage = {'serve': 0, 'sh': 1, 'pull': 2, 'push': 2, 'shot': 1, 'quit': 0, 'status': 0}
+    if a[:1] == ['quit'] and len(a) == 2 and a[1] == '--no-stop':
+        sys.exit(client(a))
     shot = a[:1] == ['shot'] and (len(a) in (2, 4) and '--android' not in a or len(a) == 3 and a[1] == '--android')
     if not a or a[0] not in usage or (len(a) != usage[a[0]] + 1 and a != ['serve', '--updater'] and not shot) \
             or (a[0] == 'shot' and not shot):

@@ -27,6 +27,7 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
+import com.github.ma1co.openmemories.tweak.NativeException;
 import com.github.ma1co.openmemories.tweak.Shell;
 
 import java.io.ByteArrayOutputStream;
@@ -83,7 +84,6 @@ public class SettingsActivity extends Activity {
     private SeekBar shutdownBar;         // the shutdown screen's time, below its checkbox (progress = quarters past 0.5 s)
     private int shutdownMs;              // A7HACKS.INI's, until the slider moves (it may be past the slider's end)
     private ImageView peakSquare;        // the colour peaking gets, at the end of its line
-    private boolean peakShown;           // the picker put a colour on the camera (put A7HACKS.INI's back: onDestroy)
     private boolean applied;             // Apply wrote A7HACKS.INI (the service hands its colour to the helper)
     private final TreeMap<String, List<String>> zones = new TreeMap<String, List<String>>();   // area -> places
     private boolean zonesRead;           // the names are in (before: Apply leaves the timezone as it is)
@@ -242,8 +242,8 @@ public class SettingsActivity extends Activity {
 
     /** below "Custom focus peaking color": a button that opens the picker, "Use accent color" (then the accent
      *  colour as the slider below says, and no picker), and at the end of the line a square in the colour peaking
-     *  gets, like the accent colour's; only while the checkbox is on. The picker's colour shows on the camera as it
-     *  moves; its Apply writes it into A7HACKS.INI at once (savePeak), its Cancel puts the one before back. */
+     *  gets, like the accent colour's; only while the checkbox is on. The picker's Apply writes its colour into
+     *  A7HACKS.INI and onto the camera at once (savePeak); until then the camera keeps the one it has. */
     private View peakingRow(Switches sw) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -256,7 +256,6 @@ public class SettingsActivity extends Activity {
         peakButton.setLayerType(View.LAYER_TYPE_SOFTWARE, null);     // see About's OK: an even focused background
         peakButton.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                peakShown = true;
                 PeakingColor.pick(SettingsActivity.this, peak, new PeakingColor.Done() {
                     public void done(int rgb) {
                         peak = rgb & 0xFFFFFF;
@@ -307,12 +306,17 @@ public class SettingsActivity extends Activity {
                 final String error = write(ini, file.get(Switches.FS));
                 if (error == null) {
                     Switches s = StartService.switches;
-                    if (s != null) { s.setPeak(rgb); s.setPeakAccent(false); }      // (closing: nothing to put back)
-                    if (!wasOn) StartService.restart(SettingsActivity.this);
+                    if (s != null) { s.setPeak(rgb); s.setPeakAccent(false); }
+                    if (!wasOn) StartService.restart(SettingsActivity.this);      // (which gives the helper the colour)
+                    else try {
+                        PeakingColor.write(Integer.valueOf(rgb));                  // for the helper: now on the camera
+                    } catch (NativeException e) {
+                        AppLog.add("focus peaking: could not set the custom colour: " + e.getMessage());
+                    }
                 }
                 runOnUiThread(new Runnable() {
                     public void run() {
-                        if (error == null) { text = ini; peakShown = false; return; }
+                        if (error == null) { text = ini; return; }
                         AlertDialog d = new AlertDialog.Builder(SettingsActivity.this).setTitle("Custom focus peaking color")
                             .setMessage(error).setPositiveButton(android.R.string.ok, null).create();
                         Navigation.keys(SettingsActivity.this, d);
@@ -674,17 +678,6 @@ public class SettingsActivity extends Activity {
     protected void onResume() {
         super.onResume();
         Navigation.giveHalfPressToCamera(this);
-    }
-
-    /** Closed without Apply after the picker showed a colour: the camera gets A7HACKS.INI's back (as read last; the
-     *  picker's own Apply keeps it up to date). Here and not in finish(): a camera key (the shutter half-press, say)
-     *  has Sony's launcher close our screens, which doesn't go through finish(). */
-    @Override
-    protected void onDestroy() {
-        final Switches s = StartService.switches;
-        if (peakShown && !applied && s != null)
-            new Thread() { public void run() { PeakingColor.apply(s); } }.start();    // a root command: not here
-        super.onDestroy();
     }
 
     private void apply() {

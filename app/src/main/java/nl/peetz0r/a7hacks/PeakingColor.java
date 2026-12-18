@@ -10,7 +10,6 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
-import android.os.Handler;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.RelativeSizeSpan;
@@ -34,9 +33,8 @@ import java.util.Locale;
  * "Yellow", renamed "Custom" by the label patcher) use the colour in /android/dev/a7hacks.pk (RAM): "YYCBCR", in
  * Y, Cb, Cr as the camera's display uses them (BT.601, 16..235). The colour is A7HACKS.INI's (peaking = RRGGBB, or
  * accent: the accent colour's; see Switches); peaking off: no file, Sony's Yellow. The file is written each time A7HACKS.INI has been read (it
- * doesn't survive a reboot) and, while the settings' picker is open, as it moves: the helper shows a new colour on
- * the camera at once when Custom is the one in use. The picker's Apply writes it into A7HACKS.INI too
- * (SettingsActivity.savePeak), its Cancel puts the one before back.
+ * doesn't survive a reboot) and at the picker's Apply, with A7HACKS.INI (SettingsActivity.savePeak): the helper
+ * shows a new colour on the camera at once when Custom is the one in use.
  */
 final class PeakingColor {
     private static final int FOCUS = 0xFF33B5E5;        // Holo blue (holo_blue_light): the focused slider's name
@@ -106,38 +104,6 @@ final class PeakingColor {
         return symbol(c, rgb, box, box / 2);
     }
 
-    /** writes the colour shown (null: none, Sony's Yellow) at most every 200 ms, one write at a time and in order,
-     *  off the main thread (each write is a root command) */
-    private static final class Writer {
-        private final Handler handler = new Handler();
-        private Integer pending, written;
-        private boolean dirty, busy;
-        private final Runnable flush = new Runnable() {
-            public void run() {
-                if (busy || !dirty) return;
-                final Integer v = pending;
-                dirty = false;
-                if (v == null ? written == null : v.equals(written)) return;
-                busy = true;
-                new Thread() {
-                    public void run() {
-                        try { write(v); } catch (NativeException e) { /* the picker goes on; the log has the start's */ }
-                        handler.post(new Runnable() {
-                            public void run() { written = v; busy = false; if (dirty) handler.postDelayed(flush, 200); }
-                        });
-                    }
-                }.start();
-            }
-        };
-        Writer(Integer now) { written = now; }
-        void show(Integer rgb) {
-            pending = rgb == null ? null : Integer.valueOf(rgb.intValue() | 0xFF000000);
-            dirty = true;
-            handler.removeCallbacks(flush);
-            if (!busy) handler.post(flush);
-        }
-    }
-
     private static final int[] PRESETS = {
         0xFFFF0000, 0xFFFF8000, 0xFFFFFF00, 0xFF00FF00, 0xFF0000FF, 0xFF8000FF, 0xFF000000, 0xFFFFFFFF,
     };
@@ -147,11 +113,12 @@ final class PeakingColor {
 
     /** The picker, starting at before (RGB, the one the camera shows now): hue, saturation and brightness on sliders
      *  (left and right move them, and wheel 2), a row of ready colours, and the colour itself with its RGB value.
-     *  Apply hands the colour to done (on the main thread), which writes it into A7HACKS.INI; Cancel (or MENU) puts
-     *  the one before back on the camera. */
+     *  Nothing reaches the camera until Apply, which hands the colour to done (on the main thread): that writes it
+     *  into A7HACKS.INI and for the helper. Cancel, MENU or a half-press: nothing changes (showing each colour on the
+     *  camera as it moved was of no use, the shooting screen being hidden, and on a half-press it flashed there for
+     *  half a second before the one from before came back). */
     static void pick(final Activity a, int beforeRgb, final Done done) {
         final int before = beforeRgb | 0xFF000000;
-        final Writer writer = new Writer(null);     // the first colour written too (the file may say another)
         final float[] hsv = new float[3];
         Color.colorToHSV(before, hsv);
 
@@ -168,7 +135,6 @@ final class PeakingColor {
                 int rgb = Color.HSVToColor(hsv);
                 swatch.setImageDrawable(symbol(a, rgb, 64, 56));
                 value.setText(hex(rgb));
-                writer.show(Integer.valueOf(rgb));
             }
         };
         // one line per slider, its name at the left: the focused one's name in Holo blue and bold (the camera has no
@@ -280,13 +246,10 @@ final class PeakingColor {
         SpannableString title = new SpannableString(t);
         title.setSpan(new RelativeSizeSpan(0.8f), 0, title.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 
-        final boolean[] kept = new boolean[1];
         final AlertDialog d = new AlertDialog.Builder(a).setTitle(title).setView(box).create();
         ok.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 int rgb = Color.HSVToColor(hsv) | 0xFF000000;
-                writer.show(Integer.valueOf(rgb));
-                kept[0] = true;
                 d.dismiss();
                 done.done(rgb);
             }
@@ -294,12 +257,7 @@ final class PeakingColor {
         cancel.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { d.dismiss(); }
         });
-        d.setOnDismissListener(new DialogInterface.OnDismissListener() {
-            public void onDismiss(DialogInterface di) {
-                if (!kept[0]) writer.show(Integer.valueOf(before));   // Cancel, Back: the one from before
-            }
-        });
-        // MENU: as Cancel (the dismiss listener puts the one from before back). The control wheels and C1 as in the
+        // MENU: as Cancel. The control wheels and C1 as in the
         // settings (SettingsActivity.dispatchKeyEvent): wheel 1 the next or the one before, round: the three sliders,
         // the ready colours as one (the one that had the focus last), Cancel, Apply; wheel 2 the slider there a step
         // (at its end it stays), or on the ready colours the next or the one before, round (the focus only: the

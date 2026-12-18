@@ -1,5 +1,5 @@
-"""Makes the two headers the font patcher (../native/helper/font.c, pics.c) is built from, from a copy of the camera's
-/usr/share/app. See docs/Generate.md."""
+"""Makes the two headers the font patcher (../native/helper/font.c, pics.c) is built from, and their data (for the data
+file, ../native/data/), from a copy of the camera's /usr/share/app. See docs/Generate.md."""
 import argparse, os, sys, shutil, time, logging
 logging.getLogger("fontTools").setLevel(logging.ERROR)    # its warnings about Sony's font headers
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -9,11 +9,12 @@ from camera import Camera, LTT, ICONS, PICTURES, COLOURS
 
 HELP = """usage: python3 gen.py COMMAND [options]
 
-  fonts      fontpatch.h: the camera's UI font (Univers) and the lettering in its icon font, in another font;
-             the same for Android's fonts (its Univers is the same; Roboto Bold; its older icon font)
-  pictures   picpatch.h: the lettering in the camera's pictures (pics/lettering.json) drawn again in the bold
-             font (the edit box's character sheets in the regular one), and which pictures take the accent colour
-             (its hue is chosen on the camera)
+  fonts      fontpatch.h and its data, fontpatch.c: the camera's UI font (Univers) and the lettering in its icon
+             font, in another font; the same for Android's fonts (its Univers is the same; Roboto Bold; its older
+             icon font)
+  pictures   picpatch.h and its data, picpatch.c: the lettering in the camera's pictures (pics/lettering.json)
+             drawn again in the bold font (the edit box's character sheets in the regular one), and which pictures
+             take the accent colour (its hue is chosen on the camera)
   sheets     before/after sheets for checking by eye: the icons changed, and some pictures as the camera makes
              them with --hue (--all: every picture, and the icon font's groups of shapes, for corrections in
              icons/fixshapes.json)

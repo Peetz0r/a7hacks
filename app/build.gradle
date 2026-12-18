@@ -104,8 +104,30 @@ def helperBinary = { String name, String task, String leftOut, String what ->
 }
 def buildHelper = helperBinary('liba7hacks.so', 'buildHelper', 'research.c', 'the root helper')
 def buildResearch = helperBinary('liba7research.so', 'buildResearch', 'a7hacks.c', "the helper's research and test modes,")
+// Their data file, liba7data.so: the arrays of picpatch.h and fontpatch.h (about 4.4 MB; generate/gen.py writes them
+// as native/data/*.c), which both would otherwise carry each. Not code: an ELF file of two read-only parts at fixed
+// addresses (native/data/data.ld), which the helpers map from next to themselves (native/helper/data.c).
+def buildData = tasks.register('buildData', Exec) {
+    description = 'Builds the helpers\' data file liba7data.so from native/data/'
+    def src = rootProject.file('native/data')
+    def out = helperDir.get().file('armeabi/liba7data.so').asFile
+    inputs.files(fileTree(src) { include '*.c', '*.ld' })
+    outputs.file(out)
+    workingDir src
+    executable localZig
+    args 'cc', '-target', 'arm-linux-musleabi', '-nostdlib', '-static', '-s', '-Wl,-e,0', '-T', 'data.ld',
+        '-o', out.absolutePath
+    environment 'ZIG_GLOBAL_CACHE_DIR', layout.buildDirectory.dir('zig-cache').get().asFile.absolutePath
+    environment 'ZIG_LOCAL_CACHE_DIR', layout.buildDirectory.dir('zig-cache').get().asFile.absolutePath
+    doFirst {
+        out.parentFile.mkdirs()
+        args fileTree(src) { include '*.c' }.files.collect { it.name }.sort()
+        logger.lifecycle("liba7data.so with $localZig")
+    }
+    doLast { delete layout.buildDirectory.dir('outputs/apk') }    // (as for the helpers, above)
+}
 android.sourceSets.main.jniLibs.srcDirs += helperDir.get().asFile
-tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn buildHelper, buildResearch }
+tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn buildHelper, buildResearch, buildData }
 
 // libtweak.so, the root exec call from OpenMemories-Tweak (Shell.exec), built from ../native/tweak.c and the
 // OpenMemories-Platform submodule in ../native/openmemories-platform. Unlike the helper this is a real Android

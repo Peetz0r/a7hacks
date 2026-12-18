@@ -123,6 +123,11 @@ void findprocs(int all);
 int numdir(const char *dir, int *num, int max);
 int mountdev(const char *mnt);
 
+/* ---- data.c ---- */
+/* the data file (liba7data.so: picpatch.h's and fontpatch.h's arrays), mapped by main at the start */
+extern int havedata;
+int dataopen(void);
+
 /* ---- switches.c ---- */
 #define SW_FONT 1u
 #define SW_ACCENT 2u

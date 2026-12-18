@@ -18,7 +18,7 @@ Everything below follows from one fact: the camera draws its lettering in three 
 | How many | 1406 characters; 376 outlines replaced (the accented letters are built from those, and follow) | 1366 icons; 789 with new lettering | 8971 pictures in the four files; lettering redrawn in 3636, and 5301 changed in all (with the colour) |
 | How the letters are found | not needed: every character *is* a letter | the outlines are split into shapes, and the shapes that look like letters (and stand in a row) count | from the pixels: shapes compared with fonts, read again by Tesseract, checked by hand; the result is a list |
 | How they are changed | each character's outline replaced by Comic Relief Regular's | the letter shapes inside an icon replaced by Comic Relief Bold's, the rest of the icon kept | the old letters erased and new ones drawn in Comic Relief Bold (the text box's character sheets in Regular), in pixels, and the accent colour turned |
-| Goes into | `native/helper/fontpatch.h` | `native/helper/fontpatch.h` | `native/helper/picpatch.h` |
+| Goes into | `native/helper/fontpatch.h` (+ `native/data/fontpatch.c`) | `native/helper/fontpatch.h` (+ `native/data/fontpatch.c`) | `native/helper/picpatch.h` (+ `native/data/picpatch.c`) |
 
 Icons and pictures can look alike on screen (both are small symbols with letters in them), but on the inside
 they have nothing in common:
@@ -225,7 +225,9 @@ again, or puts Sony's back, from Sony's originals, which it reads from flash (se
 
 ## What the headers hold
 
-The headers hold only what is ours, and hashes to recognise what is Sony's.
+The headers hold only what is ours, and hashes to recognise what is Sony's. Their arrays are in `native/data/`
+(`fontpatch.c`, `picpatch.c`), built into the data file `liba7data.so`, which both helper binaries map at fixed
+addresses (`native/helper/data.c`); the headers only say where each array is.
 
 **`native/helper/fontpatch.h`**: for the UI font (`FP`), the icon font (`IP`), Android's Roboto Bold (`RP`) and
 Android's icon font (`AIP`): the file's size and first 16 bytes, and for every byte range that changes: where it
@@ -285,20 +287,21 @@ Nothing reaches the flash: a reboot brings everything back as Sony made it, and 
 
 ## The code
 
-Everything that makes the headers is in `generate/`. `native/helper/` holds only what goes into the helper.
+Everything that makes the headers is in `generate/`. `native/helper/` holds only what goes into the helper, and
+`native/data/` the headers' data.
 
 | File | What it does |
 |---|---|
 | `gen.py` | the one command: `fonts`, `pictures`, `sheets`, `find`, `review`; `moved`: the icon patches moved to Android's icon font |
-| `camera.py` | what the rest shares: the camera's files, system fonts, the hash, C arrays, the packer, the outline simplifier |
+| `camera.py` | what the rest shares: the camera's files, system fonts, the hash, C arrays (and `DataFile`: the headers' data), the packer, the outline simplifier |
 | `univers.py` | the UI font, and Android's Roboto Bold (`relay`: its glyph table shared out anew) |
 | `icons/shapes.py`, `classify.py`, `runs.py`, `letters.py` | the icons, in four steps; `fixshapes.json`: corrections by eye |
-| `fontheader.py` | writes `fontpatch.h` |
+| `fontheader.py` | writes `fontpatch.h` (and its data, `fontpatch.c`) |
 | `pics/uxc.py`, `lz.py`, `tile.py` | reading the picture files |
 | `pics/lettering.json`, `lettering.py` | the list of lettering, and reading and writing it |
 | `pics/render.py` | erasing and drawing lettering |
 | `pics/hue.py` | the colour turn and its rules (the same as `native/helper/picbuild.c`), and which pictures take the accent |
-| `pics/pictures.py` | the patches for each picture, `picpatch.h`, and `camera()`: step by step what the camera does with a picture |
+| `pics/pictures.py` | the patches for each picture, `picpatch.h` (and `picpatch.c`), and `camera()`: step by step what the camera does with a picture |
 | `pics/order.txt` | the order the camera does the pictures in |
 | `pics/find.py`, `ocr.py`, `badges.py` | finding lettering anew |
 | `sheets.py` | before/after sheets |

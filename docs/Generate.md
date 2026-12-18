@@ -1,12 +1,13 @@
 # Generating the font and picture headers yourself
 
 This guide is for you if you want the camera to show **another font** (instead of Comic Relief). It walks you
-through making the two generated files the helper is built from:
+through making the two generated headers the helper is built from, each with its data (the arrays, in a `.c`
+file of their own: they go into the data file `liba7data.so`, which the helper maps instead of carrying them):
 
 | File | What's in it | Made by |
 |---|---|---|
-| `native/helper/fontpatch.h` | The new letter shapes for the camera's UI font (Univers) and for the lettering inside its icon font, and the same for Android's fonts (the launcher and its menus) | `gen.py fonts` |
-| `native/helper/picpatch.h` | The lettering redrawn in about 3600 of the camera's pictures, which pictures take the accent colour, and where the text colours are | `gen.py pictures` |
+| `native/helper/fontpatch.h`, `native/data/fontpatch.c` | The new letter shapes for the camera's UI font (Univers) and for the lettering inside its icon font, and the same for Android's fonts (the launcher and its menus) | `gen.py fonts` |
+| `native/helper/picpatch.h`, `native/data/picpatch.c` | The lettering redrawn in about 3600 of the camera's pictures, which pictures take the accent colour, and where the text colours are | `gen.py pictures` |
 
 Both are made by one script, `generate/gen.py`. How they work is explained in
 [FontsAndPictures.md](FontsAndPictures.md).
@@ -123,11 +124,11 @@ python3 $REPO/generate/gen.py fonts
 python3 $REPO/generate/gen.py pictures
 ```
 
-They must be the same, byte for byte, as the ones in the repository:
+They, and their data, must be the same, byte for byte, as the ones in the repository:
 
 ```sh
-cmp fontpatch.h $REPO/native/helper/fontpatch.h && echo "fontpatch.h: same"
-cmp picpatch.h  $REPO/native/helper/picpatch.h  && echo "picpatch.h: same"
+cmp fontpatch.h $REPO/native/helper/fontpatch.h && cmp fontpatch.c $REPO/native/data/fontpatch.c && echo "fonts: same"
+cmp picpatch.h  $REPO/native/helper/picpatch.h  && cmp picpatch.c  $REPO/native/data/picpatch.c  && echo "pictures: same"
 ```
 
 If they're the same, your camera files and tools are right, and any difference after this comes from your own
@@ -188,14 +189,15 @@ change the colour or the font; see the end of this guide if you want to improve 
 
 ## Step 6: build and install
 
-Copy your new header(s) into the repository:
+Copy your new header(s) and their data into the repository (always both: the helper only uses data with the ID
+its header has):
 
 ```sh
-cp fontpatch.h $REPO/native/helper/fontpatch.h     # if you made it
-cp picpatch.h  $REPO/native/helper/picpatch.h      # if you made it
+cp fontpatch.h $REPO/native/helper/ && cp fontpatch.c $REPO/native/data/     # if you made them
+cp picpatch.h  $REPO/native/helper/ && cp picpatch.c  $REPO/native/data/     # if you made them
 ```
 
-Build the app (this also builds the helper with your headers) and install it, as described in the Readme:
+Build the app (this also builds the helper with your headers, and its data file) and install it, as described in the Readme:
 
 ```sh
 cd $REPO

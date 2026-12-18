@@ -56,10 +56,13 @@ int patcher(int on) {
         mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
         memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
         pkinit(-1);
-        /* the text accent colour, the 12 hour time, ... back to Sony's (the peaking colour on screen too) */
-        if (memfd >= 0) { colours(0); cpapply(0); pkgone(); }
+        /* the text accent colour, the 12 hour time, ... back to Sony's (the peaking colour on screen too); the
+         * code patches even without the data file */
+        if (memfd >= 0) { if (havedata) colours(0); cpapply(0); pkgone(); }
+        if (!havedata) { ftstatus("error data file"); out("error data file"); return 2; }
         return fontrestore();             /* the pictures, then the font */
     }
+    if (!havedata) { ftstatus("error data file"); out("error data file"); return 2; }   /* (see data.c) */
     swread();
     memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
     if (memfd < 0) { ftstatus("error open /dev/mem"); out("error open /dev/mem"); return 2; }

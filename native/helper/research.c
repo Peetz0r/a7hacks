@@ -145,6 +145,7 @@ static int census1(u32 res, u32 tpa, u32 dim) {
     return 1;
 }
 static int census(void) {
+    if (!havedata) { out("error data file"); return 2; }
     memfd = sc(SYS_OPEN, (long)"/dev/mem", 0, 0, 0, 0);
     if (memfd < 0) { out("error open /dev/mem"); return 2; }
     for (int k = 0; k < NPP; k++) { pps[k].on = 0; if (picmap(k, 0) == 0) pps[k].on = 1; }
@@ -182,6 +183,7 @@ static int census(void) {
 #define SYS_MINCORE 219
 static u8 benchw[PIC_MAXRAW + PIC_MAXRAW / 8 + 4096];
 static int bench(int hue) {
+    if (!havedata) { out("error data file"); return 2; }
     memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
     if (memfd < 0) { out("error open /dev/mem"); return 2; }
     mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
@@ -1232,6 +1234,7 @@ static int arm7sram(const char *path) {
  * stopped, saying "on N" (ranges written) on stdout; --android-font --off: Sony's back from flash, "off" or
  * "error N left". Not the file we know: "badfile", nothing written. */
 static int afont(int on) {
+    if (!havedata) { say("error data file\n"); return 2; }
     memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
     if (memfd < 0) { say("error open /dev/mem\n"); return 2; }
     mypid = sc(SYS_GETPID, 0, 0, 0, 0, 0);
@@ -1257,6 +1260,7 @@ static int afont(int on) {
 
 /* --pic-flash: every picture's original read from flash and checked (changes nothing) */
 static int picflash(void) {
+    if (!havedata) { out("error data file"); return 2; }
     u32 t0 = usnow(), ok = 0, bad = 0;
     for (int k = 0; k < NPP; k++) for (int i = 0; i < pps[k].count; i++) { if (picorig(k, i)) ok++; else bad++; }
     out("flash "); outn(ok); out(" originals as Sony made them, "); outn(bad); out(" not, in "); outn((usnow() - t0) / 1000u);
@@ -1367,6 +1371,7 @@ static int rrun(int argc, char **argv) {
 }
 /* prints the answer line (none after --help) */
 int main(int argc, char **argv) {
+    dataopen();
     int code = rrun(argc, argv);
     if (mlen == 11 && same(msg, "error usage", 11)) out(" (see --help)");
     if (argc == 2 && (eq(argv[1], "--help") || eq(argv[1], "-h"))) return code;

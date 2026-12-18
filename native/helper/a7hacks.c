@@ -4,7 +4,8 @@
  * Usage (as root): see usage[] below, or run it with --help. The research and test modes (--screenshot,
  * --label-find, --glyph-cache, --android-font, --pic-bench, the memory, register and OSD tests ...) are a binary of
  * their own, liba7research.so: research.c, built from this directory's files but this one (and this one without
- * research.c). The app uses none of them.
+ * research.c). The app uses none of them. Both map their data, the arrays of picpatch.h and fontpatch.h, from a
+ * third file next to them, liba7data.so (see data.c).
  *
  * Manual lens EXIF info (--lens-write, --lens-read): the camera fills EXIF LensModel / FocalLength / FNumber /
  * MaxApertureValue from this block when no electronic lens is attached (it is what CameraEx.setExifInfo()
@@ -173,4 +174,4 @@ static int finish(int argc, char **argv, int code) {
     return code;
 }
 
-int main(int argc, char **argv) { return finish(argc, argv, run(argc, argv)); }
+int main(int argc, char **argv) { dataopen(); return finish(argc, argv, run(argc, argv)); }

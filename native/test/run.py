@@ -44,7 +44,8 @@ Captures and firmware hold Sony's data: they stay outside the repo (default: ../
 Builds: commits with the old entry point (_start_c) with clang -nostdlib (a7hacks.clang in local.properties, else
 clang); later ones with zig cc and musl (a7hacks.zig, ZIG, else zig), as app/build.gradle does. Since research.c
 has a main of its own, each side is two binaries, the helper and liba7research.so; the research cases (RESEARCH)
-run the second (before that, one binary did both).
+run the second (before that, one binary did both). Since native/data, both map the data file liba7data.so, which
+runs put next to them (/test).
 
 Usage: run.py [--ref COMMIT] [--new COMMIT] [--case NAME ...] [-j N] [--list] [--keep] [--capture FILE] [--firmware DIR]
   --list      the cases, with what each runs
@@ -132,7 +133,9 @@ RESEARCH = {"label-find", "label-find-all", "android-font", "android-font-off", 
 
 def build(src, out, work):
     """the test helper (out) and research binary (out + "-research") from a native/ folder; both one file before
-    the research binary had its own main"""
+    the research binary had its own main. With native/data, their data file too (out + "-data.so")"""
+    if os.path.exists(out + "-data.so"):
+        os.remove(out + "-data.so")
     helper = os.path.join(src, "helper")
     two = False
     if os.path.isdir(helper):                   # since the split: native/helper/*.c, each compiled on its own
@@ -173,6 +176,13 @@ def build(src, out, work):
                            capture_output=True, text=True)
         if r.returncode:
             die("build failed in %s:\n%s" % (src, r.stderr[-3000:]))
+    data = os.path.join(os.path.dirname(src), "data")         # since native/data: picpatch.h's and fontpatch.h's arrays
+    if os.path.isdir(data):
+        r = subprocess.run(cmd[:cmd.index("-target") + 2] + ["-nostdlib", "-static", "-s", "-Wl,-e,0", "-T", "data.ld",
+                           "-o", out + "-data.so"] + sorted(f for f in os.listdir(data) if f.endswith(".c")),
+                           cwd=data, env=env, capture_output=True, text=True)
+        if r.returncode:
+            die("build failed in %s:\n%s" % (data, r.stderr[-3000:]))
 
 
 def source(commit, work, name):
@@ -401,6 +411,9 @@ def run(root, work, helper, case, keep):
     wfile(d, "/test/shim.conf", "stop %d\n" % stop + files.get("shim", "") + conf)
     shutil.copyfile(helper, rpath(d, "/test/a7"))
     os.chmod(rpath(d, "/test/a7"), 0o755)
+    data = helper[:-len("-research")] if helper.endswith("-research") else helper
+    if os.path.exists(data + "-data.so"):                      # next to it, as in the app's library folder
+        shutil.copyfile(data + "-data.so", rpath(d, "/test/liba7data.so"))
     script = ('set -e; echo 9999 > /proc/sys/kernel/ns_last_pid; '
               'mount --rbind /usr/lib64 "$R/usr/lib64"; mount --bind /usr/bin/qemu-arm "$R/usr/bin/qemu-arm"; '
               'set +e; chroot "$R" /test/a7 "$@"; echo $? >> "$R/test/status"')
@@ -436,7 +449,7 @@ def run(root, work, helper, case, keep):
 
 
 SKIP = {"/dev/mem", "/dev/stream", "/dev/dnflasha7", "/dev/dnflasha15", "/dev/dnflasha16", "/test/fibmap", "/test/log", "/test/selfpm", "/test/null", "/test/status", "/test/shim.conf",
-        "/test/a7", "/test/udate", "/test/stdout", "/test/stderr"}
+        "/test/a7", "/test/liba7data.so", "/test/udate", "/test/stdout", "/test/stderr"}
 
 
 def filechanges(a, b):

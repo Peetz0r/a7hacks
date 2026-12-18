@@ -36,8 +36,9 @@ ARM helper runs in it through qemu-user (Fedora: qemu-user, qemu-user-binfmt). I
     /proc/mounts, and each firmware file's blocks in them (debugfs), for the shim's FIBMAP; drop_caches gives the
     file pages nobody has mapped their files' bytes again (as the kernel reads them from flash anew);
   - the time: a fake clock (the shim), and each case's stop time, after which the helper gets SIGTERM.
-A case can be several steps in the same fake camera (first --font-patcher, then --font-restore). The shim is the
-tests' own: both builds get the working tree's native/test/shim.c.
+A case can be several steps in the same fake camera (first --font-patcher, then --font-restore); the files and the
+memory are compared after every step. The shim is the tests' own: both builds get the working tree's
+native/test/shim.c.
 Captures and firmware hold Sony's data: they stay outside the repo (default: ../testdata, ../firmware/nflasha).
 
 Builds: commits with the old entry point (_start_c) with clang -nostdlib (a7hacks.clang in local.properties, else
@@ -61,7 +62,7 @@ This help text was written by an LLM"""
 SS50 = "32,00,\n"                       # SteadyShot focal length 50 mm (a7hacks.ss, as the sampler writes it)
 ALL = "font accentcolor=120 time24 manuallens displevel peaking filesystem nfc=https://example.org/a7 osd shutdown=2.5\n"
 # the cases that take long (all the pictures, 15-40 s each): started first when runs go side by side (-j)
-SLOW = {"font-all", "font-fontonly", "font-accentonly", "font-then-restore"}
+SLOW = {"font-fontonly", "font-accentonly", "font-then-restore"}
 CASES = [
     ("help", ["--help"], {}, 10),
     ("version", ["--version"], {}, 10),
@@ -77,12 +78,11 @@ CASES = [
     ("label-find-all", ["--label-find", "--all"], {}, 30),
     ("label-patcher", ["--label-patcher"], {}, 120),
     ("font-default", ["--font-patcher"], {}, 120),
-    ("font-all", ["--font-patcher"], {"/android/dev/a7hacks.on": ALL, "/android/dev/a7hacks.ss": SS50,
-                                      "/android/dev/a7hacks.pk": "913622\n"}, 300),
     ("font-fontonly", ["--font-patcher"], {"/android/dev/a7hacks.on": "font\n"}, 120),
     ("font-accentonly", ["--font-patcher"], {"/android/dev/a7hacks.on": "accentcolor=240\n"}, 300),
     ("font-none", ["--font-patcher"], {"/android/dev/a7hacks.on": "\n"}, 60),
     ("font-restore", ["--font-restore"], {}, 60),
+    # also the patcher with every switch on (its first step: files, memory and log compared as they are after it)
     ("font-then-restore", [["--font-patcher"], ["--font-restore"]], {"/android/dev/a7hacks.on": ALL, "/android/dev/a7hacks.ss": SS50,
                                                                     "/android/dev/a7hacks.pk": "913622\n"}, 300),
     ("android-font", ["--android-font"], {}, 30),
@@ -405,8 +405,10 @@ def run(root, work, helper, case, keep):
               'mount --rbind /usr/lib64 "$R/usr/lib64"; mount --bind /usr/bin/qemu-arm "$R/usr/bin/qemu-arm"; '
               'set +e; chroot "$R" /test/a7 "$@"; echo $? >> "$R/test/status"')
     out, err = b"", b""
+    steps = []          # what the files and memory looked like after each step but the last
     for k, step in enumerate(argv if isinstance(argv[0], list) else [argv]):   # several: one after the other
         if k:
+            steps.append((filechanges(root, d), memchanges(rpath(root, "/dev/mem"), rpath(d, "/dev/mem"))))
             out += b"---- next step: " + " ".join(step).encode() + b"\n"
         try:
             r = subprocess.run(["unshare", "-rmpf", "--mount-proc", "sh", "-c", script, "sh"] + step,
@@ -414,7 +416,7 @@ def run(root, work, helper, case, keep):
             out, err = out + r.stdout, err + r.stderr
         except subprocess.TimeoutExpired as e:
             out, err = out + (e.stdout or b""), err + (e.stderr or b"") + b"\n(run.py: no end within 30 minutes)"
-    res = {"stdout": out.decode(errors="replace"), "stderr": err.decode(errors="replace")}
+    res = {"stdout": out.decode(errors="replace"), "stderr": err.decode(errors="replace"), "steps": steps}
     if keep:
         wfile(d, "/test/stdout", out)
         wfile(d, "/test/stderr", err)
@@ -498,13 +500,15 @@ def compare(name, a, b, conf, show):
                 i += 1
             diffs.append("%s differs from line %d:\n    ref: %s\n    new: %s" % (
                 k, i + 1, (al[i] if i < len(al) else "(end)")[:300], (bl[i] if i < len(bl) else "(end)")[:300]))
-    for p in sorted(set(a["files"]) | set(b["files"])):
-        if a["files"].get(p) != b["files"].get(p):
-            diffs.append("file %s: ref %r, new %r" % (p, str(a["files"].get(p))[:200], str(b["files"].get(p))[:200]))
-    pa = sorted(set(a["pages"]) | set(b["pages"]))
-    bad = [x for x in pa if a["pages"].get(x) != b["pages"].get(x)]
-    if bad:
-        diffs.append("%d memory pages differ, the first: %s" % (len(bad), ", ".join(where(x, conf) for x in bad[:8])))
+    states = list(zip(a["steps"], b["steps"])) + [((a["files"], a["pages"]), (b["files"], b["pages"]))]
+    for k, ((af, ap), (bf, bp)) in enumerate(states):
+        after = " after step %d" % (k + 1) if len(states) > 1 else ""
+        for p in sorted(set(af) | set(bf)):
+            if af.get(p) != bf.get(p):
+                diffs.append("file %s%s: ref %r, new %r" % (p, after, str(af.get(p))[:200], str(bf.get(p))[:200]))
+        bad = [x for x in sorted(set(ap) | set(bp)) if ap.get(x) != bp.get(x)]
+        if bad:
+            diffs.append("%d memory pages differ%s, the first: %s" % (len(bad), after, ", ".join(where(x, conf) for x in bad[:8])))
     print("%-18s %s" % (name, "same" if not diffs else "DIFFERENT"))
     if show or diffs:
         print("    status %s, stdout %d lines, log %d lines, %d files, %d pages changed" % (

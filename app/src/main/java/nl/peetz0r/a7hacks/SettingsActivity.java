@@ -667,6 +667,15 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    /** The shutter half-press back to the camera each time we're in front: Sony's launcher gives it to Android again
+     *  whenever it brings us back (coming back from the camera lands here when we were here), and then a half-press
+     *  reached us instead of going to shooting (2026-12-18). As MainActivity does. */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Navigation.giveHalfPressToCamera(this);
+    }
+
     /** Closed without Apply after the picker showed a colour: the camera gets A7HACKS.INI's back (as read last; the
      *  picker's own Apply keeps it up to date). Here and not in finish(): a camera key (the shutter half-press, say)
      *  has Sony's launcher close our screens, which doesn't go through finish(). */

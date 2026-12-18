@@ -225,11 +225,15 @@ final class PeakingColor {
         sp.leftMargin = 16;
         top.addView(sliders, sp);
 
-        LinearLayout presets = new LinearLayout(a);
+        final LinearLayout presets = new LinearLayout(a);
         presets.setGravity(Gravity.CENTER_HORIZONTAL);
+        final int[] lastPreset = new int[1];        // the ready colour that had the focus last (wheel 1 goes back to it)
         for (int i = 0; i < PRESETS.length; i++) {
-            final int rgb = PRESETS[i];
+            final int rgb = PRESETS[i], at = i;
             ImageButton b = new ImageButton(a);
+            b.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                public void onFocusChange(View v, boolean has) { if (has) lastPreset[0] = at; }
+            });
             b.setImageDrawable(symbol(a, rgb, 28, 22));
             b.setContentDescription(PRESET_NAMES[i]);
             b.setPadding(8, b.getPaddingTop(), 8, b.getPaddingBottom());
@@ -296,19 +300,27 @@ final class PeakingColor {
             }
         });
         // MENU: as Cancel (the dismiss listener puts the one from before back). The control wheels and C1 as in the
-        // settings (SettingsActivity.dispatchKeyEvent): wheel 1 the next or the one before, round (the sliders, the
-        // ready colours, Cancel, Apply), wheel 2 the slider there a step (at its end it stays), wheel 3 nothing, C1
-        // to Apply (without applying). Clockwise is down and on.
-        final LinearLayout keysIn = box;
+        // settings (SettingsActivity.dispatchKeyEvent): wheel 1 the next or the one before, round: the three sliders,
+        // the ready colours as one (the one that had the focus last), Cancel, Apply; wheel 2 the slider there a step
+        // (at its end it stays), or on the ready colours the next or the one before, round (the focus only: the
+        // button picks it, as before); wheel 3 nothing; C1 to Apply (without applying). Clockwise is down and on.
+        final View[] stops = {bars[0], bars[1], bars[2], presets, cancel, ok};
         Navigation.keys(a, d, new DialogInterface.OnKeyListener() {
             public boolean onKey(DialogInterface di, int keyCode, KeyEvent e) {
                 int w = Navigation.wheel(e.getScanCode());
                 if (w == 0 && e.getScanCode() != Navigation.C1) return false;
                 if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
                 View cur = d.getCurrentFocus();
+                boolean inPresets = cur != null && cur.getParent() == presets;
+                int dir = w > 0 ? 1 : -1, n = presets.getChildCount();
                 if (e.getScanCode() == Navigation.C1) ok.requestFocus();
-                else if (Math.abs(w) == 1) Navigation.ring(keysIn, cur, w > 0 ? 1 : -1);
-                else if (Math.abs(w) == 2 && cur instanceof SeekBar) Navigation.nudge(cur, w > 0 ? 1 : -1);
+                else if (Math.abs(w) == 1) {
+                    int i = java.util.Arrays.asList(stops).indexOf(inPresets ? presets : cur);
+                    View to = stops[i < 0 ? (dir > 0 ? 0 : stops.length - 1) : ((i + dir) % stops.length + stops.length) % stops.length];
+                    (to == presets ? presets.getChildAt(lastPreset[0]) : to).requestFocus();
+                } else if (Math.abs(w) == 2 && cur instanceof SeekBar) Navigation.nudge(cur, dir);
+                else if (Math.abs(w) == 2 && inPresets)
+                    presets.getChildAt(((presets.indexOfChild(cur) + dir) % n + n) % n).requestFocus();
                 return true;
             }
         });

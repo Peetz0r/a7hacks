@@ -108,6 +108,7 @@ static void sdsnapshot(const volatile u16 *ob, int j) {
             if (sn[i] == B->ours[j][q]) sn[i] = B->save[j][q];
         }
     }
+    sdclearmap();
 }
 /* row Y of the shutdown screen's frame (sdf.comp) into buffer OB (J): in 32-byte bursts (the OSD is uncached: 3x
  * faster than a word at a time, 2026-12-16); where a box of ours (the clock, a toast) is, the frame goes in under

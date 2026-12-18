@@ -79,6 +79,9 @@ int sdload(void) {
     u32 sum = 0; const volatile u8 *b = (const volatile u8 *)mp;   /* every page there: read through once */
     for (long i = 0; i < size; i += 4096) sum += b[i];
     (void)sum;
+    /* our own frame buffers' pages too, now and not at the first switch-off (where the faults for them made the
+     * first frames take ~twice as long, 2026-12-18): ~1.2 MB, which that switch-off would take anyway */
+    for (u32 i = 0; i < OSDW * OSDH / 2; i += 1024) { ((volatile u32 *)sdf.snap)[i] = 0; ((volatile u32 *)sdf.comp)[i] = 0; }
     sd.gif = m[3] == 'G';
     if (!sd.gif) { sdfr = (const u32 *)(mp + 4); sd.n = 1; sdf.ms[0] = sd.loop = 1000; sd.cur = sdfr; sd.curi = 0; return 1; }
     gif.d = (const u8 *)(mp + 4); gif.n = (u32)size - 4;
@@ -145,13 +148,26 @@ static inline u32 sdmix(u32 w, u32 s) {
     }
     return n;
 }
+/* which 32 pixels of sdf.snap are all 0: Sony's OSD is mostly empty (live view with the grid: 68% of them,
+ * 2026-12-18; whole rows only 16 of 480), and there a frame's transparent pixels are simply 0 */
+void sdclearmap(void) {
+    for (u32 c = 0; c < OSDW * OSDH / 32; c++) {
+        u32 o = 0;
+        for (u32 i = c * 16; i < c * 16 + 16; i++) o |= sdf.snap[i];
+        sdf.clear[c] = !o;
+    }
+}
 /* where the picture isn't opaque it goes over Sony's OSD as it was when the hold began (sdf.snap; Sony's UI doesn't
- * draw during the hold): row Y of sdf.comp, the frame as painted */
+ * draw during the hold): row Y of sdf.comp, the frame as painted. Where sdf.snap is all 0 (sdf.clear), it isn't
+ * read: reading it was most of what a frame not all opaque (a dissolve) cost more than an opaque one */
 void sdblendrow(u32 y) {
     const u32 *c = sd.cur;
-    for (u32 i = y * (OSDW / 2), e = i + OSDW / 2; i < e; i++) {
-        u32 w = c[i];
-        sdf.comp[i] = (w & 0x000f000fu) == 0x000f000fu ? w : sdmix(w, sdf.snap[i]);   /* both opaque: as is */
+    for (u32 i = y * (OSDW / 2), e = i + OSDW / 2; i < e; i += 16) {
+        if (sdf.clear[i / 16]) { for (u32 k = i; k < i + 16; k++) sdf.comp[k] = sdmix(c[k], 0); continue; }
+        for (u32 k = i; k < i + 16; k++) {
+            u32 w = c[k];
+            sdf.comp[k] = (w & 0x000f000fu) == 0x000f000fu ? w : sdmix(w, sdf.snap[k]);   /* both opaque: as is */
+        }
     }
 }
 void sdcompose(void) { for (u32 y = 0; y < OSDH; y++) sdblendrow(y); }

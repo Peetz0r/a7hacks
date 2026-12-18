@@ -390,6 +390,7 @@ struct sdframes {
     u32 snap[OSDW * OSDH / 2];    /* Sony's OSD as it was when the hold began (under a picture not opaque) */
     u32 comp[OSDW * OSDH / 2];    /* the frame as painted: sd.cur over snap (sdcompose) */
     u32 slot[OSDW * OSDH / 2];    /* the decoder thread's frame for the loop (sdready, sdtaken) */
+    u8 clear[OSDW * OSDH / 32];   /* each 32 pixels of snap: all 0 (Sony's OSD empty there: sdblendrow needn't read it) */
 };
 extern struct sdframes sdf;
 int sdrw(u32 a, void *b, int n, int wr);
@@ -398,6 +399,7 @@ void sdgo(int i);
 const char *sdin(int pid);
 void sdout(void);
 void sdblendrow(u32 y);
+void sdclearmap(void);
 void sdcompose(void);
 void cpw(volatile u32 *d, const volatile u32 *s, u32 n);
 void cpb(volatile u32 *d, const volatile u32 *s, u32 n);

@@ -10,7 +10,8 @@ import android.view.View;
 /**
  * The camera's keys, the same on every screen: MENU goes back one step (a dialog or drop-down list closes, the
  * settings go back to the main screen, the main screen leaves the app), the shutter half-press goes straight to
- * shooting (giveHalfPressToCamera; should it reach us anyway, it leaves the app from anywhere). Leaving is done the
+ * shooting (giveHalfPressToCamera; should it reach us anyway, it closes a dialog, and leaves the app if the camera
+ * hasn't taken over: leaveSoon). Leaving is done the
  * way the camera's own apps do it.
  */
 public class Navigation {
@@ -67,10 +68,11 @@ public class Navigation {
         a.sendBroadcast(i);
     }
 
-    /** For an activity's onKeyDown: the half-press leaves the app, MENU does back. True when the key was one of them. */
+    /** For an activity's onKeyDown: the half-press leaves the app (leaveSoon), MENU does back. True when the key was
+     *  one of them. */
     static boolean onKeyDown(Activity a, int keyCode, KeyEvent event, Runnable back) {
         if (isHalfPress(keyCode, event)) {
-            toMenu(a);
+            if (event.getRepeatCount() == 0) leaveSoon(a);
             return true;
         }
         if (isMenu(keyCode)) {
@@ -80,7 +82,7 @@ public class Navigation {
         return false;
     }
 
-    /** A dialog: MENU closes it, the half-press closes it and leaves the app. Done when the key comes up, so that
+    /** A dialog: MENU closes it, the half-press closes it and leaves the app (leaveSoon). Done when the key comes up, so that
      *  its release doesn't go to the screen below. */
     static void keys(final Activity a, final Dialog d) {
         d.setOnKeyListener(new DialogInterface.OnKeyListener() {
@@ -123,8 +125,19 @@ public class Navigation {
         if (!half && !isMenu(keyCode)) return false;
         if (event.getAction() == KeyEvent.ACTION_UP) {
             close.run();
-            if (half) toMenu(a);
+            if (half) leaveSoon(a);
         }
         return true;
+    }
+
+    /** The half-press reached us: the camera normally takes it itself (giveHalfPressToCamera), and then Sony's launcher
+     *  closes us. So we only leave for the app list (toMenu) if we are still in front a second later (our window has
+     *  the focus): leaving at once while the camera took over too left Sony's launcher on top of its black one,
+     *  ignoring every key, the screen black (2026-12-18, a half-press with the peaking colour picker open). */
+    static void leaveSoon(final Activity a) {
+        final View w = a.getWindow().getDecorView();
+        w.postDelayed(new Runnable() {
+            public void run() { if (w.hasWindowFocus() && !a.isFinishing()) toMenu(a); }
+        }, 1000);
     }
 }

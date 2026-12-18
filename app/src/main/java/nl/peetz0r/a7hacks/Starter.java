@@ -172,12 +172,15 @@ public class Starter {
      *  soon as it has ended (at most 3 s; still there then: the next try, 30 s on, as startLoop), all in one command,
      *  not stopped here and started on the service's next round: while no font loop runs, nothing holds our pages,
      *  and the kernel may drop some and read Sony's back from flash next to others still ours (the new loop puts such
-     *  half patched ranges right, font.c fhalf, but better they don't come about). */
+     *  half patched ranges right, font.c fhalf, but better they don't come about). Kept short for MAX_COMMAND (an
+     *  earlier, longer one never ran at all: "command too long", 2026-12-18): the old status goes first, on its own;
+     *  no pid (no file) fails at the kill; the wait is 10 rounds of 0.3 s. */
     static void replaceFont(String tool) throws NativeException {
-        String cmd = "cd /android/dev;read p<a7hacks.ft.p;rm -f a7hacks.ft;[ -n \"$p\" ]&&kill $p&&{ n=0;"
-            + "while [ -e /proc/$p/exe ]&&[ $n -lt 30 ];do usleep 100000;n=$((n+1));done;};"
-            + "[ -e /proc/$p/exe ]||{ " + tool + " --font-patcher >/dev/null 2>&1 &echo $!>a7hacks.ft.p;}";
+        String cmd = "cd /android/dev;read p<a7hacks.ft.p;e=/proc/$p/exe;"
+            + "kill $p&&for i in 1 2 3 4 5 6 7 8 9 0;do [ -e $e ]&&usleep 300000;done;"
+            + "[ -e $e ]||{ " + tool + " --font-patcher >/dev/null 2>&1 &echo $!>a7hacks.ft.p;}";
         if (cmd.length() > MAX_COMMAND) throw new NativeException("command too long");
+        Shell.exec("rm -f /android/dev/a7hacks.ft");
         Shell.exec(cmd);
     }
 

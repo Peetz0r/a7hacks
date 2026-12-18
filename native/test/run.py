@@ -2,6 +2,7 @@
 """Before/after tests for the root helper (native/helper/): runs two builds of it on the same fake camera and
 says where they do something different. See --help."""
 import argparse
+import concurrent.futures
 import re
 import hashlib
 import os
@@ -44,10 +45,12 @@ clang); later ones with zig cc and musl (a7hacks.zig, ZIG, else zig), as app/bui
 has a main of its own, each side is two binaries, the helper and liba7research.so; the research cases (RESEARCH)
 run the second (before that, one binary did both).
 
-Usage: run.py [--ref COMMIT] [--new COMMIT] [--case NAME ...] [--list] [--keep] [--capture FILE] [--firmware DIR]
+Usage: run.py [--ref COMMIT] [--new COMMIT] [--case NAME ...] [-j N] [--list] [--keep] [--capture FILE] [--firmware DIR]
   --list      the cases, with what each runs
   --keep      leave each run's fake camera in build/test/runs/ for a look
   --show      print what each build did (stdout, log size, pages), not only the differences
+  -j N        runs at a time (default: the number of CPUs); each has its own fake camera, the results print
+              in case order all the same
 Exit status: 0 both builds did the same in every case, 1 some case differs, 2 couldn't run.
 
 This help text was written by an LLM"""
@@ -57,6 +60,8 @@ This help text was written by an LLM"""
 # running live view), stop time (fake seconds)
 SS50 = "32,00,\n"                       # SteadyShot focal length 50 mm (a7hacks.ss, as the sampler writes it)
 ALL = "font accentcolor=120 time24 manuallens displevel peaking filesystem nfc=https://example.org/a7 osd shutdown=2.5\n"
+# the cases that take long (all the pictures, 15-40 s each): started first when runs go side by side (-j)
+SLOW = {"font-all", "font-fontonly", "font-accentonly", "font-then-restore"}
 CASES = [
     ("help", ["--help"], {}, 10),
     ("version", ["--version"], {}, 10),
@@ -524,6 +529,7 @@ def main():
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--show", action="store_true")
+    ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 1)
     caps = sorted(f for f in os.listdir(os.path.join(PROJECT, "testdata")) if f.startswith("capture-")) \
         if os.path.isdir(os.path.join(PROJECT, "testdata")) else []
     ap.add_argument("--capture", default=os.path.join(PROJECT, "testdata", caps[-1]) if caps else None)
@@ -553,11 +559,16 @@ def main():
     build(source(args.new, work, "new"), new, work)
     print("ref: %s, new: %s; %d cases" % (args.ref, args.new or "the working tree", len(cases)))
     ok = True
-    for c in cases:
-        x = "-research" if c[0] in RESEARCH else ""
-        a = run(root, work, ref + x, c, args.keep)
-        b = run(root, work, new + x, c, args.keep)
-        ok &= compare(c[0], a, b, conf, args.show)
+    with concurrent.futures.ThreadPoolExecutor(max(1, args.jobs)) as pool:   # the runs are processes: threads will do
+        # the slowest first, so the last ones to finish are short
+        order = sorted(cases, key=lambda c: c[0] not in SLOW)
+        runs = {}
+        for c in order:
+            x = "-research" if c[0] in RESEARCH else ""
+            runs[c[0]] = [pool.submit(run, root, work, h + x, c, args.keep) for h in (ref, new)]
+        for c in cases:
+            a, b = (f.result() for f in runs[c[0]])
+            ok &= compare(c[0], a, b, conf, args.show)
     print("all the same" if ok else "SOME CASES DIFFER")
     return 0 if ok else 1
 

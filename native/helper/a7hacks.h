@@ -397,6 +397,7 @@ int sdload(void);
 void sdgo(int i);
 const char *sdin(int pid);
 void sdout(void);
+void sdblendrow(u32 y);
 void sdcompose(void);
 void cpw(volatile u32 *d, const volatile u32 *s, u32 n);
 void cpb(volatile u32 *d, const volatile u32 *s, u32 n);

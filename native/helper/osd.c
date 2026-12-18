@@ -137,22 +137,7 @@ static void sdrow(volatile u16 *ob, int j, int y) {
 static void sdpaint(volatile u16 *ob, int j) { for (int y = 0; y < OSDH; y++) sdrow(ob, j, y); }
 /* a new frame (sd.cur) blended over sdf.snap into sdf.comp and into buffer OB (J), a row at a time (each row painted
  * while it is still in the cache: one pass less over the slow memory) */
-static void sdshow(volatile u16 *ob, int j) {
-    for (int y = 0; y < OSDH; y++) {
-        u32 i0 = (u32)y * (OSDW / 2);
-        for (u32 i = i0; i < i0 + OSDW / 2; i++) {
-            u32 w = sd.cur[i];
-            if ((w & 0x000f000fu) == 0x000f000fu) { sdf.comp[i] = w; continue; }   /* both opaque: as is */
-            u32 n = 0;
-            for (int h = 0; h < 32; h += 16) {
-                u16 f = (u16)(w >> h), d = (u16)(sdf.snap[i] >> h);
-                n |= (u32)((f & 15) == 15 ? f : !(f & 15) ? d : overf(f, d)) << h;
-            }
-            sdf.comp[i] = n;
-        }
-        sdrow(ob, j, y);
-    }
-}
+static void sdshow(volatile u16 *ob, int j) { for (u32 y = 0; y < OSDH; y++) { sdblendrow(y); sdrow(ob, j, (int)y); } }
 static u16 cksony(const volatile u16 *o, int j, int x, int y);
 /* Sony's menu: opaque and dark just above and below the bottom-left place, in buffer O (J) */
 static int ckmenu(const volatile u16 *o, int j) {

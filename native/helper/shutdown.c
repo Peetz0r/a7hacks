@@ -131,20 +131,30 @@ void sdout(void) {
     sc(SYS_CLOSE, sd.fd, 0, 0, 0, 0);
     sd.fd = -1;
 }
+/* one word of a frame that isn't two opaque pixels (W) over Sony's OSD (S): an opaque pixel as it is, a transparent
+ * one Sony's, and only one in between (SHUTDOWN.PNG's soft edges) blended. Alpha 0 or 15 in both: a mask (alpha *
+ * 0x1111: 0 or 0xffff) and no branch per pixel: a dissolve's pixels are opaque or not at random, and the branches
+ * that guessed wrong cost such a frame 7 to 25% (camera, live view, 2026-12-18; most of the rest is reading S) */
+static inline u32 sdmix(u32 w, u32 s) {
+    u32 a = w & 0x000f000fu;
+    if (!((a + 0x00010001u) & 0x000e000eu)) { u32 m = a * 0x1111u; return (w & m) | (s & ~m); }
+    u32 n = 0;
+    for (int h = 0; h < 32; h += 16) {
+        u16 f = (u16)(w >> h), d = (u16)(s >> h);
+        n |= (u32)((f & 15) == 15 ? f : !(f & 15) ? d : overf(f, d)) << h;
+    }
+    return n;
+}
 /* where the picture isn't opaque it goes over Sony's OSD as it was when the hold began (sdf.snap; Sony's UI doesn't
- * draw during the hold): sdf.comp, the frame as painted */
-void sdcompose(void) {
-    for (u32 i = 0; i < OSDW * OSDH / 2; i++) {
-        u32 w = sd.cur[i];
-        if ((w & 0x000f000fu) == 0x000f000fu) { sdf.comp[i] = w; continue; }       /* both opaque: as is */
-        u32 n = 0;
-        for (int h = 0; h < 32; h += 16) {
-            u16 f = (u16)(w >> h), d = (u16)(sdf.snap[i] >> h);
-            n |= (u32)((f & 15) == 15 ? f : !(f & 15) ? d : overf(f, d)) << h;
-        }
-        sdf.comp[i] = n;
+ * draw during the hold): row Y of sdf.comp, the frame as painted */
+void sdblendrow(u32 y) {
+    const u32 *c = sd.cur;
+    for (u32 i = y * (OSDW / 2), e = i + OSDW / 2; i < e; i++) {
+        u32 w = c[i];
+        sdf.comp[i] = (w & 0x000f000fu) == 0x000f000fu ? w : sdmix(w, sdf.snap[i]);   /* both opaque: as is */
     }
 }
+void sdcompose(void) { for (u32 y = 0; y < OSDH; y++) sdblendrow(y); }
 void cpw(volatile u32 *d, const volatile u32 *s, u32 n) { for (u32 i = 0; i < n; i++) d[i] = s[i]; }
 void cpb(volatile u32 *d, const volatile u32 *s, u32 n) {    /* n: a multiple of 8 */
     __asm__ volatile("1: ldmia %1!, {r3, r4, r5, r6, r7, r8, r9, r10}\n\tstmia %0!, {r3, r4, r5, r6, r7, r8, r9, r10}\n\tsubs %2, %2, #8\n\tbne 1b"

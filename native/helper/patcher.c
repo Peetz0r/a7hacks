@@ -41,6 +41,7 @@ static void report(void) {
         if (pic.on && pic.texd >= 0) { k = scat(st, k, " g"); k = scatn(st, k, (u32)(pic.texd + (pic.texe > 0 ? pic.texe : 0) + (pic.texa > 0 ? pic.texa : 0))); }
         if (ft.noicons) k = scat(st, k, " noicons");
         if (ft.noandroid) k = scat(st, k, " noandroid");
+        if (ft.halves) { k = scat(st, k, " x"); k = scatn(st, k, (u32)ft.halves); }
         if (tookf) { k = scat(st, k, " f"); k = scatn(st, k, tookf); }
         if (tookp) { k = scat(st, k, " s"); k = scatn(st, k, tookp); }
     }

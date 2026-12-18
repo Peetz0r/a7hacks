@@ -105,9 +105,11 @@ static int fset1(int f, int i) {
  * has (FIBMAP). Used only if they hash to the original's hash. */
 static u8 forigb[65536];                /* a range is at most 64 KB (u16 lengths) */
 static const u8 *forig(int f, int i) {
-    static int dev = -2;
+    static int devs[2] = {-2, -2};               /* the block devices of /usr (the UI's fonts) and AFONTMNT */
     const struct pf *P = &pfs[f];
-    if (dev == -2) dev = mountdev(AFONTMNT);
+    int u = P->path[1] == 'u';
+    if (devs[u] == -2) devs[u] = mountdev(u ? "/usr" : AFONTMNT);
+    int dev = devs[u];
     if (dev < 0) return 0;                       /* (a range always fits forigb) */
     int h = sc(SYS_OPEN, (long)P->path, 0, 0, 0, 0);
     if (h < 0) return 0;
@@ -137,6 +139,40 @@ static const u8 *forig(int f, int i) {
  * stopped; Android starts them again, drawing with the font as it is now. That happens mostly at the start (nothing
  * of theirs on screen yet) or when the switch changes in our app (ours: they're in the background). Other apps
  * get the new font when they next start. Returns how many were stopped. */
+/* Range i of file f half ours: Sony's original from flash is exactly the known one, and each page of the range in
+ * memory holds either all Sony's bytes or all ours. That happens when the kernel dropped some of our pages while no
+ * patcher held them (between one patcher's stop and the next one's start: a restart) and read them from flash
+ * again, next to others still ours. Seen once 2026-12-18 ("badfile" after several restarts in a row, until a cold
+ * boot). 1 = such a range, 0 = anything else (not the file we know: leave it alone). */
+static int fhalf(int f, int i) {
+    const struct pf *P = &pfs[f];
+    const u8 *o = forig(f, i);
+    if (!o) return 0;
+    const u8 *p = P->map + P->off[i], *nw = P->data + P->src[i];
+    int n = P->len[i], dl = P->dlen[i];
+    for (int k = 0; k < n; ) {
+        int e = k + 4096 - (int)((P->off[i] + (u32)k) & 4095);
+        if (e > n) e = n;
+        int sony = 1, ours = 1;
+        for (int j = k; j < e; j++) {
+            if (p[j] != o[j]) sony = 0;
+            if (p[j] != (j < dl ? nw[j] : 0)) ours = 0;
+        }
+        if (!sony && !ours) return 0;
+        k = e;
+    }
+    return 1;
+}
+/* every range of file f (mapped) exactly ours or Sony's, those half ours (fhalf) first put back to Sony's (from
+ * flash, as --font-restore does; ours go in again as usual): 0, or -1 if any range is neither */
+static int fknown(int f) {
+    for (int i = 0; i < pfs[f].count; i++) {
+        if (frange(f, i) >= 0) continue;
+        if (!fhalf(f, i) || funset(f, i) != 0) return -1;
+        ft.halves++;
+    }
+    return 0;
+}
 static const char *const arapps[] = {"com.sony.scalar.dlsys.scalaralauncher", "com.sony.scalar.dlsys.scalarasoftkeyboard"};
 static int arestart(void) {
     static char cbuf[64];
@@ -280,24 +316,21 @@ static u32 fwin[MAXWIN]; static int fwf[MAXWIN], nfwin = -1; static u32 fwt;   /
  * own back); 0, or the patcher's exit code (status written) */
 int fontstart(void) {
     for (int f = 0; f < NPF; f++) act[f] = 0;
-    ft.noicons = ft.noandroid = 0;
+    ft.noicons = ft.noandroid = ft.halves = 0;
     if (sw & SW_FONT) {
         int r = fontmap(0, 1);
         if (r < 0) {
             const char *e = r == -1 ? "error open font" : r == -2 ? "badfile" : r == -3 ? "error map" : "error lock";
             ftstatus(e); out(e); return r == -2 ? 3 : 2;
         }
-        for (int i = 0; i < pfs[0].count; i++)
-            if (frange(0, i) < 0) { ftstatus("badfile"); out("badfile"); return 3; }   /* not the file we know: touch nothing */
+        if (fknown(0) < 0) { ftstatus("badfile"); out("badfile"); return 3; }   /* not the file we know: touch nothing */
         act[0] = 1;
         /* the icons: only if it is exactly the file we know too */
-        int ok = fontmap(1, 1) == 0;
-        for (int i = 0; ok && i < pfs[1].count; i++) if (frange(1, i) < 0) ok = 0;
+        int ok = fontmap(1, 1) == 0 && fknown(1) == 0;
         if (ok) act[1] = 1; else { ft.noicons = 1; fontunmap(1); }
         /* Android's fonts: each only if it is exactly the file we know too */
         for (int f = AF; f < NPF; f++) {
-            ok = fontmap(f, 1) == 0;
-            for (int i = 0; ok && i < pfs[f].count; i++) if (frange(f, i) < 0) ok = 0;
+            ok = fontmap(f, 1) == 0 && fknown(f) == 0;
             if (ok) act[f] = 1; else { ft.noandroid = 1; fontunmap(f); }
         }
     } else if (fontoff() == 0 && fontwas > 0) { flushcache(); labelflush(1); }   /* the font switched off: the

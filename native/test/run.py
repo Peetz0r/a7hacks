@@ -63,7 +63,7 @@ This help text was written by an LLM"""
 SS50 = "32,00,\n"                       # SteadyShot focal length 50 mm (a7hacks.ss, as the sampler writes it)
 ALL = "font accentcolor=120 time24 manuallens displevel peaking filesystem nfc=https://example.org/a7 osd shutdown=2.5\n"
 # the cases that take long (all the pictures, 15-40 s each): started first when runs go side by side (-j)
-SLOW = {"font-fontonly", "font-accentonly", "font-then-restore"}
+SLOW = {"font-half", "font-fontonly", "font-accentonly", "font-then-restore"}
 CASES = [
     ("help", ["--help"], {}, 10),
     ("version", ["--version"], {}, 10),
@@ -82,6 +82,10 @@ CASES = [
     ("font-fontonly", ["--font-patcher"], {"/android/dev/a7hacks.on": "font\n"}, 120),
     ("font-accentonly", ["--font-patcher"], {"/android/dev/a7hacks.on": "accentcolor=240\n"}, 300),
     ("font-none", ["--font-patcher"], {"/android/dev/a7hacks.on": "\n"}, 60),
+    # a restart that found the UI font half ours: page 0x1f of it read from flash again between the two patchers
+    # (range 14, 0x1ff74.., goes on into page 0x20): the second one puts it back to Sony's, then ours in
+    ("font-half", [["--font-patcher"], ["--font-patcher"]], {"/android/dev/a7hacks.on": "font\n",
+                   "shim": "droppage /usr/share/app/UniversOTS-SJ_wIcon.ltt 1f\n"}, 120),
     ("font-restore", ["--font-restore"], {}, 60),
     # also the patcher with every switch on (its first step: files, memory and log compared as they are after it)
     ("font-then-restore", [["--font-patcher"], ["--font-restore"]], {"/android/dev/a7hacks.on": ALL, "/android/dev/a7hacks.ss": SS50,

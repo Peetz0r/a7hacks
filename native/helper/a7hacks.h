@@ -215,6 +215,7 @@ struct ftst {
     int done, left, total;        /* ranges in, still to come, in all */
     int wrote;                    /* fontstep wrote some of the UI's (its caches are out of date) */
     int noicons, noandroid;       /* the icon font, Android's fonts: not the files we know, left alone */
+    int halves;                   /* ranges found half ours at the start, put back to Sony's first (fhalf) */
     int cache, labels;            /* glyphs marked stale, labels taken out by the last flush (-1: none found, -2: none yet) */
 };
 extern struct ftst ft;

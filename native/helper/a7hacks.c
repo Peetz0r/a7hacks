@@ -64,14 +64,15 @@
  * so do the camera's pictures (pics.c), and the orange accent colour turns green (pictures and
  * color_cmn.uxc, style_cmn.uxc). Each by its switch (font, accentcolor, ...: see "the switches" in switches.c); the patcher
  * leaves a file alone that isn't exactly the one this was made for (status gets "noicons" / "noandroid" / "nopics"). Status (on N
- * [cM | nocache] [tK | nolabels] [pP[/T] | nopics] [qQ] [rR] [mM] [aA] [noicons] [noandroid] | partial N/M [pP/T] | off [pics] |
+ * [cM | nocache] [tK | nolabels] [pP[/T] | nopics] [qQ] [rR] [mM] [aA] [noicons] [noandroid] [xX] | partial N/M [pP/T] | off [pics] |
  * badfile | error ...; M = cached characters marked; P/T: pictures done of how many, while they are still being done; Q:
  * pictures left as another way did them (font or accentcolor switched since the camera started); R: pictures that
  * stay Sony's (no room in this colour); M: pictures with shades merged to fit (or only our lettering kept); hH: the time in 24
  * hours (codepatch.c, cpapply) in H places; dD: DISP Level with the histogram, D places; iI: live view shows the focal
  * length I instead of F--; kYYCBCR: focus peaking's
  * "Custom" colour (Sony's Yellow) is ours, in Y, Cb, Cr (from /android/dev/a7hacks.pk); u: the NFC tag is our link
- * (codepatch.c, NFC); fF, sS: seconds from the
+ * (codepatch.c, NFC); xX: X font ranges were half ours at the start (pages read from flash again while no patcher
+ * held them: put back to Sony's first, then ours as usual; see fhalf in font.c); fF, sS: seconds from the
  * patcher's start until the font, and the pictures, were all in) goes to
  * /android/dev/a7hacks.ft. A stop (SIGTERM, the app's Restart) is held off while
  * the patcher writes, so nothing is left half written.

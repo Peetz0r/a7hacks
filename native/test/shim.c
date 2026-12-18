@@ -14,6 +14,8 @@
  *    the OSD loop watches) flipping every 33 ms of the fake clock between the captured value and another;
  *  - "snap PA LEN" lines (run.py: the OSD buffers): those bytes of /dev/mem copied to /test/snap-PA when the stop
  *    time comes, just before the SIGTERM (what was on screen then: the loops put Sony's pixels back as they end);
+ *  - "droppage PATH PAGE" lines (hex): that page of the file gets its own bytes again at each start (a step of a
+ *    case: the kernel having dropped it while no patcher held it, next to pages still ours);
  *  - drop_caches: the file pages nobody has mapped (neither the UI, from the capture, nor the helper now) get the
  *    file's own bytes again, as the kernel drops clean page cache and reads it from flash anew;
  *  - FIGETBSZ and FIBMAP for the firmware's files ("fibmap PATH BLOCKSIZE INDEX COUNT" lines, the blocks in
@@ -161,7 +163,9 @@ static int sh_udopen(void) {
 static int sh_file(const char *path) { for (int i = 0; i < sh_nfiles; i++) if (sh_eq(sh_files[i], path)) return i; return -1; }
 
 static char sh_conf[2 << 20];
+static void sh_droppage(const char *path, unsigned pg);
 static void sh_start(void) {
+    char dropf[4][96]; unsigned dropp[4]; int ndrop = 0;
     sh_init = 1;
     sh_pid = sc_real(20 /* getpid */, 0, 0, 0, 0, 0);
     sh_mem = sc_real(5, (long)"/dev/mem", SH_O_RDWR, 0, 0, 0);
@@ -185,6 +189,10 @@ static void sh_start(void) {
             sh_snap[sh_nsnap] = (unsigned)sh_hexv(&p); while (*p == ' ') p++;
             sh_snapn[sh_nsnap++] = (unsigned)sh_hexv(&p);
         }
+        else if (sh_eq(w, "droppage") && ndrop < 4) {
+            sh_word(&p, dropf[ndrop], sizeof dropf[0]);
+            dropp[ndrop++] = (unsigned)sh_hexv(&p);
+        }
         else if (sh_eq(w, "stop")) { unsigned long s = 0; while (*p >= '0' && *p <= '9') s = s * 10 + *p++ - '0'; sh_stop = sh_sec + s; }
         else if (sh_eq(w, "file") && sh_nfiles < SH_FILES) {
             sh_word(&p, path, sizeof path); sh_cpy(sh_files[sh_nfiles], path, 96);
@@ -201,6 +209,7 @@ static void sh_start(void) {
         if (*p) p++;
     }
     sh_udload();
+    for (int i = 0; i < ndrop; i++) sh_droppage(dropf[i], dropp[i]);
     sh_fmfd = sc_real(5, (long)"/test/fibmap", SH_O_RDONLY, 0, 0, 0);
     if (sh_lvflip && sh_pread(sh_mem, &sh_lv0, 4, SH_LVREG) != 4) sh_lvflip = 0;
     sh_s("start pid "); sh_d(sh_pid); sh_s("\n");
@@ -323,6 +332,18 @@ static long sh_mapfile(long addr, long len, long prot, long flags, int f, long p
     }
     if (sh_nmap < SH_MAPS) { sh_mbase[sh_nmap] = (unsigned long)base; sh_mlen[sh_nmap] = (unsigned long)(np * 4096); sh_mfile[sh_nmap++] = k; }
     return base;
+}
+/* "droppage": page pg of the file at path back to the file's own bytes, wherever it is */
+static void sh_droppage(const char *path, unsigned pg) {
+    static unsigned char b[4096];
+    int k = sh_file(path), f = k >= 0 ? sc_real(5, (long)path, SH_O_RDONLY, 0, 0, 0) : -1;
+    if (f < 0) return;
+    long r = sh_pread(f, b, 4096, (unsigned long long)pg * 4096);
+    if (r < 0) r = 0;
+    for (long i = r; i < 4096; i++) b[i] = 0;
+    sh_pwrite(sh_mem, b, 4096, sh_pa(k, pg));
+    sc_real(6, f, 0, 0, 0, 0);
+    sh_s("droppage "); sh_s(path); sh_s(" "); sh_d((long)pg); sh_s("\n");
 }
 /* drop_caches: every file page that isn't mapped (by the UI: its pages are the "page" lines; by us: sh_mfile) back
  * to the file's own bytes (the fake camera's files are the flash) */

@@ -159,7 +159,7 @@ public class Starter {
      * peaking colour): each as the switches say (writeSwitches). The labels the camera had already drawn and kept as pictures (menu items, page numbers, icons) are taken out
      * of its store, so they get drawn again in the new font when next shown. "--font-restore" puts the camera's
      * own back. Status in /dev/a7hacks.ft:
-     * "on N [cM | nocache] [tK | nolabels] [pP | nopics] [aA] [noicons] [noandroid]" | "off [pics]" |
+     * "on N [cM | nocache] [tK | nolabels] [pP | nopics] [aA] [noicons] [noandroid] [xX]" | "off [pics]" |
      * "partial N/M" | "off" | "badfile" | "error ...".
      */
     static final File FONT_STATUS = new File("/dev/a7hacks.ft");
@@ -168,12 +168,18 @@ public class Starter {
         startLoop(tool, "--font-patcher", "ft");
     }
 
-    /** Stops the font loop, leaving its changes in place (the supervisor starts a new loop, which finds them done
-     *  and carries on). The loop holds a stop off while it writes, so nothing is left half written. */
-    static void stopFont() throws NativeException {
-        stopLoop("ft");
+    /** Replaces the font loop with a new one (a restart, new switches): the old one stopped and the new one started as
+     *  soon as it has ended (at most 3 s; still there then: the next try, 30 s on, as startLoop), all in one command,
+     *  not stopped here and started on the service's next round: while no font loop runs, nothing holds our pages,
+     *  and the kernel may drop some and read Sony's back from flash next to others still ours (the new loop puts such
+     *  half patched ranges right, font.c fhalf, but better they don't come about). */
+    static void replaceFont(String tool) throws NativeException {
+        String cmd = "cd /android/dev;read p<a7hacks.ft.p;rm -f a7hacks.ft;[ -n \"$p\" ]&&kill $p&&{ n=0;"
+            + "while [ -e /proc/$p/exe ]&&[ $n -lt 30 ];do usleep 100000;n=$((n+1));done;};"
+            + "[ -e /proc/$p/exe ]||{ " + tool + " --font-patcher >/dev/null 2>&1 &echo $!>a7hacks.ft.p;}";
+        if (cmd.length() > MAX_COMMAND) throw new NativeException("command too long");
+        Shell.exec(cmd);
     }
-
 
     /**
      * SSH/SFTP: "liba7ssh.so --run" (native/ssh/a7ssh/) runs as a root loop of its own while A7HACKS.INI's [ssh]

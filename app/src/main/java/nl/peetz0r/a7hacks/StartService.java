@@ -25,6 +25,8 @@ public class StartService extends Service {
     static volatile long lastLabelTry = 0;
     static volatile long lastOsdTry = 0;
     static volatile long lastFontTry = 0;
+    /** the font loop to be replaced by a new one at once (Starter.replaceFont), not stopped and started later */
+    static volatile boolean fontReplace = false;
     static volatile long lastClockTry = 0;
     static volatile long lastFsTry = 0;
     static volatile long lastSummerTry = 0;
@@ -111,11 +113,7 @@ public class StartService extends Service {
         } catch (Throwable t) {
             jlog(ctx, "stopping the label loop failed: " + t);
         }
-        try {
-            Starter.stopFont();
-        } catch (Throwable t) {
-            jlog(ctx, "stopping the font loop failed: " + t);
-        }
+        fontReplace = true;                 // the font loop: replaced in one go once the switches are written
         try {
             Starter.stopOsd();
         } catch (Throwable t) {
@@ -206,7 +204,7 @@ public class StartService extends Service {
             AppLog.add(off.length() == 0 ? "A7HACKS.INI: all switches on" : "A7HACKS.INI: switched off: " + off);
         try {
             // the font loop runs whatever its switches (it holds the pictures: see a7hacks.c, font)
-            if (!sw.same(was, Switches.FONT_LOOP)) { Starter.stopFont(); lastFontTry = 0; }   // again at once
+            if (!sw.same(was, Switches.FONT_LOOP)) fontReplace = true;   // a new one at once (Starter.replaceFont)
             if (!sw.same(was, Switches.LABEL_LOOP)) { Starter.stopLabel(); lastLabelTry = 0; }   // puts back what is off
             if (!sw.same(was, Switches.OSD_LOOP)) { Starter.stopOsd(); lastOsdTry = 0; }   // it takes its pixels away
             int[] lensOnly = {Switches.LENS};
@@ -349,6 +347,7 @@ public class StartService extends Service {
         AppLog.add("Services started");
         boolean labelRan = false;              // the label loop has run (so it is the one to put Sony's labels back)
         String picturesOld = null;             // the "qN" last logged
+        String halvesLogged = null;            // the "xN" last logged
         String sshLogged = null;               // the SSH loop's status as last logged
         String ntpSeen = Starter.readLine(NetTime.STATUS);   // the time server's answer as last seen (an old one: not news)
         boolean dispLogged = false;
@@ -378,6 +377,7 @@ public class StartService extends Service {
                     fsStarted = 0;
                     dispLogged = false;
                     picturesOld = null;
+                    halvesLogged = null;
                 }
                 // a card put back in (the owner may have changed A7HACKS.INI or put tzdata on it on a PC): read
                 // A7HACKS.INI again and write the lens info afresh, as restart() does, but leave the root loops running
@@ -677,7 +677,15 @@ public class StartService extends Service {
                     }
                 }
                 String ft = Starter.fontStatus();
-                if (!fontStopped && SystemClock.elapsedRealtime() - lastFontTry > 30000) {
+                if (fontReplace) {
+                    fontReplace = false;
+                    lastFontTry = SystemClock.elapsedRealtime();
+                    try {
+                        Starter.replaceFont(tool.path());
+                    } catch (Throwable t) {
+                        jlog(ctx, "font loop replace failed: " + t);
+                    }
+                } else if (!fontStopped && SystemClock.elapsedRealtime() - lastFontTry > 30000) {
                     lastFontTry = SystemClock.elapsedRealtime();
                     try {
                         Starter.startFont(tool.path());
@@ -705,6 +713,10 @@ public class StartService extends Service {
                             picturesOld = w;
                             AppLog.add("pictures: " + w.substring(1) + " left as they are (changed, but not by us, and Sony's"
                                 + " original couldn't be read from flash), until the camera starts afresh (battery and USB out)");
+                        } else if (w.length() > 1 && w.charAt(0) == 'x' && Character.isDigit(w.charAt(1)) && !w.equals(halvesLogged)) {
+                            halvesLogged = w;
+                            AppLog.add("menu font: " + w.substring(1) + " of its patched places were half the camera's own"
+                                + " again (memory read back from flash while no font loop held it): put right");
                         } else if (w.length() > 1 && w.charAt(0) == 'd' && Character.isDigit(w.charAt(1)) && !dispLogged) {
                             dispLogged = true;
                             AppLog.add("DISP: Level shows the histogram too");

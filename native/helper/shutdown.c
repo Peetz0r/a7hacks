@@ -215,7 +215,13 @@ static void sdthread(void) {
 void sdthreadentry(void) __attribute__((used, noreturn));
 void sdthreadentry(void) { sdthread(); for (;;) sc(SYS_EXIT, 0, 0, 0, 0, 0); }   /* (this thread only) */
 /* the thread started: 1 */
+#ifdef A7TEST
+int sh_threads(void);                     /* the test shim: no second thread there (see native/test/shim.c) */
+#endif
 int sdspawn(void) {
+#ifdef A7TEST
+    if (!sh_threads()) return 0;
+#endif
     register long r0 __asm__("r0") = 0x100 | 0x200 | 0x400 | 0x800 | 0x10000 | 0x40000;   /* VM FS FILES SIGHAND THREAD SYSVSEM */
     register long r1 __asm__("r1") = (long)(sdstack + sizeof sdstack);
     register long r2 __asm__("r2") = 0, r3 __asm__("r3") = 0, r4 __asm__("r4") = 0;

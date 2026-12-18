@@ -5,7 +5,13 @@
  *    addresses (those the camera's UI has them at, from the capture, else a fixed place per file that run.py
  *    filled with the file), so the helper, the UI's pages and /dev/mem all see the same bytes, as on the camera;
  *  - /proc/<own pid>/pagemap for those mappings (/test/selfpm), /proc/<pid>/mem of the capture's processes
- *    (through their pagemap), mlock, mincore (all present), drop_caches;
+ *    (through their pagemap; a page that isn't there is faulted in as the kernel does: the process's own copy of
+ *    its file's bytes, or zeros, in a page of its own from FAULTS on, and the fake pagemap says so from then on),
+ *    mlock, mincore (all present), drop_caches;
+ *  - "poke SECS PID VA HEXBYTES" lines: those bytes into the process's memory when the fake clock reaches SECS
+ *    (a switch-off: the shutdown screen's cave in Sony's UI asking for the picture);
+ *  - no second thread (sh_threads, which the shutdown screen's decoder asks first): one fake clock, one log, and
+ *    a test that comes out the same each time (the loop then decodes the frames itself);
  *  - time: a fake clock that only moves when the helper looks at it (100 us) or sleeps (no real sleeping), and a
  *    SIGTERM when it reaches the stop time from /test/shim.conf, as the app's Restart sends;
  *  - the camera's clock, /proc/udm/udate: the captured one's text with the time going on from the captured
@@ -164,6 +170,10 @@ static int sh_file(const char *path) { for (int i = 0; i < sh_nfiles; i++) if (s
 
 static char sh_conf[2 << 20];
 static void sh_droppage(const char *path, unsigned pg);
+#define SH_POKES 8
+static unsigned long sh_pokeat[SH_POKES]; static int sh_pokepid[SH_POKES], sh_poken[SH_POKES], sh_npokes, sh_poked[SH_POKES];
+static unsigned sh_pokeva[SH_POKES]; static unsigned char sh_pokeb[SH_POKES][16];
+int sh_threads(void) { return 0; }
 static void sh_start(void) {
     char dropf[4][96]; unsigned dropp[4]; int ndrop = 0;
     sh_init = 1;
@@ -188,6 +198,20 @@ static void sh_start(void) {
         else if (sh_eq(w, "snap") && sh_nsnap < 8) {
             sh_snap[sh_nsnap] = (unsigned)sh_hexv(&p); while (*p == ' ') p++;
             sh_snapn[sh_nsnap++] = (unsigned)sh_hexv(&p);
+        }
+        else if (sh_eq(w, "poke") && sh_npokes < SH_POKES) {
+            int k = sh_npokes++;
+            unsigned long s = 0; while (*p >= '0' && *p <= '9') s = s * 10 + (unsigned long)(*p++ - '0');
+            sh_pokeat[k] = sh_sec + s; while (*p == ' ') p++;   /* (seconds from the start, as stop) */
+            int pid = 0; while (*p >= '0' && *p <= '9') pid = pid * 10 + *p++ - '0';
+            sh_pokepid[k] = pid; while (*p == ' ') p++;
+            sh_pokeva[k] = (unsigned)sh_hexv(&p); while (*p == ' ') p++;
+            int n = 0;
+            while (n < 16 && p[0] && p[1] && p[0] != '\n' && p[0] != ' ') {     /* hex bytes, two digits each */
+                char h[3] = {p[0], p[1], 0}; const char *hp = h;
+                sh_pokeb[k][n++] = (unsigned char)sh_hexv(&hp); p += 2;
+            }
+            sh_poken[k] = n;
         }
         else if (sh_eq(w, "droppage") && ndrop < 4) {
             sh_word(&p, dropf[ndrop], sizeof dropf[0]);
@@ -257,11 +281,59 @@ static unsigned sh_v2p(int pid, unsigned va) {
     unsigned pfn = e[0] | e[1] << 8 | e[2] << 16 | (unsigned)e[3] << 24;
     return pfn << 12 | (va & 4095);
 }
+/* a page of process pid that isn't in RAM (the capture's pagemap): faulted in as the kernel does for /proc/PID/mem,
+ * as the process's own copy (its file's bytes for a file mapping, zeros for an anonymous one), in a page of its own
+ * from SH_FAULTS on (the next free one counted in /test/faults), its pagemap entry written: its physical address,
+ * else 0 (not in a mapping) */
+#define SH_FAULTS 0xbe000000u
+static unsigned sh_fault(int pid, unsigned va) {
+    static char m[16384];
+    char path[40]; sh_ppath(path, pid, "/maps");
+    int f = sc_real(5, (long)path, SH_O_RDONLY, 0, 0, 0);
+    if (f < 0) return 0;
+    long n = 0, r;
+    while (n < (long)sizeof m - 1 && (r = sc_real(3, f, (long)(m + n), sizeof m - 1 - n, 0, 0)) > 0) n += r;
+    sc_real(6, f, 0, 0, 0, 0);
+    m[n] = 0;
+    unsigned pg = va & ~4095u;
+    for (const char *p = m; *p; ) {
+        unsigned s = (unsigned)sh_hexv(&p); if (*p == '-') p++;
+        unsigned e = (unsigned)sh_hexv(&p); while (*p == ' ') p++;
+        char perms[8]; sh_word(&p, perms, sizeof perms);
+        unsigned off = (unsigned)sh_hexv(&p); while (*p == ' ') p++;
+        char dev[16], ino[16], file[96]; sh_word(&p, dev, sizeof dev); sh_word(&p, ino, sizeof ino);
+        file[0] = 0; if (*p == '/') sh_word(&p, file, sizeof file);
+        while (*p && *p != '\n') p++;
+        if (*p) p++;
+        if (pg < s || pg >= e) continue;
+        static unsigned char b[4096];
+        for (int i = 0; i < 4096; i++) b[i] = 0;
+        if (file[0]) {
+            int h = sc_real(5, (long)file, SH_O_RDONLY, 0, 0, 0);
+            if (h >= 0) { sh_pread(h, b, 4096, (unsigned long long)off + (pg - s)); sc_real(6, h, 0, 0, 0, 0); }
+        }
+        int c = sc_real(5, (long)"/test/faults", SH_O_RDWR | SH_O_CREAT, 0644, 0, 0);
+        unsigned k = 0;
+        if (c < 0) return 0;
+        sh_pread(c, &k, 4, 0);
+        unsigned pa = SH_FAULTS + k * 4096u;
+        k++; sh_pwrite(c, &k, 4, 0); sc_real(6, c, 0, 0, 0, 0);
+        sh_pwrite(sh_mem, b, 4096, pa);
+        unsigned char ent[8] = {(unsigned char)(pa >> 12), (unsigned char)(pa >> 20), (unsigned char)(pa >> 28), 0, 0, 0, 0, 0x80};
+        sh_ppath(path, pid, "/pagemap");
+        int pm = sc_real(5, (long)path, SH_O_RDWR, 0, 0, 0);
+        if (pm >= 0) { sh_pwrite(pm, ent, 8, (unsigned long long)(pg >> 12) * 8); sc_real(6, pm, 0, 0, 0, 0); }
+        sh_s("fault "); sh_d(pid); sh_s(" "); sh_x(pg, 8); sh_s(" "); sh_s(file[0] ? file : "(anonymous)"); sh_s("\n");
+        return pa | (va & 4095);
+    }
+    return 0;
+}
 /* /proc/<pid>/mem: read or write n bytes at va, page by page through /dev/mem */
 static long sh_pmem(int pid, unsigned long long va, unsigned char *b, long n, int wr) {
     long done = 0;
     while (done < n) {
         unsigned a = (unsigned)(va + done), pa = sh_v2p(pid, a);
+        if (!pa) pa = sh_fault(pid, a);
         long c = 4096 - (a & 4095); if (c > n - done) c = n - done;
         if (!pa) return done ? done : -5;      /* EIO, as the kernel for a page that isn't there */
         if (wr) { sh_s("pmem "); sh_d(pid); sh_s(" "); sh_x(a, 8); sh_s(" "); sh_d(c); sh_s(" "); sh_hex(b + done, c); sh_s("\n"); }
@@ -281,6 +353,12 @@ static int sh_procpid(const char *p, const char *tail) {     /* "/proc/<pid><tai
 static void sh_tick(unsigned long s, unsigned long ns) {
     sh_ns += ns; while (sh_ns >= 1000000000ul) { sh_ns -= 1000000000ul; sh_sec++; }
     sh_sec += s;
+    for (int k = 0; k < sh_npokes; k++)
+        if (!sh_poked[k] && sh_sec >= sh_pokeat[k]) {
+            sh_poked[k] = 1;
+            sh_s("poke "); sh_d(sh_pokepid[k]); sh_s(" "); sh_x(sh_pokeva[k], 8); sh_s("\n");
+            sh_pmem(sh_pokepid[k], sh_pokeva[k], sh_pokeb[k], sh_poken[k], 1);
+        }
     if (sh_lvflip) {                            /* the live view: a new frame every 33 ms */
         unsigned ms = (unsigned)sh_sec * 1000u + (unsigned)sh_ns / 1000000u;
         if (ms - sh_lvms >= 33) {

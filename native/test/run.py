@@ -3,6 +3,7 @@
 says where they do something different. See --help."""
 import argparse
 import concurrent.futures
+import functools
 import re
 import hashlib
 import os
@@ -62,6 +63,95 @@ This help text was written by an LLM"""
 # running live view), stop time (fake seconds)
 SS50 = "32,00,\n"                       # SteadyShot focal length 50 mm (a7hacks.ss, as the sampler writes it)
 ALL = "font accentcolor=120 time24 manuallens displevel peaking filesystem nfc=https://example.org/a7 osd shutdown=2.5\n"
+
+
+# ---- the shutdown screen's test pictures (made here: nothing of anyone's) ----
+def lzw(data, mcs=8):
+    """GIF's LZW of the colour indexes DATA, codes from mcs + 1 bits up to 12, a clear code when the table is full"""
+    clear, end = 1 << mcs, (1 << mcs) + 1
+    out, acc, nb = bytearray(), 0, 0
+    def emit(c, size):
+        nonlocal acc, nb
+        acc |= c << nb
+        nb += size
+        while nb >= 8:
+            out.append(acc & 255)
+            acc >>= 8
+            nb -= 8
+    size, table, nxt = mcs + 1, {bytes([i]): i for i in range(1 << mcs)}, end + 1
+    emit(clear, size)
+    w = b""
+    for c in data:
+        wc = w + bytes([c])
+        if wc in table:
+            w = wc
+            continue
+        emit(table[w], size)
+        if nxt < 4096:
+            table[wc] = nxt
+            nxt += 1
+            if nxt > (1 << size) and size < 12:
+                size += 1
+        else:
+            emit(clear, size)
+            size, table, nxt = mcs + 1, {bytes([i]): i for i in range(1 << mcs)}, end + 1
+        w = bytes([c])
+    if w:
+        emit(table[w], size)
+    emit(end, size)
+    if nb:
+        out.append(acc & 255)
+    return bytes(out)
+
+
+def gif(w, h, palette, frames):
+    """a GIF: w x h, the global colour table PALETTE (256 RGB), looping; FRAMES: (x, y, fw, fh, indexes, delay in
+    1/100 s, disposal, transparent index or None)"""
+    b = bytearray(b"GIF89a" + struct.pack("<HHBBB", w, h, 0xf7, 0, 0) + bytes(c for rgb in palette for c in rgb))
+    b += b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00"
+    for x, y, fw, fh, px, delay, disposal, tr in frames:
+        b += b"\x21\xf9\x04" + bytes([disposal << 2 | (tr is not None)]) + struct.pack("<HB", delay, tr or 0) + b"\x00"
+        b += b"\x2c" + struct.pack("<HHHHB", x, y, fw, fh, 0) + b"\x08"
+        d = lzw(bytes(px))
+        for i in range(0, len(d), 255):
+            b += bytes([len(d[i:i + 255])]) + d[i:i + 255]
+        b += b"\x00"
+    return bytes(b + b"\x3b")
+
+
+@functools.lru_cache(maxsize=None)
+def sdpicture(kind):
+    """SDPIC as the app makes it (ShutdownPicture): "A7SD" + a 640 x 480 RGBA4444 frame (SHUTDOWN.PNG), its top half
+    opaque, its bottom half half transparent (over Sony's OSD); or "A7SG" + a GIF: "gif" 320 x 240 (scaled), four
+    frames with each disposal and transparency; "gif640" 640 x 480 (no scaling), two frames"""
+    if kind == "png":
+        return b"A7SD" + b"".join(struct.pack("<H", (x // 40 % 16) << 12 | (y // 30 % 16) << 8 | 0x50 | (15 if y < 240 else 8))
+                                  for y in range(480) for x in range(640))
+    pal = [((i * 37) & 255, (i * 91) & 255, (i * 53 + 40) & 255) for i in range(256)]
+    if kind == "gif640":
+        f = lambda k: [(x // 32 + y // 24 + k * 7) % 255 + 1 for y in range(480) for x in range(640)]
+        return b"A7SG" + gif(640, 480, pal, [(0, 0, 640, 480, f(0), 30, 1, None), (0, 0, 640, 480, f(1), 50, 1, None)])
+    full = lambda k: [(x // 16 * 3 + y // 12 * 5 + k) % 255 + 1 for y in range(240) for x in range(320)]
+    part = lambda fw, fh, k: [0 if (x + y) % 7 == 0 else (x * y + k) % 255 + 1 for y in range(fh) for x in range(fw)]
+    return b"A7SG" + gif(320, 240, pal, [(0, 0, 320, 240, full(0), 10, 1, None),
+                                         (50, 40, 100, 80, part(100, 80, 3), 20, 2, 0),
+                                         (150, 100, 120, 60, part(120, 60, 9), 30, 3, 0),
+                                         (0, 0, 320, 240, [0 if x < 40 else v for x, v in zip([i % 320 for i in range(320 * 240)], full(5))], 40, 0, 0)])
+
+
+SDPIC = "/android/mnt/wv_cache/a7hacks-shutdown.bin"
+SDOFF = "lvflip\npoke 3 {ui} 0700000000000000\n"      # at 3 s: OFF_BY_KEY (7), not answered yet (0)
+
+
+def uidata(root):
+    """the capture's camera UI (the process running libObj.so): its pid, and the shutdown screen's two words there
+    (libObj's code mapping + 0xff33c0, shutdown.c's SD_DATA)"""
+    for p in sorted(os.listdir(rpath(root, "/proc"))):
+        if p.isdigit() and os.path.exists(rpath(root, "/proc/%s/maps" % p)):
+            for line in open(rpath(root, "/proc/%s/maps" % p)):
+                if line.rstrip().endswith("/libObj.so") and line.split()[1][2] == "x":
+                    return int(p), int(line.split("-")[0], 16) + 0xff33c0
+    die("no camera UI in the capture")
 # the cases that take long (all the pictures, 15-40 s each): started first when runs go side by side (-j)
 SLOW = {"font-half", "font-fontonly", "font-accentonly", "font-then-restore"}
 CASES = [
@@ -91,6 +181,16 @@ CASES = [
     ("font-then-restore", [["--font-patcher"], ["--font-restore"]], {"/android/dev/a7hacks.on": ALL, "/android/dev/a7hacks.ss": SS50,
                                                                     "/android/dev/a7hacks.pk": "913622\n"}, 300),
     ("android-font", ["--android-font"], {}, 30),
+    # the shutdown screen (in the OSD loop): the cave in Sony's UI asks for the picture at 3 s (a switch-off), held
+    # 2.5 s; the OSD buffers (snap) at the stop: during the hold (the picture over Sony's OSD), or after it
+    ("shutdown-png", ["--osd-loop"], {"/android/dev/a7hacks.on": "osd shutdown=2.5\n", "shim": SDOFF,
+                                      SDPIC: lambda: sdpicture("png")}, 4),
+    ("shutdown-png-end", ["--osd-loop"], {"/android/dev/a7hacks.on": "osd shutdown=2.5\n", "shim": SDOFF,
+                                          SDPIC: lambda: sdpicture("png")}, 9),
+    ("shutdown-gif", ["--osd-loop"], {"/android/dev/a7hacks.on": "osd shutdown=2.5\n", "shim": SDOFF,
+                                      SDPIC: lambda: sdpicture("gif")}, 5),
+    ("shutdown-gif640", ["--osd-loop"], {"/android/dev/a7hacks.on": "shutdown=2.5\n", "shim": SDOFF,
+                                         SDPIC: lambda: sdpicture("gif640")}, 4),
     ("android-font-off", [["--android-font"], ["--android-font", "--off"]], {}, 30),
     ("pic-flash", ["--pic-flash"], {}, 120),
     ("fs-patcher", ["--fs-patcher"], {}, 60),
@@ -410,8 +510,11 @@ def run(root, work, helper, case, keep):
     subprocess.run(["cp", "-a", "--reflink=always", root, d], check=True)
     for p, data in files.items():
         if p != "shim":
-            wfile(d, p, data)
+            wfile(d, p, data() if callable(data) else data)
     conf = open(rpath(d, "/test/shim.conf")).read()
+    if "{ui}" in files.get("shim", ""):                     # the camera UI's pid and the shutdown screen's words
+        pid, va = uidata(root)
+        files = dict(files, shim=files["shim"].replace("{ui}", "%d %x" % (pid, va)))
     wfile(d, "/test/shim.conf", "stop %d\n" % stop + files.get("shim", "") + conf)
     shutil.copyfile(helper, rpath(d, "/test/a7"))
     os.chmod(rpath(d, "/test/a7"), 0o755)

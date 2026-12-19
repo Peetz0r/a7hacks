@@ -44,8 +44,14 @@ cc="$zig cc -target arm-linux-musleabi -mcpu=cortex_a5-neon"
 # -O2 for Dropbear and sftp-server: the camera has no crypto instructions or engine, so the ciphers are plain C
 jobs=$(nproc 2>/dev/null || echo 2)
 
-# other compiler or flags than the last build in WORKDIR: configure and build everything afresh
-flags="$cc -O2 v1"
+# ../common/onecpu.c (zig's malloc otherwise grows without end in long-running programs, see there) goes into
+# every binary: a7ssh with the other common files, Dropbear, sftp-server and BusyBox as this object in their link
+onecpu="$work/onecpu.o"
+$cc -Os -Wall -Werror -c -o "$onecpu" "$src/common/onecpu.c"
+onecpusum=$(cksum < "$src/common/onecpu.c")
+
+# other compiler or flags (or another onecpu.c) than the last build in WORKDIR: configure and build everything afresh
+flags="$cc -O2 v1 $onecpusum"
 [ "$(cat "$work/flags" 2>/dev/null)" = "$flags" ] || rm -rf "$work/openssh" "$work/openssh-src" "$work/dropbear"
 echo "$flags" > "$work/flags"
 
@@ -61,7 +67,7 @@ fi
 mkdir -p "$work/openssh"
 cd "$work/openssh"
 if [ ! -f Makefile ]; then
-	CC="$cc" AR="$zig ar" RANLIB="$zig ranlib" CFLAGS=-O2 LDFLAGS=-static \
+	CC="$cc" AR="$zig ar" RANLIB="$zig ranlib" CFLAGS=-O2 LDFLAGS="-static $onecpu" \
 	"$work/openssh-src/configure" --host=arm-linux-musleabi --without-openssl --without-zlib \
 		--with-sandbox=no --without-pam --without-selinux --disable-lastlog --disable-utmp --disable-utmpx \
 		--disable-wtmp --disable-wtmpx > configure.log 2>&1 || { tail -20 configure.log >&2; exit 1; }
@@ -74,7 +80,7 @@ mkdir -p "$work/dropbear"
 cd "$work/dropbear"
 cp "$here/localoptions.h" localoptions.h
 if [ ! -f Makefile ]; then
-	CC="$cc" AR="$zig ar" RANLIB="$zig ranlib" CFLAGS="-O2 -I$work/dropbear" LDFLAGS=-static \
+	CC="$cc" AR="$zig ar" RANLIB="$zig ranlib" CFLAGS="-O2 -I$work/dropbear" LDFLAGS="-static $onecpu" \
 	"$src/dropbear/configure" --host=arm-linux-musleabi --disable-zlib --enable-static --disable-syslog \
 		--disable-lastlog --disable-utmp --disable-utmpx --disable-wtmp --disable-wtmpx --disable-pututline \
 		--disable-pututxline > configure.log 2>&1 || { tail -20 configure.log >&2; exit 1; }
@@ -85,7 +91,7 @@ make -j"$jobs" PROGRAMS=dropbear > make.log 2>&1 || { tail -20 make.log >&2; exi
 # loop (ntpd). Built in a copy, as OpenSSH: busybox's out-of-tree build trips over itself, and the copy gets
 # Fedora's busybox-no-cbq.patch (Linux 6.x headers have no CBQ for tc) and busybox-read-signal.patch (upstream's
 # 538499b65, not yet released: ^C at the prompt hung ash). A changed source, config or patch: afresh.
-bbstamp=$(cat "$src/busybox/Makefile" "$here/busybox.config" "$here"/busybox-*.patch | cksum)
+bbstamp=$(cat "$src/busybox/Makefile" "$here/busybox.config" "$here"/busybox-*.patch "$src/common/onecpu.c" | cksum)
 [ "$(cat "$work/busybox.stamp" 2>/dev/null)" = "$bbstamp" ] || rm -rf "$work/busybox"
 if [ ! -d "$work/busybox" ]; then
 	cp -R "$src/busybox" "$work/busybox"
@@ -96,7 +102,7 @@ if [ ! -d "$work/busybox" ]; then
 fi
 cd "$work/busybox"
 make -j"$jobs" CC="$cc" HOSTCC="$zig cc" AR="$zig ar" STRIP="$(command -v llvm-strip || command -v strip)" \
-	busybox > make.log 2>&1 || { tail -20 make.log >&2; exit 1; }
+	EXTRA_LDFLAGS="$onecpu" busybox > make.log 2>&1 || { tail -20 make.log >&2; exit 1; }
 
 # the service loop
 cd "$work"

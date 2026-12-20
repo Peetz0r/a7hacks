@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">α7 hacks</string>
     <string name="settings">Settings</string>
+    <string name="hw_monitor">Hardware monitor</string>
 </resources>

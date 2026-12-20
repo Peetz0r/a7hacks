@@ -9,6 +9,11 @@
         <item name="android:actionBarItemBackground">@android:color/transparent</item>
     </style>
 
+    <!-- The hardware monitor (HwMonitor): full screen, its blue from the start -->
+    <style name="A7hacks.Monitor" parent="@android:style/Theme.Holo.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">#ff0000aa</item>
+    </style>
+
     <style name="A7hacks.ActionBar" parent="@android:style/Widget.Holo.ActionBar">
         <item name="android:displayOptions">showHome</item>
     </style>

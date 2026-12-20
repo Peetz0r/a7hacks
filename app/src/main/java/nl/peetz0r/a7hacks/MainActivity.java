@@ -137,6 +137,11 @@ public class MainActivity extends Activity {
             public void onClick(View v) { startActivity(new Intent(MainActivity.this, SettingsActivity.class)); }
         });
         bottom.addView(settings);
+        View monitor = iconButton(R.drawable.ic_menu_monitor, "Hardware monitor");   // our own thermometer, in Holo's style
+        monitor.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { startActivity(new Intent(MainActivity.this, HwMonitor.class)); }
+        });
+        bottom.addView(monitor);
                 View info = iconButton(android.R.drawable.ic_menu_info_details, "Info");
         info.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { About.show(MainActivity.this); }

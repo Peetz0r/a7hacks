@@ -226,6 +226,22 @@ public class Starter {
         return readLine(CHARGE_STATUS);
     }
 
+    /**
+     * The hardware monitor screen (HwMonitor): "liba7hacks.so --hw-loop", a root loop while the screen is open. Once a
+     * second it writes the screen's rows to /dev/a7hacks.hw, one per line, "LABEL<tab>VALUE<tab>HELP", an empty line
+     * for a gap (native/helper/monitor.c, which also has the same screen for a terminal: --hw-monitor). It ends by
+     * itself after 10 minutes; the screen starts it again while it is open.
+     */
+    static final File HW_STATUS = new File("/dev/a7hacks.hw");
+
+    static void startHwLoop(String tool) throws NativeException {
+        startLoop(tool, "--hw-loop", "hw");
+    }
+
+    static void stopHwLoop() throws NativeException {
+        stopLoop("hw");
+    }
+
     /** The font loop's last status line, or null. */
     static String fontStatus() {
         return readLine(FONT_STATUS);

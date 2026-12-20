@@ -22,6 +22,10 @@
                   android:label="@string/settings"
                   android:theme="@style/A7hacks" />
 
+        <activity android:name="nl.peetz0r.a7hacks.HwMonitor"
+                  android:label="@string/hw_monitor"
+                  android:theme="@style/A7hacks.Monitor" />
+
         <service android:name="nl.peetz0r.a7hacks.StartService" />
 
         <receiver android:name="nl.peetz0r.a7hacks.StartReceiver" android:exported="true">

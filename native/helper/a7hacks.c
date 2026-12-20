@@ -86,6 +86,10 @@
  * opens its USB screens for a charger or power bank, a computer still gets USB mode, and Darwin's charger is set to
  * the current wanted for each (see charge.c). Status in /android/dev/a7hacks.cw.
  *
+ * Hardware monitor: --hw-monitor shows temperatures, battery, CPU, memory and more as an old BIOS-style screen in a
+ * terminal (an SSH session), until Ctrl+C; --hw-loop writes the same rows for the app's screen to
+ * /android/dev/a7hacks.hw once a second, for 10 minutes or until stopped. Only reads (see monitor.c).
+ *
  * Static, with musl; the app's Gradle build makes both (task buildHelper, into app/build/helper/armeabi) with
  *   zig cc -target arm-linux-musleabi -mcpu=cortex_a5-neon -Os -static -s -ffunction-sections -fdata-sections \
  *          -Wl,--gc-sections -o liba7hacks.so  (every .c but research.c)
@@ -130,6 +134,10 @@ static const char usage[] =
     "                                                " ODSTATUS "; SIGTERM: Sony's pixels and call back, end\n"
     "  liba7hacks.so --charge-loop                   run forever: charging while on (A7HACKS.INI [charge_while_on];\n"
     "                                                see native/helper/charge.c); status in " CWSTATUS "\n"
+    "  liba7hacks.so --hw-monitor                    the hardware monitor in this terminal (80x25, UTF-8, colours):\n"
+    "                                                temperatures, battery, CPU, memory...; Ctrl+C ends it\n"
+    "  liba7hacks.so --hw-loop                       10 minutes: the hardware monitor's rows once a second to\n"
+    "                                                " HWSTATUS ", for the app (see native/helper/monitor.c)\n"
     "\n"
     "The patchers do what /android/dev/a7hacks.on switches on (the app writes it from A7HACKS.INI; no file:\n"
     "all but font and accentcolor; see \"the switches\" in native/helper/switches.c).\n"
@@ -156,6 +164,8 @@ static int run(int argc, char **argv) {
     if (argc == 2 && eq(o, "--set-clock")) return setclock();
     if (argc == 2 && eq(o, "--osd-loop")) return osdrun(0, 1);
     if (argc == 2 && eq(o, "--charge-loop")) return chargeloop();
+    if (argc == 2 && eq(o, "--hw-monitor")) return hwmonitor();
+    if (argc == 2 && eq(o, "--hw-loop")) return hwloop();
     char m = eq(o, "--lens-write") ? 'L' : eq(o, "--lens-read") ? 'R' : 0;
     if (!m || argc < 3) { out("error usage"); return 1; }
     return lens(argc, argv, m);
@@ -165,6 +175,7 @@ static int run(int argc, char **argv) {
 static int finish(int argc, char **argv, int code) {
     if (mlen == 11 && same(msg, "error usage", 11)) out(" (see --help)");
     if (argc == 2 && (eq(argv[1], "--help") || eq(argv[1], "-h"))) return code;     /* the help is all */
+    if (argc == 2 && eq(argv[1], "--hw-monitor")) return code;                      /* the screen is all */
     msg[mlen++] = '\n';
     sc(SYS_WRITE, 1, (long)msg, mlen, 0, 0);
     if (argc == 2 && eq(argv[1], "--set-clock")) { msg[mlen - 1] = 0; statusto(CKSTATUS, CKSTATUS ".t", msg); msg[mlen - 1] = '\n'; }

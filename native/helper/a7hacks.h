@@ -449,4 +449,9 @@ int dpeek(u32 a, u32 *v);
 
 /* ---- charge.c ---- */
 int chargeloop(void);
+
+/* ---- monitor.c ---- */
+#define HWSTATUS "/android/dev/a7hacks.hw"
+int hwmonitor(void);
+int hwloop(void);
 #endif

@@ -1,0 +1,584 @@
+/* monitor.c: the hardware monitor: temperatures, battery, CPU, memory and a few other readings, in the style of an
+ * old BIOS setup screen. Two front ends share the readings and the rows here (label, value, help text):
+ *
+ * --hw-monitor   the screen itself, in a terminal (an SSH session): 80x25, box drawing characters in UTF-8, ANSI
+ *                colours as 24-bit RGB (CGA's blue, white, red; the top line a scrolling blue-to-black gradient).
+ *                New readings every second; Ctrl+C ends it, leaving the last screen there and the cursor below it.
+ * --hw-loop      for the app's screen (HwMonitor.java, which adds the selection and the help panel): the rows, once a
+ *                second, to /android/dev/a7hacks.hw, one per line, "LABEL<tab>VALUE<tab>HELP" (UTF-8; a newline in
+ *                HELP as the two characters \n), an empty line for a gap. Ends by itself after 10 minutes (the app starts it again while the screen is open, so a
+ *                crashed app never leaves it running) or at a stop (SIGTERM).
+ *
+ * Where the readings come from (all only read; nothing is written but the status file):
+ * - the SoC's ADC (CXD90014, kernel arch/arm/mach-cxd90014/adc.c), through /dev/mem: unit U at physical 0xf2406000 +
+ *   0x1000 * U, channel C's 10-bit result at +0x14 + 4 * C, read only while the unit's mode (+8) is 2 (running), as
+ *   the kernel leaves units 0 and 1. From the service manual and the schematic: unit 1 channel 11 IMAGER_TEMP1 and
+ *   channel 9 CHARGE_MOTOR_TEMP (4.7k pull-ups), unit 0 channel 3 AS_TEMPERATURE (47k pull-up).
+ *   The ADC is ratiometric (1023 = the pull-up's supply), so R = Rpull * N / (1023 - N); the thermistors' types
+ *   aren't known: 10k B3400 on the 4.7k lines, 47k B4000 on the 47k one fit what was measured (a few degrees off
+ *   at most, we think).
+ * - Darwin, the power microcontroller, which measures the battery: its RAM, peeked with adjust command 0xce (uipc.c):
+ *   AN00 battery voltage at 0x20003c98 (100k/47k divider; Darwin's ADC is ratiometric to its 3.15 V supply, so
+ *   3.15 V / 1024 = 3.076 mV a count), AN04 UNREG_CUR_MON at 0x20003cba (the
+ *   current monitor over a 0.05 ohm shunt; not calibrated: its zero is off by some 65 counts and it follows the
+ *   voltage, so only the raw count is shown), AN07 BATT_TEMP at 0x20002858 (8x averaged; 4.7k pull-up). Voltage and
+ *   current every second, the temperature every 5. Darwin runs an adjust request only when its step differs from the
+ *   one before; the charge loop counts from below 0x8000, this from 0x8000 up, so the two don't send the same step
+ *   twice in a row.
+ * - Linux: /proc/uptime (since the last cold start: all the camera's clocks count the time switched off), the start
+ *   time of av-cam's kernel thread liro-kliro_1 (made anew at every switch-on: mem.c, isav) for the time switched on,
+ *   /proc/stat, /proc/meminfo, /sys/devices/system/cpu/online, statfs of the SD card
+ *   (/android/storage/sdcard0), /proc/net/wireless (the signal level of any Wi-Fi connection, Sony's too: the
+ *   kernel has cfg80211's wireless extensions), and our own loops' status files: a7hacks.cw (charging while on),
+ *   a7hacks.sh (SSH: the addresses).
+ * - Android: the battery level, from its BatteryService (dumpsys battery in the Android chroot, as the SSH prompt
+ *   does: Linux has no battery driver here; the service asks im.elf), every 10 s, in a child given 2 s.
+ * A reading that isn't there shows as "--". Not shown, on purpose: the load average (always high: av-cam's kliro
+ * threads count as running), the mode dial (unit 1 channels 2 and 3; one can look at it). */
+#include <stdio.h>
+#include <signal.h>
+#include <poll.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include "a7hacks.h"
+
+#define ADC_PA 0xf2406000u
+#define LOOP_ROUNDS 600
+#define SDCARD "/android/storage/sdcard0"
+#define SHSTATUS "/android/dev/a7hacks.sh"
+
+static int stopping(void) {
+    u32 set[2] = {0, 0};
+    return sc(SYS_RT_SIGPENDING, (long)set, 8, 0, 0, 0) == 0 && (set[0] & (1u << (15 - 1) | 1u << (2 - 1)));
+}
+static void nap(u32 ms) { long ts[2] = {(long)(ms / 1000), (long)(ms % 1000) * 1000000L}; sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0); }
+
+/* a whole (small) file to B, 0-terminated; its length, or -1 */
+static int slurp(const char *path, char *b, int n) {
+    int f = sc(SYS_OPEN, (long)path, 0, 0, 0, 0);
+    if (f < 0) return -1;
+    int k = 0, r;
+    while (k < n - 1 && (r = sc(SYS_READ, f, (long)(b + k), n - 1 - k, 0, 0)) > 0) k += r;
+    sc(SYS_CLOSE, f, 0, 0, 0, 0);
+    b[k] = 0;
+    return k;
+}
+/* the number after KEY in T (for /proc/meminfo); 0 if not there */
+static unsigned long long after(const char *t, const char *key) {
+    int n = 0; while (key[n]) n++;
+    for (const char *p = t; *p; p++) {
+        if ((p == t || p[-1] == '\n') && same(p, key, n)) {
+            p += n;
+            while (*p == ' ' || *p == ':') p++;
+            unsigned long long v = 0;
+            while (*p >= '0' && *p <= '9') v = v * 10 + (unsigned long long)(*p++ - '0');
+            return v;
+        }
+    }
+    return 0;
+}
+
+/* ---- the readings ---- */
+static volatile u8 *adc;
+static int darwin;
+struct hw {
+    int a[3];                         /* ADC: u1.11 imager, u1.9 motor, u0.3 AS; -1 none */
+    int bv, bi, bt;                   /* Darwin: AN00, AN04, BATT_TEMP; -1 none */
+    long up, on;                      /* seconds since the cold start, and switched on since */
+    int cpu;                          /* percent (-1 not yet), since the reading before */
+    unsigned long long ctot, cidle;
+    char online[16];
+    unsigned long long memtotal, memused;   /* kB */
+    unsigned long long sdfree, sdtotal;     /* bytes */
+    char cw[64], sh[128];
+    int level;                        /* battery %, -1 none */
+    int dbm, wifi;                    /* Wi-Fi signal level; wifi: an interface is listed */
+};
+static struct hw hw;
+
+static void adcopen(void) {
+    int f = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
+    if (f < 0) return;
+    long m = sc6(SYS_MMAP2, 0, 0x2000, 1 /* PROT_READ */, 1 /* MAP_SHARED */, f, ADC_PA >> 12);
+    if ((unsigned long)m < 0xfffff000ul) adc = (volatile u8 *)m;
+    sc(SYS_CLOSE, f, 0, 0, 0, 0);
+}
+static int adcread(int unit, int ch) {
+    if (!adc) return -1;
+    volatile u8 *u = adc + 0x1000 * unit;
+    if (*(volatile u16 *)(u + 8) != 2) return -1;           /* that unit isn't running */
+    return *(volatile u16 *)(u + 0x14 + 4 * ch) & 0x3ff;
+}
+
+/* the battery level from Android's BatteryService ("level: 83" in dumpsys battery), or -1 */
+static int batterylevel(void) {
+    int pf[2];
+    if (pipe(pf)) return -1;
+    pid_t d = fork();
+    if (d < 0) { close(pf[0]); close(pf[1]); return -1; }
+    if (!d) {
+        hold(0);                                        /* not our blocked signals in dumpsys */
+        dup2(pf[1], 1);
+        close(pf[0]); close(pf[1]);
+        close(2);
+        char *env[] = {"ANDROID_ROOT=/system", "ANDROID_DATA=/data", "LD_LIBRARY_PATH=/system/lib", 0};
+        char *argv[] = {"dumpsys", "battery", 0};
+        if (!chroot("/android") && !chdir("/")) execve("/system/bin/dumpsys", argv, env);
+        _exit(127);
+    }
+    close(pf[1]);
+    char b[2048];
+    int n = 0;
+    u32 t0 = msclock(1);
+    while (n < (int)sizeof b - 1) {                     /* 2 s at most */
+        u32 spent = msclock(1) - t0;
+        if (spent >= 2000) break;
+        struct pollfd p = {pf[0], POLLIN, 0};
+        if (poll(&p, 1, (int)(2000 - spent)) <= 0) break;
+        long r = read(pf[0], b + n, sizeof b - 1 - n);
+        if (r <= 0) break;
+        n += (int)r;
+    }
+    b[n] = 0;
+    close(pf[0]);
+    kill(d, SIGKILL);
+    waitpid(d, 0, 0);
+    for (const char *p = b; *p; p++) {
+        if (same(p, "level:", 6)) {
+            p += 6; while (*p == ' ') p++;
+            int v = 0, k = 0;
+            while (*p >= '0' && *p <= '9' && k++ < 3) v = v * 10 + (*p++ - '0');
+            return k && v <= 100 ? v : -1;
+        }
+    }
+    return -1;
+}
+
+/* the first interface's signal level in /proc/net/wireless (dBm; its "level" column), after two header lines */
+static void wifisignal(void) {
+    char t[1024];
+    hw.wifi = 0;
+    if (slurp("/proc/net/wireless", t, sizeof t) <= 0) return;
+    const char *p = t;
+    for (int i = 0; i < 2 && *p; i++) { while (*p && *p != '\n') p++; if (*p) p++; }
+    while (*p == ' ') p++;
+    while (*p && *p != ':' && *p != '\n') p++;
+    if (*p != ':') return;
+    p++;
+    for (int col = 0; col < 3; col++) {                 /* status, link quality, level */
+        while (*p == ' ') p++;
+        if (col < 2) { while (*p && *p != ' ' && *p != '\n') p++; continue; }
+        int neg = *p == '-'; if (neg) p++;
+        int v = 0, k = 0;
+        while (*p >= '0' && *p <= '9') { v = v * 10 + (*p++ - '0'); k++; }
+        if (!k) return;
+        hw.dbm = neg ? -v : v;
+        if (hw.dbm > 0) hw.dbm -= 256;                  /* the old unsigned style: 200 = -56 dBm */
+        hw.wifi = 1;
+    }
+}
+
+static void sample(int round) {
+    static const u8 chans[3][2] = {{1, 11}, {1, 9}, {0, 3}};
+    for (int i = 0; i < 3; i++) hw.a[i] = adcread(chans[i][0], chans[i][1]);
+    u32 v;
+    hw.bv = darwin && dpeek(0x20003c98u, &v) ? (int)(v & 0xffff) : -1;
+    hw.bi = darwin && dpeek(0x20003cb8u, &v) ? (int)(v >> 16) : -1;
+    if (round % 5 == 0) hw.bt = darwin && dpeek(0x20002858u, &v) ? (int)(v & 0xffff) : -1;
+    if (round % 10 == 0) hw.level = batterylevel();
+    wifisignal();
+
+    char t[2048];
+    hw.up = slurp("/proc/uptime", t, sizeof t) > 0 ? (long)after(t, "") : -1;     /* its first number */
+    hw.on = -1;                                       /* since av-cam's thread started: /proc/PID/stat field 22, */
+    static int av;                                    /* in clock ticks (USER_HZ, 100) since the cold start */
+    if (!av || !isav(av)) av = avfind();
+    if (av && hw.up >= 0) {
+        char path[40];
+        procpath(path, av, "stat");
+        if (slurp(path, t, sizeof t) > 0) {
+            const char *p = t, *q;
+            for (q = t; *q; q++) if (*q == ')') p = q;   /* after the name, which may hold anything */
+            for (int f = 2; f < 22 && *p; p++) if (*p == ' ') f++;
+            unsigned long long st = 0;
+            while (*p >= '0' && *p <= '9') st = st * 10 + (unsigned long long)(*p++ - '0');
+            if (st && (long)(st / 100) <= hw.up) hw.on = hw.up - (long)(st / 100);
+        }
+    }
+    hw.cpu = -1;
+    if (slurp("/proc/stat", t, sizeof t) > 0 && same(t, "cpu ", 4)) {
+        unsigned long long f[8] = {0}, tot = 0;
+        const char *p = t + 4;
+        for (int i = 0; i < 8; i++) {
+            while (*p == ' ') p++;
+            while (*p >= '0' && *p <= '9') f[i] = f[i] * 10 + (unsigned long long)(*p++ - '0');
+            tot += f[i];
+        }
+        unsigned long long idle = f[3] + f[4];
+        if (hw.ctot && tot > hw.ctot) hw.cpu = (int)(100 - (idle - hw.cidle) * 100 / (tot - hw.ctot));
+        hw.ctot = tot; hw.cidle = idle;
+    }
+    hw.online[0] = 0;
+    if (slurp("/sys/devices/system/cpu/online", hw.online, sizeof hw.online) > 0)
+        for (char *p = hw.online; *p; p++) if (*p == '\n') *p = 0;
+    hw.memtotal = hw.memused = 0;
+    if (slurp("/proc/meminfo", t, sizeof t) > 0) {
+        hw.memtotal = after(t, "MemTotal");
+        unsigned long long avail = after(t, "MemFree") + after(t, "Buffers") + after(t, "Cached");
+        hw.memused = hw.memtotal > avail ? hw.memtotal - avail : 0;
+    }
+    u32 st[24] = {0};                                         /* statfs64: ARM EABI layout, 84 bytes */
+    hw.sdfree = hw.sdtotal = 0;
+    if (sc(266 /* SYS_STATFS64 */, (long)SDCARD, 84, (long)st, 0, 0) == 0) {
+        unsigned long long bs = st[1], blocks = st[2] | (unsigned long long)st[3] << 32, avail = st[6] | (unsigned long long)st[7] << 32;
+        hw.sdtotal = bs * blocks; hw.sdfree = bs * avail;
+    }
+    hw.cw[0] = hw.sh[0] = 0;
+    slurp(CWSTATUS, hw.cw, sizeof hw.cw);
+    slurp(SHSTATUS, hw.sh, sizeof hw.sh);
+    for (char *p = hw.cw; *p; p++) if (*p == '\n') *p = 0;
+    for (char *p = hw.sh; *p; p++) if (*p == '\n') *p = 0;
+}
+
+/* ---- the rows ---- */
+#define MAXROWS 24
+struct row { const char *label; char value[80]; char help[400]; };
+static struct row rows[MAXROWS];
+static int nrows;
+
+/* a thermistor's temperature (°C, rounded) from its ADC count N: pull-up RP, NTC R0 at 25 °C, B; -999 if out of range */
+static int ntc(int n, double rp, double r0, double b) {
+    if (n < 5 || n > 1018) return -999;
+    double r = rp * n / (1023 - n);
+    double t = 1.0 / (1.0 / 298.15 + __builtin_log(r / r0) / b) - 273.15;
+    return (int)(t < 0 ? t - 0.5 : t + 0.5);
+}
+static const char *dash = "--";
+
+static struct row *add(const char *label, const char *help) {
+    struct row *r = &rows[nrows++];
+    r->label = label; r->value[0] = 0;
+    snprintf(r->help, sizeof r->help, "%s", help);
+    return r;
+}
+static void gap(void) { struct row *r = &rows[nrows++]; r->label = 0; r->value[0] = r->help[0] = 0; }
+static void more(struct row *r, const char *fmt, long long a, long long b) {
+    int k = 0; while (r->help[k]) k++;
+    snprintf(r->help + k, sizeof r->help - k, fmt, a, b);
+}
+static void hms(char *b, int n, long s) {
+    if (s < 0) { snprintf(b, n, "%s", dash); return; }
+    if (s >= 86400) snprintf(b, n, "%ldd %02ld:%02ld:%02ld", s / 86400, s / 3600 % 24, s / 60 % 60, s % 60);
+    else snprintf(b, n, "%02ld:%02ld:%02ld", s / 3600, s / 60 % 60, s % 60);
+}
+/* "37 % " and a bar of 16 cells in eighths of a cell, for PCT */
+static void bar(char *b, int n, int pct) {
+    if (pct < 0) { snprintf(b, n, "%s", dash); return; }
+    if (pct > 100) pct = 100;
+    /* " ", then Fira Mono's eighth blocks (one is exactly a pixel wide on the camera's 8-pixel cells) up to the full
+     * one; the bar's empty cells are U+00A0, so that both screens find the bar's cells (TRACKCELL) */
+    static const char *const eighth[9] = {"\xc2\xa0", "\xe2\x96\x8f", "\xe2\x96\x8e", "\xe2\x96\x8d",
+        "\xe2\x96\x8c", "\xe2\x96\x8b", "\xe2\x96\x8a", "\xe2\x96\x89", "\xe2\x96\x88"};
+    int e = (pct * 128 + 50) / 100, k = snprintf(b, n, "%d %% ", pct);
+    for (int i = 0; i < 16 && k < n; i++) {
+        int m = e - 8 * i;
+        k += snprintf(b + k, n - k, "%s", eighth[m < 0 ? 0 : m > 8 ? 8 : m]);
+    }
+}
+static void temp(const char *label, const char *help, int n, double rp, double r0, double b) {
+    struct row *r = add(label, help);
+    int t = ntc(n, rp, r0, b);
+    if (t == -999) snprintf(r->value, sizeof r->value, "%s", dash);
+    else snprintf(r->value, sizeof r->value, "%d \xc2\xb0" "C", t);
+    if (n >= 0) more(r, "\n\nRaw value: %lld %lld \xce\xa9", n, n < 1023 ? (long long)(rp * n / (1023 - n) + 0.5) : 0);
+}
+static void build(void) {
+    struct row *r;
+    nrows = 0;
+    r = add("Uptime", "Time since the camera last started from cold (a battery change, a crash).\n\n"
+        "Switching off only suspends it, so the time it was off counts too.");
+    hms(r->value, sizeof r->value, hw.up);
+    r = add("Time switched on", "Time since the camera was last switched on.");
+    hms(r->value, sizeof r->value, hw.on);
+    r = add("CPU load", "All 4 CPU cores together.");
+    bar(r->value, sizeof r->value, hw.cpu);
+    if (hw.cpu >= 0) more(r, "\n\n%lld %%.", hw.cpu, 0);
+    if (hw.online[0]) { int k = 0; while (r->help[k]) k++; snprintf(r->help + k, sizeof r->help - k, " Cores online: %s.", hw.online); }
+    r = add("Memory usage", "Linux sees only some of it, the rest is used by the DSP.");
+    bar(r->value, sizeof r->value, hw.memtotal ? (int)(hw.memused * 100 / hw.memtotal) : -1);
+    if (hw.memtotal) more(r, "\n\n%lld of %lld MB in use.", (long long)(hw.memused / 1024), (long long)(hw.memtotal / 1024));
+    r = add("SD card usage", "Space used on the memory card.");
+    bar(r->value, sizeof r->value, hw.sdtotal ? (int)((hw.sdtotal - hw.sdfree) * 100 / hw.sdtotal) : -1);
+    if (hw.sdtotal) {
+        unsigned long long f = hw.sdfree / 1000000, t = hw.sdtotal / 1000000;
+        more(r, "\n\n%lld.%lld GB", (long long)(f / 1000), (long long)(f % 1000 / 100));
+        more(r, " of %lld GB free.", (long long)(t / 1000), 0);
+    }
+    gap();
+    temp("Image sensor", "IMAGER_TEMP1\n\nA thermistor behind the image sensor.", hw.a[0], 4700, 10000, 3400);
+    temp("Shutter motor driver", "CHARGE_MOTOR_TEMP\n\nA thermistor motor driver for the shutter winding mechanism.", hw.a[1], 4700, 10000, 3400);
+    temp("Image stabilisation", "AS_TEMPERATURE\n\nA thermistor on the image stabilisation unit.", hw.a[2], 47000, 47000, 4000);
+    temp("Battery bay", "BATT_TEMP\n\nA thermistor on the flatcable assembly near the top place, read via the PMIC.", hw.bt, 4700, 10000, 3400);
+    gap();
+    r = add("Battery level", "The battery charge as the stock firmware computes it.");
+    if (hw.level >= 0) snprintf(r->value, sizeof r->value, "%d %%", hw.level);
+    else snprintf(r->value, sizeof r->value, "%s", dash);
+    r = add("Battery voltage", "Measured through a 100k/47k divider.");
+    if (hw.bv >= 0) {
+        long mv = (long)hw.bv * 3150 * 147 / (1024 * 47);  /* 3.15 V / 1024 a count, then the 100k/47k divider */
+        snprintf(r->value, sizeof r->value, "%ld.%02ld V", mv / 1000, (mv % 1000 + 5) / 10 % 100);
+        more(r, "\n\nRaw value: %lld", hw.bv, 0);
+    } else snprintf(r->value, sizeof r->value, "%s", dash);
+    r = add("Battery current", "Measured over a 0.05 ohm shunt. Not calibrated yet, so the "
+        "raw count: higher is more current into the battery.");
+    if (hw.bi >= 0) {
+        snprintf(r->value, sizeof r->value, "%d (raw)", hw.bi);
+        more(r, "\n\nRaw value: %lld", hw.bi, 0);
+    }
+    else snprintf(r->value, sizeof r->value, "%s", dash);
+    r = add("USB power", "USB controller charging state: port detection and current setting.");
+    {
+        const char *c = hw.cw;
+        unsigned ma = 0;
+        int svc = same(c, "on service ", 11);
+        if (same(c, "on charger ", 11) || same(c, "on computer ", 12) || svc) {
+            for (const char *p = c + (c[4] == 'o' ? 12 : 11); *p >= '0' && *p <= '9'; p++) ma = ma * 10 + (unsigned)(*p - '0');
+            const char *what = svc ? "Service mode" : c[4] == 'h' ? "Charger" : "Computer";
+            if (!ma) snprintf(r->value, sizeof r->value, "%s, not charging", what);
+            else if (ma >= 1000) snprintf(r->value, sizeof r->value, "%s, %u.%u A", what, ma / 1000, ma % 1000 / 100);
+            else snprintf(r->value, sizeof r->value, "%s, %u mA", what, ma);
+        } else if (eq(c, "on idle")) snprintf(r->value, sizeof r->value, "Unplugged");
+        else if (eq(c, "on probing")) snprintf(r->value, sizeof r->value, "Probing...");
+        else if (eq(c, "on wait")) snprintf(r->value, sizeof r->value, "Plugged in");
+        else snprintf(r->value, sizeof r->value, "%s", c[0] && !eq(c, "off") ? "Error" : "Off");
+        if (c[0] && !eq(c, "off")) { int k = 0; while (r->help[k]) k++; snprintf(r->help + k, sizeof r->help - k, "\n\nStatus:\n%s.", c); }
+    }
+    gap();
+    /* the SSH loop's status while up: "up [IPV4] [IPV6] [(power saving on)]" (a7ssh.c); either address may be missing
+     * (while Wi-Fi starts, IPv6 can be there before IPv4), so each by its form: with a ':' IPv6, else IPv4 */
+    char v4[48] = "", v6[48] = "";
+    if (same(hw.sh, "up ", 3)) {
+        const char *p = hw.sh + 3;
+        for (int w = 0; w < 4; w++) {
+            char a[48]; int k = 0, colon = 0;
+            while (*p == ' ') p++;
+            if (*p == '(') break;                     /* " (power saving on)" after them */
+            while (*p && *p != ' ') { if (*p == ':') colon = 1; if (k < 47) a[k++] = *p; p++; }
+            a[k] = 0;
+            char *d = colon ? v6 : v4;
+            if (k && !d[0]) for (int i = 0; i <= k; i++) d[i] = a[i];
+        }
+    }
+    r = add("Wi-Fi signal", "Above -60 dBm: good\nBelow -80 dBm: poor");
+    if (hw.wifi) snprintf(r->value, sizeof r->value, "%d dBm", hw.dbm);
+    else snprintf(r->value, sizeof r->value, "Off");
+    static const char iphelp[] = "The camera's addresses on WiFi.";
+    r = add("Legacy IPv4 (deprecated)", iphelp);
+    if (v4[0]) snprintf(r->value, sizeof r->value, "%s", v4);
+    else if (same(hw.sh, "up", 2)) snprintf(r->value, sizeof r->value, "%s", dash);   /* up, no IPv4 (yet) */
+    else {
+        const char *s = hw.sh;
+        snprintf(r->value, sizeof r->value, "%s", eq(s, "connecting") ? "Connecting" : same(s, "waiting", 7) ?
+            "Waiting" : same(s, "error", 5) ? "Error" : "Off");
+        if (s[0] && !eq(s, "off")) { int k = 0; while (r->help[k]) k++; snprintf(r->help + k, sizeof r->help - k, " Status: %s.", s); }
+    }
+    r = add("IPv6", iphelp);
+    snprintf(r->value, sizeof r->value, "%s", v6[0] ? v6 : dash);
+}
+
+/* ---- the screen (terminal) ---- */
+#define W 80
+#define H 25
+enum { BLACK, BLUE, RED, WHITE, YELLOW, TRACK };    /* labels white, values yellow, a bar's cells on TRACK */
+/* a bar's cells (bar): the eighth blocks and U+00A0, its empty ones */
+#define TRACKCELL(c) (((c) >= 0x2588 && (c) <= 0x258f) || (c) == 0xa0)
+static u32 gch[H][W];                             /* each cell's character: a Unicode code point */
+static u8 gfg[H][W], gbg[H][W];
+
+static int u8next(const char **s) {               /* the next code point of a UTF-8 string, 0 at the end */
+    const u8 *p = (const u8 *)*s;
+    int c = *p;
+    if (!c) return 0;
+    if (c < 0x80) { *s += 1; return c; }
+    if (c < 0xe0 && p[1]) { *s += 2; return (c & 0x1f) << 6 | (p[1] & 0x3f); }
+    if (c < 0xf0 && p[1] && p[2]) { *s += 3; return (c & 0x0f) << 12 | (p[1] & 0x3f) << 6 | (p[2] & 0x3f); }
+    if (p[1] && p[2] && p[3]) { *s += 4; return (c & 0x07) << 18 | (p[1] & 0x3f) << 12 | (p[2] & 0x3f) << 6 | (p[3] & 0x3f); }
+    *s += 1; return '?';
+}
+static int ulen(const char *s) { int n = 0; while (u8next(&s)) n++; return n; }
+static void put(int row, int col, const char *s, int fg, int bg) {
+    int c;
+    while ((c = u8next(&s)) && col < W) {
+        if (col >= 0) { gch[row][col] = (u32)c; gfg[row][col] = (u8)fg; gbg[row][col] = (u8)bg; }
+        col++;
+    }
+}
+static void hline(int row, int from, int to, const char *s) { for (int c = from; c <= to; c++) put(row, c, s, WHITE, BLUE); }
+
+/* the blue-to-black gradient of the top line at column COL, the animation at step PHASE: a level 0..15, the blue
+ * 0x00..0xff in steps of 0x11 (every blue the camera's 4-bit OSD plane has); colour GRAD + level */
+#define GRAD 16
+static int glevel(int col, int phase) {
+    int d = (col + phase) % W, l = d < W / 2 ? d : W - d;
+    return (l * 15 + W / 4) / (W / 2);
+}
+/* the title; its second year is the build's (A7_BUILT, "yyyy-mm-dd HH:MM:SS" UTC, from the Gradle build: settitle) */
+#ifndef A7_BUILT
+#define A7_BUILT "unknown"
+#endif
+static char title[] = "\xce\xb1" "7 hacks - Hardware monitor utility - Copyright \xc2\xa9 2026-2026 Peetz0r";
+static void settitle(void) {
+    static const char built[] = A7_BUILT;
+    char *y = title; while (!same(y, "2026-", 5)) y++;
+    y += 5;
+    for (int i = 0; i < 4; i++) if (built[i] < '0' || built[i] > '9') return;     /* no build date: 2026 stays */
+    for (int i = 0; i < 4; i++) y[i] = built[i];
+}
+
+static void toprow(int phase) {
+    int tl = ulen(title), t0 = (W - tl) / 2;
+    const char *s = title;
+    for (int c = 0; c < W; c++) {
+        int g = GRAD + glevel(c, phase);
+        if (c >= t0 && c < t0 + tl) {            /* the title: white, on the gradient */
+            gch[0][c] = (u32)u8next(&s); gfg[0][c] = WHITE; gbg[0][c] = (u8)g;
+        }
+        else put(0, c, "\xe2\x96\x88", g, g);    /* a full block in that blue */
+    }
+}
+
+/* where a row's value starts: its right edge at column 48, but never closer than 2 to the label (a long IPv6
+ * address then runs on towards the panel's edge) */
+static int vcol(const char *label, const char *value) {
+    int c = 49 - ulen(value), min = 3 + ulen(label) + 2;
+    return c < min ? min : c;
+}
+
+/* the frame, the rows, the help panel with HELP (wrapped), the footer */
+static void frame(const char *help, const char *footer) {
+    for (int r = 1; r < H; r++) for (int c = 0; c < W; c++) { gch[r][c] = ' '; gfg[r][c] = WHITE; gbg[r][c] = BLUE; }
+    put(1, 0, "\xe2\x95\x94", WHITE, BLUE); hline(1, 1, 78, "\xe2\x95\x90"); put(1, 53, "\xe2\x95\xa4", WHITE, BLUE); put(1, 79, "\xe2\x95\x97", WHITE, BLUE);
+    for (int r = 2; r <= 22; r++) { put(r, 0, "\xe2\x95\x91", WHITE, BLUE); put(r, 53, "\xe2\x94\x82", WHITE, BLUE); put(r, 79, "\xe2\x95\x91", WHITE, BLUE); }
+    put(5, 53, "\xe2\x94\x9c", WHITE, BLUE); hline(5, 54, 78, "\xe2\x94\x80"); put(5, 79, "\xe2\x95\xa2", WHITE, BLUE);
+    put(23, 0, "\xe2\x95\x9a", WHITE, BLUE); hline(23, 1, 78, "\xe2\x95\x90"); put(23, 53, "\xe2\x95\xa7", WHITE, BLUE); put(23, 79, "\xe2\x95\x9d", WHITE, BLUE);
+    put(3, 54 + (25 - 9) / 2, "Help Item", WHITE, BLUE);
+    put(24, (W - ulen(footer)) / 2, footer, WHITE, BLUE);
+    for (int i = 0; i < nrows && i < 19; i++) {
+        if (!rows[i].label) continue;
+        put(2 + i, 3, rows[i].label, WHITE, BLUE);
+        int vc = vcol(rows[i].label, rows[i].value);
+        put(2 + i, vc, rows[i].value, YELLOW, BLUE);
+        for (int c = vc; c < W; c++) if (TRACKCELL(gch[2 + i][c])) gbg[2 + i][c] = TRACK;
+    }
+    /* the help text, word by word, 21 wide from column 56, rows 7 to 22; a newline starts a new line (two: an empty
+     * one between), a word longer than a line is broken with a hyphen */
+    int cp[512], n = 0, row = 7, col = 0;
+    for (const char *p = help; n < 512 && (cp[n] = u8next(&p)); n++) {}
+    for (int i = 0; i < n && row <= 22;) {
+        while (i < n && cp[i] == ' ') i++;
+        if (i < n && cp[i] == '\n') { row++; col = 0; i++; continue; }
+        int j = i; while (j < n && cp[j] != ' ' && cp[j] != '\n') j++;
+        int wl = j - i;
+        if (!wl) break;
+        if (col && col + 1 + wl > 21) { row++; col = 0; }
+        else if (col) col++;
+        while (row <= 22 && wl > 21 - col) {          /* too long for the line: a piece, a hyphen */
+            int k = 21 - col - 1;
+            for (int m = 0; m < k; m++) gch[row][56 + col + m] = (u32)cp[i + m];
+            gch[row][56 + col + k] = '-';
+            i += k; wl -= k; row++; col = 0;
+        }
+        if (row > 22) break;
+        for (int m = 0; m < wl; m++) gch[row][56 + col + m] = (u32)cp[i + m];
+        col += wl; i += wl;
+    }
+}
+
+static char obuf[40000];
+static int olen;
+static void o(const char *s) { while (*s && olen < (int)sizeof obuf - 1) obuf[olen++] = *s++; }
+static void flush(void) { sc(SYS_WRITE, 1, (long)obuf, olen, 0, 0); olen = 0; }
+static void emit(int from, int to) {                /* rows FROM..TO to the terminal */
+    /* every colour as 24-bit RGB: the terminal's own palette has its own idea of "blue" */
+    static const u8 rgb[6][3] = {{0, 0, 0}, {0, 0, 0xaa}, {0xaa, 0, 0}, {0xff, 0xff, 0xff}, {0xff, 0xff, 0x55},
+                                 {0, 0, 0x55}};                                         /* CGA's, as the app's */
+    char b[16];
+    for (int r = from; r <= to; r++) {
+        snprintf(b, sizeof b, "\033[%d;1H", r + 1); o(b);
+        int f = -1, g = -1;
+        for (int c = 0; c < W; c++) {
+            if (gfg[r][c] != f || gbg[r][c] != g) {   /* the gradient's blues as 24-bit colour */
+                f = gfg[r][c]; g = gbg[r][c];
+                char e[64];
+                int fr = f >= GRAD ? 0 : rgb[f][0], fgr = f >= GRAD ? 0 : rgb[f][1], fb = f >= GRAD ? (f - GRAD) * 17 : rgb[f][2];
+                int br = g >= GRAD ? 0 : rgb[g][0], bgr = g >= GRAD ? 0 : rgb[g][1], bb = g >= GRAD ? (g - GRAD) * 17 : rgb[g][2];
+                snprintf(e, sizeof e, "\033[38;2;%d;%d;%d;48;2;%d;%d;%dm", fr, fgr, fb, br, bgr, bb);
+                o(e);
+            }
+            u32 cp = gch[r][c] == 0xa0 ? ' ' : gch[r][c];
+            char u[5] = {0};
+            if (cp < 0x80) u[0] = (char)cp;
+            else if (cp < 0x800) { u[0] = (char)(0xc0 | cp >> 6); u[1] = (char)(0x80 | (cp & 0x3f)); }
+            else if (cp < 0x10000) { u[0] = (char)(0xe0 | cp >> 12); u[1] = (char)(0x80 | (cp >> 6 & 0x3f)); u[2] = (char)(0x80 | (cp & 0x3f)); }
+            else { u[0] = (char)(0xf0 | cp >> 18); u[1] = (char)(0x80 | (cp >> 12 & 0x3f)); u[2] = (char)(0x80 | (cp >> 6 & 0x3f)); u[3] = (char)(0x80 | (cp & 0x3f)); }
+            o(u);
+        }
+    }
+    flush();
+}
+
+static void begin(int round) {
+    if (!adc && round == 0) adcopen();
+    if (round == 0) { darwin = uopen() == 0; dstep = 0x8000 | (usnow() & 0x3fff); }
+}
+
+int hwmonitor(void) {
+    hold(1);                                          /* Ctrl+C (SIGINT) and SIGTERM: looked for every 100 ms */
+    begin(0);
+    settitle();
+    o("\033[?25l\033[2J"); flush();
+    static const char help[] = "Temperatures, battery, CPU, memory and a few more, read once a second. The app's "
+        "screen of the same name has help for each item.";
+    for (int round = 0; !stopping(); round++) {
+        sample(round);
+        build();
+        frame(help, "Ctrl+C: quit");
+        for (int t = 0; t < 10 && !stopping(); t++) {
+            u32 t0 = msclock(1);
+            toprow((int)(msclock(1) / 100));
+            emit(0, t == 0 ? H - 1 : 0);        /* the whole screen with new readings, else the top line */
+            u32 spent = msclock(1) - t0;
+            if (spent < 100) nap(100 - spent);
+        }
+    }
+    o("\033[0m\033[25;1H\n\033[?25h"); flush();    /* the screen stays: the cursor below it, colours reset */
+    return 0;
+}
+
+/* ---- the app's loop ---- */
+static char fbuf[MAXROWS * 520];
+int hwloop(void) {
+    hold(1);
+    begin(0);
+    for (int round = 0; round < LOOP_ROUNDS && !stopping(); round++) {
+        u32 t0 = msclock(1);
+        sample(round);
+        build();
+        int k = 0;
+        for (int i = 0; i < nrows; i++) {
+            if (rows[i].label) {                  /* a newline in the help as the two characters \n (one line a row) */
+                k += snprintf(fbuf + k, sizeof fbuf - k, "%s\t%s\t", rows[i].label, rows[i].value);
+                for (const char *h = rows[i].help; *h && k < (int)sizeof fbuf - 3; h++) {
+                    if (*h == '\n') { fbuf[k++] = '\\'; fbuf[k++] = 'n'; }
+                    else fbuf[k++] = *h == '\t' ? ' ' : *h;
+                }
+            }
+            if (k < (int)sizeof fbuf - 2 && i + 1 < nrows) fbuf[k++] = '\n';
+        }
+        fbuf[k] = 0;
+        statusto(HWSTATUS, HWSTATUS ".t", fbuf);
+        u32 spent = msclock(1) - t0;
+        if (spent < 1000) nap(1000 - spent);
+    }
+    return 0;
+}

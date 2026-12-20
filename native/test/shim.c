@@ -27,6 +27,14 @@
  *  - FIGETBSZ and FIBMAP for the firmware's files ("fibmap PATH BLOCKSIZE INDEX COUNT" lines, the blocks in
  *    /test/fibmap: their real places in the partition images run.py puts at the devices' paths), so the restores
  *    read Sony's originals from the "flash" as on the camera;
+ *  - the charge loop's world (charge.c; UsbControl's jack words in the UI's memory are "poke" lines): /dev/uipc,
+ *    Sony's message queues: each message to the UI's input service logged as "jack N = S", Darwin's adjust requests
+ *    answered as Darwin does (a step the same as the one before ignored, res 0x88; 0xa0 sets its charger register
+ *    cache, which a peek of 0x20002838 reads back); /proc/interrupts with the USB controller's (227) and VBUS's (232)
+ *    counts, moved by "irq SECS NUM ADD" lines; "suspend SECS DUR OLD NEW" lines: a switch-off of DUR seconds at
+ *    SECS, as on the camera: every clock jumps DUR ahead (CLOCK_MONOTONIC too: the camera's counts the time switched
+ *    off), av-cam's kernel thread OLD is replaced by NEW (its /proc directory renamed), Darwin's charger setting and
+ *    last step are as after a switch-on;
  *  - writes to memory (/dev/mem, /proc/<pid>/mem), kill, settimeofday and ioctls go to /test/log in order,
  *    file pages as their file and offset.
  * /test/shim.conf, written by run.py: "stop SECONDS", "lvflip", "file PATH BASE SIZE" (hex), then "page PATH PAGE PA" lines
@@ -42,7 +50,7 @@
 #define SH_O_APPEND 02000
 
 static int sh_init, sh_mem = -1, sh_log = -1, sh_spm = -1, sh_pid;
-static unsigned char sh_kind[SH_FD];            /* 1 /dev/mem or /dev/stream, 2 /proc/<pid>/mem, 3 drop_caches, 4 alarm */
+static unsigned char sh_kind[SH_FD];            /* 1 /dev/mem or /dev/stream, 2 /proc/<pid>/mem, 3 drop_caches, 4 alarm, 5 uipc */
 static int sh_mpid[SH_FD];                      /* kind 2: whose */
 static unsigned long long sh_moff[SH_FD];       /* kind 2: where */
 static char sh_fpath[SH_FD][96];                /* the path each descriptor was opened with */
@@ -170,10 +178,103 @@ static int sh_file(const char *path) { for (int i = 0; i < sh_nfiles; i++) if (s
 
 static char sh_conf[2 << 20];
 static void sh_droppage(const char *path, unsigned pg);
-#define SH_POKES 8
+#define SH_POKES 32
 static unsigned long sh_pokeat[SH_POKES]; static int sh_pokepid[SH_POKES], sh_poken[SH_POKES], sh_npokes, sh_poked[SH_POKES];
 static unsigned sh_pokeva[SH_POKES]; static unsigned char sh_pokeb[SH_POKES][16];
 int sh_threads(void) { return 0; }
+
+/* ---- the charge loop's world (see the top) ---- */
+#define SH_EVS 32
+static unsigned long sh_evat[SH_EVS]; static int sh_evkind[SH_EVS], sh_eva[SH_EVS], sh_evb[SH_EVS], sh_evc[SH_EVS], sh_evdone[SH_EVS], sh_nev;
+static unsigned sh_irq227, sh_irq232;
+static unsigned char sh_dreg[3] = {0xb8, 0x02, 0x28};      /* Darwin's charger register cache (4, 5, 6) after a switch-on */
+static unsigned sh_dlast = 0xffff;              /* Darwin's last step ("none yet") */
+static unsigned long sh_ubase, sh_ulen = 0x10000, sh_upos;  /* the message pool (our own memory) */
+static int sh_ppath(char *path, long pid, const char *tail);
+static void sh_events(void) {
+    for (int k = 0; k < sh_nev; k++) {
+        if (sh_evdone[k] || sh_sec < sh_evat[k]) continue;
+        sh_evdone[k] = 1;
+        if (sh_evkind[k] == 1) {
+            unsigned *c = sh_eva[k] == 227 ? &sh_irq227 : &sh_irq232;
+            *c += (unsigned)sh_evb[k];
+            sh_s("irq "); sh_d(sh_eva[k]); sh_s(" +"); sh_d(sh_evb[k]); sh_s(" = "); sh_d(*c); sh_s("\n");
+        } else {
+            sh_sec += (unsigned long)sh_eva[k];
+            sh_dreg[0] = 0xb8; sh_dreg[1] = 0x02; sh_dreg[2] = 0x28; sh_dlast = 0xffff;
+            char from[24], to[24];
+            sh_ppath(from, sh_evb[k], ""); sh_ppath(to, sh_evc[k], "");
+            long r = sc_real(38 /* rename */, (long)from, (long)to, 0, 0, 0);
+            sh_s("suspend "); sh_d(sh_eva[k]); sh_s(" s: av-cam's thread "); sh_d(sh_evb[k]); sh_s(" -> "); sh_d(sh_evc[k]);
+            sh_s(r ? " (rename failed)" : ""); sh_s(", Darwin: charger and step as after a switch-on\n");
+        }
+    }
+}
+static unsigned sh_rd32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
+/* an ioctl on /dev/uipc (the commands libosal_uipc uses, see native/helper/uipc.c) */
+static long sh_uipc(unsigned long cmd, const unsigned *a) {
+    switch (cmd) {
+    case 0x80000010u: ((unsigned *)(unsigned long)a[1])[0] = (unsigned)sh_ulen; return 0;   /* the pool's size */
+    case 0x8000000au: {                                                                      /* a message */
+        unsigned *va = (unsigned *)(unsigned long)a[1], n = va[1];
+        if (!sh_ubase) return -12;
+        if (sh_upos + n + 32 > sh_ulen) sh_upos = 0;
+        unsigned long m = sh_ubase + sh_upos + 16;
+        sh_upos += (n + 32 + 15) & ~15u;
+        *(unsigned *)(unsigned long)va[0] = (unsigned)m;
+        return 0;
+    }
+    case 0x8000000bu: return 0;                                                              /* freed */
+    case 0x80000004u: {                                                                      /* sent */
+        const unsigned char *m = (const unsigned char *)(unsigned long)a[1];
+        sh_s("uipc send "); sh_x(a[0], 8);
+        if (a[0] == 0x007a0020u && (sh_rd32(m) & 0xfffffff0u) == 0x07000000u) {
+            sh_s(" jack "); sh_d(sh_rd32(m) & 15); sh_s(" = "); sh_d(sh_rd32(m + 8));
+        } else { sh_s(" "); sh_hex(m, 16); }
+        sh_s(" (sender "); sh_x(sh_rd32(m - 4), 8); sh_s(")\n");
+        return 0;
+    }
+    case 0x80000005u: {                                                                      /* sent, answered */
+        unsigned char *m = (unsigned char *)(unsigned long)((const unsigned *)(unsigned long)a[1])[0];
+        if (a[0] != 0x002804beu) { sh_s("uipc sync "); sh_x(a[0], 8); sh_s("\n"); return 0; }
+        unsigned step = m[2] | m[3] << 8, code = m[0x1a] | m[0x1b] << 8, n = sh_rd32(m + 4) - 4;
+        sh_s("darwin step "); sh_x(step, 4); sh_s(" code "); sh_x(code, 4); sh_s(" "); sh_hex(m + 0x1c, n < 16 ? n : 16);
+        if (step == sh_dlast) { m[1] = 0x88; sh_s(": ignored, the same step as before\n"); return 0; }
+        sh_dlast = step; m[1] = 1;
+        for (int i = 0; i < 8; i++) m[0x10 + i] = 0;
+        if ((code & 0xff) == 0xa0) {
+            sh_dreg[0] = (sh_dreg[0] & 0xf8) | m[0x1c];
+            sh_dreg[1] = (sh_dreg[1] & 0x30) | m[0x1d];
+            sh_dreg[2] = (sh_dreg[2] & 0xf8) | m[0x1e];
+        }
+        if ((code & 0xff) == 0xce && sh_rd32(m + 0x1c) == 0x20002838u) { m[0x11] = sh_dreg[0]; m[0x12] = sh_dreg[1]; m[0x13] = sh_dreg[2]; }
+        sh_s(" -> "); sh_hex(m + 0x10, 4); sh_s("\n");
+        return 0;
+    }
+    }
+    sh_s("uipc ioctl "); sh_x(cmd, 8); sh_s("?\n");
+    return -22;
+}
+/* /proc/interrupts: the two lines the charge loop reads, with the counts as they are now */
+static int sh_irqopen(void) {
+    char t[400]; int n = 0;
+    const char *parts[5] = {"           CPU0       CPU1       CPU2       CPU3       \n227: ",
+                            "          0          0          0       GIC  f_usb20hdc_udc\n232: ",
+                            "          0          0          0       GIC  fusb_usb_vbus\n", 0, 0};
+    unsigned v[2] = {sh_irq227, sh_irq232};
+    for (int k = 0; k < 3; k++) {
+        for (const char *p = parts[k]; *p; p++) t[n++] = *p;
+        if (k < 2) {
+            char b[12]; int m = 0; unsigned u = v[k];
+            do b[m++] = (char)('0' + u % 10); while (u /= 10);
+            for (int i = m; i < 10; i++) t[n++] = ' ';
+            while (m) t[n++] = b[--m];
+        }
+    }
+    int f = sc_real(5, (long)"/test/interrupts", 1 | SH_O_CREAT | SH_O_TRUNC, 0644, 0, 0);
+    if (f >= 0) { sc_real(4, f, (long)t, n, 0, 0); sc_real(6, f, 0, 0, 0, 0); }
+    return sc_real(5, (long)"/test/interrupts", SH_O_RDONLY, 0, 0, 0);
+}
 static void sh_start(void) {
     char dropf[4][96]; unsigned dropp[4]; int ndrop = 0;
     sh_init = 1;
@@ -212,6 +313,12 @@ static void sh_start(void) {
                 sh_pokeb[k][n++] = (unsigned char)sh_hexv(&hp); p += 2;
             }
             sh_poken[k] = n;
+        }
+        else if ((sh_eq(w, "irq") || sh_eq(w, "suspend")) && sh_nev < SH_EVS) {
+            int k = sh_nev++, v[4] = {0, 0, 0, 0}, nv = sh_eq(w, "irq") ? 3 : 4;
+            for (int i = 0; i < nv; i++) { while (*p == ' ') p++; while (*p >= '0' && *p <= '9') v[i] = v[i] * 10 + *p++ - '0'; }
+            sh_evat[k] = sh_sec + (unsigned long)v[0];             /* (seconds from the start, as stop) */
+            sh_evkind[k] = nv == 3 ? 1 : 2; sh_eva[k] = v[1]; sh_evb[k] = v[2]; sh_evc[k] = v[3];
         }
         else if (sh_eq(w, "droppage") && ndrop < 4) {
             sh_word(&p, dropf[ndrop], sizeof dropf[0]);
@@ -353,6 +460,7 @@ static int sh_procpid(const char *p, const char *tail) {     /* "/proc/<pid><tai
 static void sh_tick(unsigned long s, unsigned long ns) {
     sh_ns += ns; while (sh_ns >= 1000000000ul) { sh_ns -= 1000000000ul; sh_sec++; }
     sh_sec += s;
+    sh_events();
     for (int k = 0; k < sh_npokes; k++)
         if (!sh_poked[k] && sh_sec >= sh_pokeat[k]) {
             sh_poked[k] = 1;
@@ -458,6 +566,8 @@ long sc(long n, long a, long b, long c, long d, long e) {
         else if (sh_eq(p, "/proc/sys/vm/drop_caches")) { r = sc_real(5, (long)"/test/null", SH_O_RDONLY | SH_O_CREAT, 0644, 0, 0); kind = 3; }
         else if (sh_eq(p, "/proc/udm/udate") && sh_udat >= 0) r = sh_udopen();
         else if (sh_eq(p, "/dev/alarm")) { r = sc_real(5, (long)"/test/null", SH_O_RDONLY | SH_O_CREAT, 0644, 0, 0); kind = 4; }
+        else if (sh_eq(p, "/dev/uipc")) { r = sc_real(5, (long)"/test/null", SH_O_RDONLY | SH_O_CREAT, 0644, 0, 0); kind = 5; }
+        else if (sh_eq(p, "/proc/interrupts")) r = sh_irqopen();
         else {
             r = sc_real(5, a, b, c, 0, 0);
             if (sh_eq(p, "/dev/mem") || sh_eq(p, "/dev/stream")) kind = 1;
@@ -506,7 +616,8 @@ long sc(long n, long a, long b, long c, long d, long e) {
         const long *t = (const long *)a; sh_tick(t[0], t[1]); return 0;
     }
     case 263: {                                 /* clock_gettime */
-        sh_tick(0, 100000); sh_time((long *)b, a == 0 /* CLOCK_REALTIME */); return 0;
+        sh_tick(0, 100000); sh_time((long *)b, a == 0 /* CLOCK_REALTIME */);
+        return 0;
     }
     case 78: {                                  /* gettimeofday */
         sh_tick(0, 100000); long ts[2]; sh_time(ts, 1);
@@ -525,6 +636,7 @@ long sc(long n, long a, long b, long c, long d, long e) {
           if (f < 0) return -3;                 /* ESRCH */
           sc_real(6, f, 0, 0, 0, 0); return 0; }
     case 54:                                    /* ioctl */
+        if (a >= 0 && a < SH_FD && sh_kind[a] == 5) return sh_uipc((unsigned long)b, (const unsigned *)c);
         if ((b == 1 /* FIBMAP */ || b == 2 /* FIGETBSZ */) && a >= 0 && a < SH_FD) {
             int k = 0; while (k < sh_nfm && !sh_eq(sh_fm[k], sh_fpath[a])) k++;
             if (k < sh_nfm) {
@@ -545,5 +657,10 @@ long sc(long n, long a, long b, long c, long d, long e) {
 long sc6(long n, long a, long b, long c, long d, long e, long f) {
     if (!sh_init) sh_start();
     if (n == 192 && (d & 0x0f) == 1 /* MAP_SHARED */ && e >= 0 && e < SH_FD && !sh_kind[e]) return sh_mapfile(a, b, c, d, e, f);
+    if (n == 192 && e >= 0 && e < SH_FD && sh_kind[e] == 5) {         /* /dev/uipc's pool: memory of our own */
+        long m = sc6_real(192, 0, b, 3, 0x22 /* MAP_PRIVATE | MAP_ANONYMOUS */, -1, 0);
+        if ((unsigned long)m < 0xfffff000ul) { sh_ubase = (unsigned long)m; sh_ulen = (unsigned long)b; sh_upos = 0; }
+        return m;
+    }
     return sc6_real(n, a, b, c, d, e, f);
 }

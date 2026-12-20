@@ -203,12 +203,12 @@ public class StartService extends Service {
     /** The charge loop's status, for the log: "on charger 1400" is "charger, 1400 mA" and so on. */
     static String chargeText(String cw) {
         String[] w = cw.split(" ");
-        if (w.length >= 3 && w[0].equals("on") && (w[1].equals("charger") || w[1].equals("computer")))
-            return (w[1].equals("charger") ? "charger or power bank" : "computer") + ", "
+        if (w.length >= 3 && w[0].equals("on") && (w[1].equals("charger") || w[1].equals("computer") || w[1].equals("service")))
+            return (w[1].equals("charger") ? "charger or power bank" : w[1].equals("service") ? "computer in the service mode" : "computer") + ", "
                 + (w[2].equals("0") ? "not charging" : "charging at " + w[2] + " mA");
         if (cw.equals("on idle")) return "ready, no cable";
         if (cw.equals("on probing")) return "cable in, a computer?";
-        if (cw.equals("on wait")) return "a cable was in at the start: left as it is until it is unplugged";
+        if (cw.equals("on wait")) return "a cable was in at the start: left as it is until it changes";
         return cw;
     }
 

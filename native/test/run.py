@@ -152,6 +152,63 @@ def uidata(root):
                 if line.rstrip().endswith("/libObj.so") and line.split()[1][2] == "x":
                     return int(p), int(line.split("-")[0], 16) + 0xff33c0
     die("no camera UI in the capture")
+# charging while on (--charge-loop, charge.c): UsbControl's jack 1 word in the UI (its object at 0x08100b80 in every
+# capture so far, + 0xd0; 0 in them all: made in the service mode), the VBUS (232) and USB controller (227)
+# interrupt counts, switch-offs (suspend). A computer answers a "jack 1 = 1" with hundreds of controller interrupts
+# (scripted here a second after the plug-in or the resume; the loop looks 2 s on), a charger with none.
+JACK1 = 0x08100c50
+def jack(at, v):
+    return "poke %d {uipid} %x %02x000000\n" % (at, JACK1, v)
+def irq(at, num, add=1):
+    return "irq %d %d %d\n" % (at, num, add)
+def suspend(at, dur, k=1):
+    """a switch-off of DUR s at AT; av-cam's thread (the capture's, {kliro}) gets a new pid, the K-th"""
+    return "suspend %d %d {kliro} {kliro%d}\n" % (at, dur, k)
+def cw(shim):
+    return {"/android/dev/a7hacks.on": "charge=1400,500\n", "shim": shim}
+PLUG_COMPUTER = jack(2, 1) + irq(2, 232) + irq(3, 227, 300)        # in the computer state from ~4 s
+PLUG_CHARGER = jack(2, 1) + irq(2, 232)                             # in the charger state from ~4 s
+SERVICE_BUSY = "".join(irq(t, 227, 2) for t in range(1, 9))         # an idle camsh session: 2 interrupts every 2 s
+# (a suspend moves every clock: what comes after a switch-off of 5 s at 6 s happens from 11 s on)
+CHARGE = [
+    ("charge-computer", ["--charge-loop"], cw(PLUG_COMPUTER), 8),
+    ("charge-charger", ["--charge-loop"], cw(PLUG_CHARGER), 8),
+    ("charge-unplug", ["--charge-loop"], cw(PLUG_CHARGER + jack(6, 0) + irq(6, 232)), 10),
+    # switched off and on with a computer, the loop sees nothing of it: jack 1 back at 1 before it runs again
+    ("charge-resume-same", ["--charge-loop"], cw(PLUG_COMPUTER + jack(6, 0) + jack(6, 1) + suspend(6, 5)
+                                                  + irq(12, 227, 300)), 17),
+    # as seen 2026-12-20 (first): at the switch-off jack 1 goes 0 with a VBUS count (the port powering down), the
+    # loop sees it; after the switch-on jack 1 is 1 again without one
+    ("charge-resume-vbus", ["--charge-loop"], cw(PLUG_COMPUTER + jack(6, 0) + irq(6, 232) + suspend(7, 5)
+                                                  + jack(12, 1) + irq(13, 227, 300)), 18),
+    # jack 1 still 0 when the loop runs again, 1 a second later (UsbControl's switch-on after ours)
+    ("charge-resume-late", ["--charge-loop"], cw(PLUG_COMPUTER + jack(6, 0) + suspend(6, 5) + jack(12, 1)
+                                                  + irq(13, 227, 300)), 18),
+    # a charger: Darwin forgets the setting at the switch-on
+    ("charge-resume-charger", ["--charge-loop"], cw(PLUG_CHARGER + suspend(6, 5)), 17),
+    # unplugged while switched off
+    ("charge-resume-unplugged", ["--charge-loop"], cw(PLUG_CHARGER + jack(6, 0) + irq(6, 232) + suspend(6, 5)), 17),
+    # started under Sony's service mode (camsh): jack 1 at 0, but the computer keeps the USB controller ticking; the
+    # session's end puts jack 1 back without a VBUS count
+    ("charge-service", ["--charge-loop"], cw(SERVICE_BUSY + jack(9, 1) + irq(10, 227, 300)), 13),
+    ("charge-service-unplug", ["--charge-loop"], cw(SERVICE_BUSY + irq(9, 232)), 12),
+    # as seen 2026-12-20 (second): started under the service mode, then switched off and on: the session ends, jack
+    # 1 is 1 again after the switch-on without a VBUS count, the computer answers the UI's USB mode
+    ("charge-service-resume", ["--charge-loop"], cw(SERVICE_BUSY + suspend(9, 5) + jack(14, 1) + irq(15, 227, 300)),
+     20),
+]
+
+def avthread(root):
+    """the pid of av-cam's kernel thread liro-kliro_1 in the capture (the charge loop's sign of a switch-on)"""
+    for p in os.listdir(rpath(root, "/proc")):
+        try:
+            if p.isdigit() and open(rpath(root, "/proc/%s/comm" % p)).read() == "liro-kliro_1\n":
+                return int(p)
+        except OSError:
+            pass
+    die("no liro-kliro_1 in the capture")
+
+
 # the cases that take long (all the pictures, 15-40 s each): started first when runs go side by side (-j)
 SLOW = {"font-half", "font-fontonly", "font-accentonly", "font-then-restore"}
 CASES = [
@@ -211,7 +268,7 @@ CASES = [
     ("mem-find", ["--mem-find", "53746561647953", "83541000", "c80000"], {}, 30),
     ("ui-find", ["--ui-find", "53746561647953"], {}, 30),
     ("memory-changes", ["--memory-changes", "83dc0000", "100000", "500"], {}, 30),
-]
+] + CHARGE
 
 
 def die(msg):
@@ -310,6 +367,7 @@ FIRMWARE_FILES = [  # camera path, path under the firmware folder
     ("/usr/lib/libInfraFuFsys.so", "nflasha15_unpacked_unpacked/lib/libInfraFuFsys.so"),
     ("/usr/lib/libInfraNfc.so", "nflasha15_unpacked_unpacked/lib/libInfraNfc.so"),
     ("/usr/lib/libObj.so", "nflasha15_unpacked_unpacked/lib/libObj.so"),
+    ("/usr/lib/libUsbControl.so", "nflasha15_unpacked_unpacked/lib/libUsbControl.so"),
     ("/usr/lib/viewUnified2.so", "nflasha15_unpacked_unpacked/lib/viewUnified2.so"),
     ("/usr/lib/viewUnified8.so", "nflasha15_unpacked_unpacked/lib/viewUnified8.so"),
     ("/lib/libc-2.11.2.so", "nflasha7_unpacked_unpacked/lib/libc-2.11.2.so"),
@@ -404,8 +462,8 @@ def uipages(root, ui, files):
 
 def master(args, work):
     """the fake camera before any run, made once per capture and firmware"""
-    key = hashlib.sha256(("%s %d %s" % (os.path.abspath(args.capture), os.path.getmtime(args.capture),
-                                        os.path.abspath(args.firmware))).encode()).hexdigest()[:12]
+    key = hashlib.sha256(("%s %d %s %s" % (os.path.abspath(args.capture), os.path.getmtime(args.capture),
+                                           os.path.abspath(args.firmware), FIRMWARE_FILES)).encode()).hexdigest()[:12]
     root = os.path.join(work, "master-" + key)
     if os.path.exists(os.path.join(root, "test", "shim.conf")):
         return root
@@ -515,6 +573,14 @@ def run(root, work, helper, case, keep):
     if "{ui}" in files.get("shim", ""):                     # the camera UI's pid and the shutdown screen's words
         pid, va = uidata(root)
         files = dict(files, shim=files["shim"].replace("{ui}", "%d %x" % (pid, va)))
+    if "{uipid}" in files.get("shim", ""):                  # the camera UI's pid
+        files = dict(files, shim=files["shim"].replace("{uipid}", "%d" % uidata(root)[0]))
+    if "{kliro" in files.get("shim", ""):                   # av-cam's thread liro-kliro_1, and new pids for it
+        kl = avthread(root)
+        sh = files["shim"]
+        for k in range(1, 4):
+            sh = sh.replace("{kliro%d}" % k, "%d" % (kl + 1000 * k))
+        files = dict(files, shim=sh.replace("{kliro}", "%d" % kl))
     wfile(d, "/test/shim.conf", "stop %d\n" % stop + files.get("shim", "") + conf)
     shutil.copyfile(helper, rpath(d, "/test/a7"))
     os.chmod(rpath(d, "/test/a7"), 0o755)
@@ -556,7 +622,7 @@ def run(root, work, helper, case, keep):
 
 
 SKIP = {"/dev/mem", "/dev/stream", "/dev/dnflasha7", "/dev/dnflasha15", "/dev/dnflasha16", "/test/fibmap", "/test/log", "/test/selfpm", "/test/null", "/test/status", "/test/shim.conf",
-        "/test/a7", "/test/liba7data.so", "/test/udate", "/test/stdout", "/test/stderr"}
+        "/test/a7", "/test/liba7data.so", "/test/udate", "/test/stdout", "/test/stderr", "/test/interrupts"}
 
 
 def filechanges(a, b):

@@ -433,6 +433,17 @@ extern u8 rowa[];
 
 /* ---- a7hacks.c ---- */
 
+/* ---- uipc.c ---- */
+#define DQ 0x002804beu            /* Darwin's adjust requests (adjstctl's block 0x0d20) */
+#define DSENDER 0x00dc0000u
+long uio(u32 cmd, void *a);
+int uopen(void);
+u8 *ualloc(u32 q, u32 sender, u32 n);
+void ufree(u32 q, u8 *msg);
+extern u32 dstep;
+int udarwin(u32 code, const u8 *d, int n, u8 *reply);
+int dpeek(u32 a, u32 *v);
+
 /* ---- charge.c ---- */
 int chargeloop(void);
 #endif

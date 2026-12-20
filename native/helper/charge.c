@@ -28,23 +28,45 @@
  *    while off, so all the loop knows is "a computer answered" or not: [charge_while_on] current_computer and
  *    current_charger (off, 500, 900, 1400 mA; the switches file's "charge=CHARGER,COMPUTER").
  *
- * UsbControl also changes jack 1 without a cable moving: the service mode (pmca's USB shell) sets every jack to 0
- * when it takes USB over, and back when it ends. So a change of jack 1 only counts as a plug-in or unplug when the VBUS
- * interrupt (232) has counted since the last one; any other change is passed on to the UI as it is, while a computer
- * is in (or a cable that was in at the start), as UsbControl would have, and changes nothing else.
+ * Every change of jack 1 goes to the UI, as UsbControl would have sent it: 0 -> 1 as "0" then "1" and a probe as above,
+ * 1 -> 0 as "0". (UsbControl also changes it without a cable moving: Sony's service mode, pmca's USB shell and camsh,
+ * sets every jack to 0 while it has USB and puts them back at its end; a switch-off and on does the same. The UI hears
+ * those from Sony too. An earlier version passed them on only to a computer and otherwise ignored a change without a
+ * VBUS count: after a switch-on that left the UI, which waits to hear about a cable that is in, hung (no OSD, im.elf's
+ * grm_gpe thread busy) until the cable was pulled; seen twice on 2026-12-20.) The VBUS count goes to the event log.
  * Once a second it reads the switches file again: new currents (the settings' Apply) take effect at once, also for a
- * cable that is in. Every 10 s while plugged in it reads Darwin's register cache back (peek 0x20002838) and sends the setting again if
- * Darwin has changed it (a switch-on in between does: the loop notices the suspend by CLOCK_BOOTTIME running ahead of
- * CLOCK_MONOTONIC, and sends it at once). A cable already in when the loop starts is left as it is (its USB mode may
- * be a computer's, which a "0" would end) until it is unplugged.
+ * cable that is in. Every 10 s while plugged in it reads Darwin's register cache back (peek 0x20002838) and sends the
+ * setting again if Darwin has changed it. A cable already in when the loop starts is left as it is (its USB mode may
+ * be a computer's, which a "0" would end) until it changes.
+ *
+ * Switching off and on (a suspend): the loop, frozen meanwhile, may see both, one or neither of UsbControl's changes
+ * around it, so after a switch-on it tells the UI afresh from jack 1 as it is: "0", "1" and a probe (a computer then
+ * gets USB mode again, as without us; Darwin, which forgets the charger setting at a switch-on, gets it at the probe's
+ * end), or just "0". The clocks don't show a suspend here: CLOCK_MONOTONIC, CLOCK_BOOTTIME and /proc/uptime all count
+ * the time switched off (measured 2026-12-20). But av-cam's kernel threads are made anew at every switch-on and at no
+ * other time (the same in playback, the menu and movie mode): the loop keeps the pid of "liro-kliro_1" and looks at its
+ * /proc/PID/comm every round; when it has gone, it looks for the new one (twice a second) and, found, that is a
+ * switch-on.
+ *
+ * Sony's service mode leaves jack 1 at 0 while it has USB, so the loop then sees no cable. But the computer keeps the
+ * USB controller busy (an idle camsh session: 2 interrupts every 2 s; a charger or no cable: none): controller
+ * interrupts in two 2 s windows in a row, with jack 1 at 0 and no VBUS change, is "on service MA" (charging at the
+ * computer's current); a VBUS change meanwhile is an unplug, and its end (jack 1 back to 1) a plug-in as above.
+ *
+ * Events (jack changes with the VBUS count, what the UI is told, switch-offs and -ons, Darwin's charger, the status)
+ * go to /android/dev/a7hacks.cw.log with the time (CLOCK_MONOTONIC s.ms); over 64 KB it becomes .log.1 and a new one
+ * starts. RAM (tmpfs), so it survives switching off, not a reboot.
  *
  * All of it in im.elf's memory through /proc/PID/mem (a write there gives im.elf a copy of its own of the code page)
  * and in Darwin's RAM; a reboot undoes it. Before writing, the loop checks libUsbControl.so's size, the patched
  * function's bytes (Sony's or ours, by hash), the object's vtable and its jack key table. A stop (SIGTERM, the app)
  * puts Sony's code back and opens the gate; the charger keeps its setting until the next unplug or switch-on.
- * Status (/android/dev/a7hacks.cw): "on idle" | "on probing" | "on computer MA" | "on charger MA" | "on wait" (a cable
- * that was in at the start) | "off" | "error ..." (nothing changed then, or what was, put back).
+ * Status (/android/dev/a7hacks.cw): "on idle" | "on probing" | "on computer MA" | "on charger MA" | "on service MA" (a
+ * computer in Sony's service mode) | "on wait" (a cable that was in at the start) | "off" | "error ..." (nothing
+ * changed then, or what was, put back).
  */
+#include <stdarg.h>
+#include <stdio.h>
 #include "a7hacks.h"
 
 #define UC_LIB "/usr/lib/libUsbControl.so"
@@ -62,15 +84,42 @@
 #define O_GATE 0xe4
 #define INQ 0x007a0020u           /* the input service's queue (and pool), UsbControl's sender word */
 #define INSENDER 0x00ca8192u
-#define DQ 0x002804beu            /* Darwin's adjust requests (adjstctl's block 0x0d20) */
-#define DSENDER 0x00dc0000u
 #define IRQ_UDC "227:"            /* the USB controller (f_usb20hdc_udc; the name goes while unplugged) */
 #define IRQ_VBUS "232:"           /* VBUS changes (fusb_usb_vbus): one per real plug-in or unplug */
 #define HOSTIRQ 10                /* this many controller interrupts in PROBEMS: a computer */
 #define PROBEMS 2000u
 #define CHECKMS 10000u            /* Darwin's charger setting read back this often while plugged in */
 
-static void cwstatus(const char *s) { statusto(CWSTATUS, CWSTATUS ".t", s); }
+#define CWLOG CWSTATUS ".log"
+#define AVTHREAD "liro-kliro_1"  /* one of av-cam's kernel threads: made anew at every switch-on */
+
+/* one line to the event log, with the time */
+__attribute__((format(printf, 1, 2))) static void cwlog(const char *fmt, ...) {
+    char t[160];
+    u32 ms = msclock(1);
+    int k = snprintf(t, sizeof t, "%u.%03u ", ms / 1000, ms % 1000);
+    va_list ap;
+    va_start(ap, fmt);
+    k += vsnprintf(t + k, sizeof t - k, fmt, ap);
+    va_end(ap);
+    if (k > (int)sizeof t - 2) k = (int)sizeof t - 2;
+    t[k++] = '\n';
+    int f = sc(SYS_OPEN, (long)CWLOG, 01 | 0100 | 02000 /* O_WRONLY|O_CREAT|O_APPEND */, 0644, 0, 0);
+    if (f < 0) return;
+    long long end = 0;
+    if (sc(SYS_LLSEEK, f, 0, 0, (long)&end, 2) == 0 && end > 65536) {      /* full: the old one aside, a new one */
+        sc(SYS_CLOSE, f, 0, 0, 0, 0);
+        sc(SYS_RENAME, (long)CWLOG, (long)CWLOG ".1", 0, 0, 0);
+        f = sc(SYS_OPEN, (long)CWLOG, 01 | 0100 | 02000, 0644, 0, 0);
+        if (f < 0) return;
+    }
+    sc(SYS_WRITE, f, (long)t, k, 0, 0);
+    sc(SYS_CLOSE, f, 0, 0, 0, 0);
+}
+static void cwstatus(const char *s) {
+    statusto(CWSTATUS, CWSTATUS ".t", s);
+    cwlog("status %s", s);
+}
 static int stopping(void) {
     u32 set[2] = {0, 0};
     return sc(SYS_RT_SIGPENDING, (long)set, 8, 0, 0, 0) == 0 && (set[0] & (1u << (15 - 1) | 1u << (2 - 1)));
@@ -90,65 +139,27 @@ static void ucline(const struct mapline *m) {
     if (!ucbase && m->off == 0 && m->x == 'x' && m->n >= 16 && starts(m->path + m->n - 16, 16, "libUsbControl.so")) ucbase = m->s;
 }
 
-/* ---- Sony's OSAL queues, through /dev/uipc (see the comment at the top) ---- */
-static int ufd = -1;
-static u32 umap, ulen;
-static long uio(u32 cmd, void *a) {             /* libosal_uipc retries while the driver says -1021 */
-    long r = -1021;
-    for (int i = 0; i < 100 && (r = sc(SYS_IOCTL, ufd, (long)cmd, (long)a, 0, 0)) == -1021; i++) {}
-    return r;
-}
-static int uopen(void) {
-    ufd = sc(SYS_OPEN, (long)"/dev/uipc", 2, 0, 0, 0);
-    if (ufd < 0) return -1;
-    u32 info[4] = {0, 0, 0, 0}, a[2] = {0, (u32)info};
-    if (uio(0x80000010u, a) || !info[0] || info[0] > 0x4000000u) return -1;
-    long m = sc6(SYS_MMAP2, 0, info[0], 3, 1, ufd, 0);
-    if ((unsigned long)m >= 0xfffff000ul) return -1;
-    umap = (u32)m; ulen = info[0];
-    return 0;
-}
-/* a message of N bytes on queue Q (also its pool), with SENDER in the word before it; 0 if none */
-static u8 *ualloc(u32 q, u32 sender, u32 n) {
-    u8 *msg = 0; u32 va[3] = {(u32)&msg, n, 0}, vb[2] = {q, (u32)va};
-    if (uio(0x8000000au, vb) || !msg) return 0;
-    if ((u32)msg < umap + 16 || (u32)msg + n > umap + ulen) return 0;       /* not where it should be: not touched */
-    *(volatile u32 *)(msg - 4) = sender;
-    for (u32 i = 0; i < n; i++) msg[i] = 0;
-    return msg;
-}
-static void ufree(u32 q, u8 *msg) { u32 fb[2] = {q, (u32)msg}; uio(0x8000000bu, fb); }
+/* ---- the input service, through /dev/uipc (uipc.c) ---- */
 /* jack 1 = STATUS to the input service, as UsbControl's sendJackStatusToInput */
 static int ujack(u32 status) {
+    cwlog("to the UI: jack 1 = %u", status);
     u8 *m = ualloc(INQ, INSENDER, 16);
-    if (!m) return -1;
+    if (!m) { cwlog("  (no message buffer)"); return -1; }
     wr32(m, 0x07000001u); wr32(m + 8, status);
     u32 fb[2] = {INQ, (u32)m};
     if (uio(0x80000004u, fb)) { ufree(INQ, m); return -1; }
     return 0;
-}
-/* one adjust request to Darwin: CODE with N data bytes; the reply's data (8 bytes) to OUT; its res (1 = done), or -1 */
-static u32 step;
-static int udarwin(u32 code, const u8 *d, int n, u8 *outb) {
-    u8 *m = ualloc(DQ, DSENDER, 0x140);
-    if (!m) return -1;
-    if (++step == 0xffff) step = 1;                 /* (0xffff: Darwin's "none yet") */
-    m[0] = m[1] = 1; m[2] = (u8)step; m[3] = (u8)(step >> 8); wr32(m + 4, (u32)n + 4);
-    m[8] = 0x40; m[0x18] = 0x20; m[0x19] = 0x0d; m[0x1a] = (u8)code; m[0x1b] = (u8)(code >> 8);
-    for (int i = 0; i < n; i++) m[0x1c + i] = d[i];
-    u32 sy[3] = {(u32)m, 0, 0}, sa[2] = {DQ, (u32)sy};
-    long r = uio(0x80000005u, sa);                  /* synchronous: the answer is in the same buffer */
-    int res = r ? -1 : m[1];
-    if (!r && outb) for (int i = 0; i < 8; i++) outb[i] = m[0x10 + i];
-    ufree(DQ, m);
-    return res;
 }
 /* Darwin's charger as MA wants it (0: input off); 1 if done */
 static const u8 *chgbytes(u32 ma) {
     static const u8 off[3] = {3, 0x82, 0}, i1[3] = {1, 0x8a, 0}, i2[3] = {2, 0x8a, 0}, i3[3] = {3, 0x8a, 0};
     return ma >= 1400 ? i3 : ma >= 900 ? i2 : ma >= 500 ? i1 : off;
 }
-static int chgset(u32 ma) { return udarwin(0x40a0, chgbytes(ma), 3, 0) == 1; }
+static int chgset(u32 ma) {
+    int r = udarwin(0x40a0, chgbytes(ma), 3, 0);
+    cwlog("charger %u mA: Darwin res %d", ma, r);
+    return r == 1;
+}
 /* Darwin's register cache (0x20002839: reg 4, 5) already as MA wants it */
 static int chgis(u32 ma) {
     static const u8 peek[4] = {0x38, 0x28, 0x00, 0x20};
@@ -176,8 +187,6 @@ static u32 irqcount(const char *name) {
     }
     return 0;
 }
-/* CLOCK_BOOTTIME minus CLOCK_MONOTONIC, ms: grows by the time spent suspended */
-static u32 slept(void) { return msclock(7) - msclock(1); }
 
 /* the patch: 1 ours, 0 Sony's, -1 neither (left alone) */
 static u32 obj;
@@ -222,6 +231,25 @@ static const char *ucfind(void) {
     return 0;
 }
 
+/* whether process PID is av-cam's thread AVTHREAD (its /proc/PID/comm) */
+static int isav(int pid) {
+    char path[40], c[20];
+    procpath(path, pid, "comm");
+    int f = sc(SYS_OPEN, (long)path, 0, 0, 0, 0);
+    if (f < 0) return 0;
+    long n = sc(SYS_READ, f, (long)c, sizeof c - 1, 0, 0);
+    sc(SYS_CLOSE, f, 0, 0, 0, 0);
+    int k = 0; while (AVTHREAD[k]) k++;
+    return n == k + 1 && same(c, AVTHREAD, k) && c[k] == '\n';
+}
+/* av-cam's thread AVTHREAD's pid, from /proc; 0 if there is none (switched off, or not yet on) */
+static int avfind(void) {
+    static int pids[MAXPIDS];
+    int n = numdir("/proc", pids, MAXPIDS);
+    for (int i = 0; i < n; i++) if (isav(pids[i])) return pids[i];
+    return 0;
+}
+
 int chargeloop(void) {
     hold(1);                                          /* for good: a stop is looked for every round */
     swread();
@@ -229,64 +257,97 @@ int chargeloop(void) {
     const char *e = ucfind();
     if (e) { cwstatus(e); return 1; }
     if (uopen()) { cwstatus("error uipc"); return 2; }
-    step = (usnow() & 0x7fff) | 1;
+    dstep = (usnow() & 0x7fff) | 1;                /* the monitor's are 0x8000 up (monitor.c) */
     if (ucput(1)) { ucput(0); cwstatus("error patch"); return 2; }
-    enum { IDLE, WAIT, PROBE, HOST, CHARGER } st;
+    enum { IDLE, WAIT, PROBE, HOST, CHARGER, SERVICE } st;
     u32 j = 0; pm32(obj + O_JACK1, &j);
     st = j ? WAIT : IDLE;
+    cwlog("start: jack 1 = %u, VBUS count %u", j, irqcount(IRQ_VBUS));
     cwstatus(st == WAIT ? "on wait" : "on idle");
-    u32 i0 = 0, t0 = 0, tchk = 0, tsw = msclock(1), ma = 0, z = slept(), vb = irqcount(IRQ_VBUS);
+    u32 i0 = 0, t0 = 0, tchk = 0, tsw = msclock(1), ma = 0, vb = irqcount(IRQ_VBUS), tav = msclock(1);
+    int hits = 0;                                     /* windows with controller interrupts, while idle */
+    int av = avfind(), seen = av != 0;                /* av-cam's thread now, and whether there has been one */
+    cwlog("av-cam's %s: pid %d", AVTHREAD, av);
+    u32 tw = msclock(1), uw = irqcount(IRQ_UDC);
     char b[40];
     while (!stopping()) {
         nap(100);
         u32 now = msclock(1), was = j;
         if (pm32(obj + O_JACK1, &j)) {                /* im.elf gone (a restart of the UI): find the new one */
+            cwlog("UsbControl gone: looking again");
             e = ucfind();
             if (e || ucput(1)) { cwstatus(e ? e : "error patch"); return 2; }
             pm32(obj + O_JACK1, &j); st = j ? WAIT : IDLE; was = j; vb = irqcount(IRQ_VBUS);
             cwstatus(st == WAIT ? "on wait" : "on idle");
             continue;
         }
-        if (j != was) {
-            u32 v = irqcount(IRQ_VBUS);
-            int real = v != vb;
-            vb = v;
-            if (!real) {                              /* no cable moved: the service mode, say; to the UI as it is */
-                if (st == HOST || st == WAIT) { ujack(0); if (j) ujack(1); }
-                continue;
+        int fresh = 0;                                /* switched on: tell the UI afresh from jack 1 as it is */
+        if (av && !isav(av)) { cwlog("av-cam's thread %d gone: switching off", av); av = 0; tav = now - 1000; }
+        if (!av && now - tav >= 500) {
+            tav = now;
+            if ((av = avfind())) {
+                cwlog("av-cam's thread back (pid %d): switched on, jack 1 = %u", av, j);
+                fresh = seen;
+                seen = 1;
+                vb = irqcount(IRQ_VBUS);
             }
         }
-        if (j && !was) {                              /* plugged in: tell the UI, then see whether a computer answers */
+        if (!fresh && j != was) {
+            u32 v = irqcount(IRQ_VBUS);
+            cwlog("jack 1: %u -> %u, VBUS count %u (%s)", was, j, v, v != vb ? "moved: a cable" : "the same");
+            vb = v;
+        }
+        if (fresh || j != was) { hits = 0; uw = irqcount(IRQ_UDC); tw = now; }
+        if ((fresh && j) || (!fresh && j && !was)) {  /* plugged in: tell the UI, then see whether a computer answers */
             ujack(0); ujack(1);
             i0 = irqcount(IRQ_UDC); t0 = now; st = PROBE;
             cwstatus("on probing");
-        } else if (!j && was) {                       /* unplugged */
+        } else if ((fresh && !j) || (!fresh && !j && was)) {   /* unplugged */
             ujack(0); st = IDLE;
             cwstatus("on idle");
         } else if (st == PROBE && now - t0 >= PROBEMS) {
-            int host = irqcount(IRQ_UDC) - i0 >= HOSTIRQ;
+            u32 n = irqcount(IRQ_UDC) - i0;
+            int host = n >= HOSTIRQ;
+            cwlog("probe: %u USB controller interrupts", n);
             if (!host) ujack(0);                      /* no computer: the UI out of USB mode again */
             st = host ? HOST : CHARGER; ma = host ? swcomputer : swcharger;
             chgset(ma); tchk = now;
             int k = scat(b, 0, host ? "on computer " : "on charger "); scatn(b, k, ma);
             cwstatus(b);
+        } else if ((st == IDLE || st == SERVICE) && !j && now - tw >= PROBEMS) {   /* the service mode? see the top */
+            u32 u = irqcount(IRQ_UDC), v = irqcount(IRQ_VBUS);
+            int moved = v != vb;
+            vb = v;
+            if (st == SERVICE && moved) {             /* unplugged (or replugged: then jack 1 comes) */
+                cwlog("VBUS count %u in the service mode: unplugged", v);
+                st = IDLE; hits = 0;
+                cwstatus("on idle");
+            } else if (st == IDLE) {
+                hits = u != uw && !moved ? hits + 1 : 0;
+                if (hits >= 2) {
+                    cwlog("USB controller busy with jack 1 at 0 (%u interrupts in %u ms): the service mode", u - uw, now - tw);
+                    st = SERVICE; ma = swcomputer;
+                    chgset(ma); tchk = now;
+                    int k = scat(b, 0, "on service "); scatn(b, k, ma);
+                    cwstatus(b);
+                }
+            }
+            uw = u; tw = now;
         }
         if (now - tsw >= 1000) {                      /* new currents from the app: now, not at the next plug-in */
             tsw = now;
             swread();
-            u32 want = st == HOST ? swcomputer : swcharger;
-            if ((sw & SW_CHARGE) && (st == HOST || st == CHARGER) && want != ma) {
+            u32 want = st == HOST || st == SERVICE ? swcomputer : swcharger;
+            if ((sw & SW_CHARGE) && (st == HOST || st == CHARGER || st == SERVICE) && want != ma) {
                 ma = want; chgset(ma); tchk = now;
-                int k = scat(b, 0, st == HOST ? "on computer " : "on charger "); scatn(b, k, ma);
+                int k = scat(b, 0, st == HOST ? "on computer " : st == SERVICE ? "on service " : "on charger "); scatn(b, k, ma);
                 cwstatus(b);
             }
         }
-        u32 s = slept();
-        if ((st == HOST || st == CHARGER) && (s - z > 1000 || now - tchk >= CHECKMS)) {
-            if (!chgis(ma)) chgset(ma);               /* switched on in between, or Darwin changed it */
+        if ((st == HOST || st == CHARGER || st == SERVICE) && now - tchk >= CHECKMS) {
+            if (!chgis(ma)) { cwlog("Darwin's charger setting changed: again"); chgset(ma); }
             tchk = now;
         }
-        z = s;
         u8 g = 0;                                     /* still ours (an old loop's stop may come late, say) */
         if ((ucstate() != 1 || pmio(obj + O_GATE, &g, 1, 0) || g != 1) && ucput(1)) { cwstatus("error patch gone"); return 2; }
     }

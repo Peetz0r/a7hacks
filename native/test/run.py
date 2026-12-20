@@ -208,6 +208,12 @@ CHARGE = [
     # a charger, switched off and on: jack 1 at 0 when the loop runs again, back a second later without a VBUS count:
     # still the charger
     ("charge-resume-charger-late", ["--charge-loop"], cw(PLUG_CHARGER + jack(6, 0) + suspend(6, 5) + jack(12, 1)), 17),
+    # as measured 2026-12-20: the UI's USB gadget comes up 1 to 1.6 s after the "1" (line 227 gets its name), a
+    # computer talks at once, a power bank never; here a slow UI (3 s), and a UI that starts no USB mode at all
+    ("charge-computer-slow", ["--charge-loop"], cw("udc 0 0\n" + jack(2, 1) + irq(2, 232) + "udc 5 1\n"
+                                                    + irq(5, 227, 300)), 10),
+    ("charge-charger-gadget", ["--charge-loop"], cw("udc 0 0\n" + jack(2, 1) + irq(2, 232) + "udc 3 1\n"), 8),
+    ("charge-no-gadget", ["--charge-loop"], cw("udc 0 0\n" + jack(2, 1) + irq(2, 232)), 15),
     # Darwin busy (the monitor's peek in flight) when the loop checks the charger setting: nothing sent, again 1 s later
     ("charge-darwin-busy", ["--charge-loop"], cw(PLUG_CHARGER + "darwinbusy 13\n"), 17),
 ]

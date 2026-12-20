@@ -35,7 +35,8 @@
  *    SECS, as on the camera: every clock jumps DUR ahead (CLOCK_MONOTONIC too: the camera's counts the time switched
  *    off), av-cam's kernel thread OLD is replaced by NEW (its /proc directory renamed), Darwin's charger setting and
  *    last step are as after a switch-on; "darwinbusy SECS": Darwin's (av-cam's) next answer from SECS on is busy (res
- *    0x88), as when another request is in flight;
+ *    0x88), as when another request is in flight; "udc SECS 0|1": the USB controller's line has its name (the UI's
+ *    USB gadget up) or not, from SECS (from the start: it has);
  *  - writes to memory (/dev/mem, /proc/<pid>/mem), kill, settimeofday and ioctls go to /test/log in order,
  *    file pages as their file and offset.
  * /test/shim.conf, written by run.py: "stop SECONDS", "lvflip", "file PATH BASE SIZE" (hex), then "page PATH PAGE PA" lines
@@ -191,6 +192,7 @@ static unsigned sh_irq227, sh_irq232;
 static unsigned char sh_dreg[3] = {0xb8, 0x02, 0x28};      /* Darwin's charger register cache (4, 5, 6) after a switch-on */
 static unsigned sh_dlast = 0xffff;              /* Darwin's last step ("none yet") */
 static int sh_dbusy;                            /* the next request gets "busy" */
+static int sh_udcup = 1;                        /* the USB gadget up: line 227 has its name */
 static unsigned long sh_ubase, sh_ulen = 0x10000, sh_upos;  /* the message pool (our own memory) */
 static int sh_ppath(char *path, long pid, const char *tail);
 static void sh_events(void) {
@@ -198,6 +200,7 @@ static void sh_events(void) {
         if (sh_evdone[k] || sh_sec < sh_evat[k]) continue;
         sh_evdone[k] = 1;
         if (sh_evkind[k] == 3) { sh_dbusy = 1; continue; }
+        if (sh_evkind[k] == 4) { sh_udcup = sh_eva[k]; sh_s("usb gadget "); sh_s(sh_udcup ? "up\n" : "down\n"); continue; }
         if (sh_evkind[k] == 1) {
             unsigned *c = sh_eva[k] == 227 ? &sh_irq227 : &sh_irq232;
             *c += (unsigned)sh_evb[k];
@@ -264,10 +267,12 @@ static int sh_irqopen(void) {
     char t[400]; int n = 0;
     const char *parts[5] = {"           CPU0       CPU1       CPU2       CPU3       \n227: ",
                             "          0          0          0       GIC  f_usb20hdc_udc\n232: ",
-                            "          0          0          0       GIC  fusb_usb_vbus\n", 0, 0};
+                            "          0          0          0       GIC\n232: ",
+                            "          0          0          0       GIC  fusb_usb_vbus\n", 0};
     unsigned v[2] = {sh_irq227, sh_irq232};
     for (int k = 0; k < 3; k++) {
-        for (const char *p = parts[k]; *p; p++) t[n++] = *p;
+        const char *part = k == 1 && !sh_udcup ? parts[2] : k == 2 ? parts[3] : parts[k];    /* (no name: no gadget) */
+        for (const char *p = part; *p; p++) t[n++] = *p;
         if (k < 2) {
             char b[12]; int m = 0; unsigned u = v[k];
             do b[m++] = (char)('0' + u % 10); while (u /= 10);
@@ -318,11 +323,11 @@ static void sh_start(void) {
             }
             sh_poken[k] = n;
         }
-        else if ((sh_eq(w, "irq") || sh_eq(w, "suspend") || sh_eq(w, "darwinbusy")) && sh_nev < SH_EVS) {
-            int k = sh_nev++, v[4] = {0, 0, 0, 0}, nv = sh_eq(w, "irq") ? 3 : sh_eq(w, "darwinbusy") ? 1 : 4;
+        else if ((sh_eq(w, "irq") || sh_eq(w, "suspend") || sh_eq(w, "darwinbusy") || sh_eq(w, "udc")) && sh_nev < SH_EVS) {
+            int k = sh_nev++, v[4] = {0, 0, 0, 0}, nv = sh_eq(w, "irq") ? 3 : sh_eq(w, "darwinbusy") ? 1 : sh_eq(w, "udc") ? 2 : 4;
             for (int i = 0; i < nv; i++) { while (*p == ' ') p++; while (*p >= '0' && *p <= '9') v[i] = v[i] * 10 + *p++ - '0'; }
             sh_evat[k] = sh_sec + (unsigned long)v[0];             /* (seconds from the start, as stop) */
-            sh_evkind[k] = nv == 3 ? 1 : nv == 1 ? 3 : 2; sh_eva[k] = v[1]; sh_evb[k] = v[2]; sh_evc[k] = v[3];
+            sh_evkind[k] = nv == 3 ? 1 : nv == 1 ? 3 : nv == 2 ? 4 : 2; sh_eva[k] = v[1]; sh_evb[k] = v[2]; sh_evc[k] = v[3];
         }
         else if (sh_eq(w, "droppage") && ndrop < 4) {
             sh_word(&p, dropf[ndrop], sizeof dropf[0]);

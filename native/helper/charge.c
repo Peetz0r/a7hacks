@@ -13,10 +13,14 @@
  * 2. Tells the UI itself, when it should: the same message UsbControl would send (16 bytes {key code, 0, status, 0}
  *    to the input service's queue 0x007a0020, sender word 0x00ca8192), through /dev/uipc (Sony's OSAL queues, the
  *    kernel side of libosal_uipc.so). The input service only acts on a change, so "1" always goes after a "0".
- *    On a plug-in the loop sends 0 then 1, and the UI starts USB mode as usual; a computer then answers within a
- *    second (the USB controller's interrupt, 227 in /proc/interrupts, counts hundreds; a charger or power bank
- *    none, at most 1 or 2 for a suspend or disconnect). After 2 s with fewer than 10: no computer, so "0" again,
- *    which takes the UI out of USB mode (and its error screen), and the camera stays usable. On an unplug: "0".
+ *    On a plug-in the loop sends 0 then 1, and the UI starts USB mode as usual: its USB gadget comes up 1 to 1.6 s
+ *    later (measured 2026-12-20; the USB controller's line in /proc/interrupts, 227, has its name f_usb20hdc_udc
+ *    only while the gadget is up), and a computer starts talking at once (the line counts hundreds; a charger or
+ *    power bank none). So the probe waits for the gadget (GADGETMS at most), then counts for PROBEMS: fewer than
+ *    HOSTIRQ is no computer, so "0" again, which takes the UI out of USB mode (and its error screen), and the camera
+ *    stays usable. (Counting from the "1" instead took a slow UI for a charger, and its "0" in the middle of
+ *    starting USB mode seemed to leave the UI ignoring the next plug-in.) No gadget at all: the UI didn't start USB
+ *    mode; then nothing is known, and the computer's current is the safe one ("on unknown MA"). On an unplug: "0".
  * 3. Sets Darwin's charger: its adjust command 0xa0 (USB_CHG_IC_SET, 3 bytes for the charger chip's registers 4, 5
  *    and 6, ORed onto its cache & f8 / 30 / f8) with Sony's own settings for charging while off from a charger:
  *    {I, 0x8a, 0}, I the input current limit: 1 500 mA, 2 900 mA, 3 1.5 A (measured 450, 860, 1400 mA); 4 is no
@@ -67,7 +71,7 @@
  * function's bytes (Sony's or ours, by hash), the object's vtable and its jack key table. A stop (SIGTERM, the app)
  * puts Sony's code back and opens the gate; the charger keeps its setting until the next unplug or switch-on.
  * Status (/android/dev/a7hacks.cw): "on idle" | "on probing" | "on computer MA" | "on charger MA" | "on service MA" (a
- * computer in Sony's service mode) | "on wait" (a cable that was in at the start) | "off" | "error ..." (nothing
+ * computer in Sony's service mode) | "on unknown MA" (the UI didn't start USB mode: see the probe) | "on wait" (a cable that was in at the start) | "off" | "error ..." (nothing
  * changed then, or what was, put back).
  */
 #include <stdarg.h>
@@ -92,7 +96,9 @@
 #define IRQ_UDC "227:"            /* the USB controller (f_usb20hdc_udc; the name goes while unplugged) */
 #define IRQ_VBUS "232:"           /* VBUS changes (fusb_usb_vbus): one per real plug-in or unplug */
 #define HOSTIRQ 10                /* this many controller interrupts in PROBEMS: a computer */
-#define PROBEMS 2000u
+#define PROBEMS 2000u             /* counted from the gadget coming up */
+#define GADGETMS 10000u           /* the longest wait for it */
+#define UDCNAME "f_usb20hdc_udc"  /* the controller's line has its name while the gadget is up */
 #define CHECKMS 10000u            /* Darwin's charger setting read back this often while plugged in */
 
 #define CWLOG CWSTATUS ".log"
@@ -177,8 +183,10 @@ static int chgis(u32 ma) {
 }
 
 /* interrupt NAME's ("227:") count, from /proc/interrupts (0 while it can't be read) */
+static int named;                 /* whether the last line irqcount found had UDCNAME on it */
 static u32 irqcount(const char *name) {
     static char t[16384];
+    named = 0;
     int f = sc(SYS_OPEN, (long)"/proc/interrupts", 0, 0, 0, 0);
     if (f < 0) return 0;
     int n = 0, r;
@@ -190,6 +198,8 @@ static u32 irqcount(const char *name) {
         if (j + 4 > n || !same(t + j, name, 4)) continue;
         j += 4; while (j < n && t[j] == ' ') j++;
         u32 v = 0; while (j < n && t[j] >= '0' && t[j] <= '9') v = v * 10 + (u32)(t[j++] - '0');
+        int k = 0; while (UDCNAME[k]) k++;
+        for (int e = j; e + k <= n && t[e] != '\n'; e++) if (same(t + e, UDCNAME, k)) { named = 1; break; }
         return v;
     }
     return 0;
@@ -247,12 +257,12 @@ int chargeloop(void) {
     if (uopen()) { cwstatus("error uipc"); return 2; }
     dstep = (usnow() & 0x7fff) | 1;                /* the monitor's are 0x8000 up (monitor.c) */
     if (ucput(1)) { ucput(0); cwstatus("error patch"); return 2; }
-    enum { IDLE, WAIT, PROBE, HOST, CHARGER, SERVICE } st;
+    enum { IDLE, WAIT, PROBE, HOST, CHARGER, SERVICE, UNKNOWN } st;
     u32 j = 0; pm32(obj + O_JACK1, &j);
     st = j ? WAIT : IDLE;
     cwlog("start: jack 1 = %u, VBUS count %u", j, irqcount(IRQ_VBUS));
     cwstatus(st == WAIT ? "on wait" : "on idle");
-    u32 i0 = 0, t0 = 0, tchk = 0, tsw = msclock(1), ma = 0, vb = irqcount(IRQ_VBUS), tav = msclock(1);
+    u32 i0 = 0, t0 = 0, t1 = 0, tchk = 0, tsw = msclock(1), ma = 0, vb = irqcount(IRQ_VBUS), tav = msclock(1);
     int hits = 0;                                     /* windows with controller interrupts, while idle */
     int keep = 0;                                     /* the port before UsbControl's own 1 -> 0 (HOST, CHARGER; 0 unknown) */
     int av = avfind(), seen = av != 0;                /* av-cam's thread now, and whether there has been one */
@@ -310,13 +320,26 @@ int chargeloop(void) {
             }
         } else if ((fresh && j) || (!fresh && j && !was)) {  /* plugged in: tell the UI, then see whether a computer answers */
             ujack(0); ujack(1);
-            i0 = irqcount(IRQ_UDC); t0 = now; st = PROBE;
+            i0 = irqcount(IRQ_UDC); t0 = now; t1 = 0; st = PROBE;
             cwstatus("on probing");
         } else if ((fresh && !j) || (!fresh && !j && was)) {   /* unplugged */
             ujack(0); st = IDLE;
             if (!fresh) keep = 0;                     /* (a switch-on keeps it: the cable may come back unmoved) */
             cwstatus("on idle");
-        } else if (st == PROBE && now - t0 >= PROBEMS) {
+        } else if (st == PROBE && !t1) {              /* waiting for the UI's USB gadget */
+            u32 c = irqcount(IRQ_UDC);
+            if (named || c != i0) {                   /* up (or a computer already talking): counted since the "1" */
+                t1 = now ? now : 1;
+                cwlog("USB gadget up after %u ms", now - t0);
+            } else if (now - t0 >= GADGETMS) {        /* the UI didn't start USB mode */
+                cwlog("no USB gadget in %u ms: not known what is plugged in", now - t0);
+                ujack(0);
+                st = UNKNOWN; ma = swcomputer;
+                chgset(ma); tchk = now;
+                int k = scat(b, 0, "on unknown "); scatn(b, k, ma);
+                cwstatus(b);
+            }
+        } else if (st == PROBE && now - t1 >= PROBEMS) {
             u32 n = irqcount(IRQ_UDC) - i0;
             int host = n >= HOSTIRQ;
             cwlog("probe: %u USB controller interrupts", n);
@@ -348,14 +371,15 @@ int chargeloop(void) {
         if (now - tsw >= 1000) {                      /* new currents from the app: now, not at the next plug-in */
             tsw = now;
             swread();
-            u32 want = st == HOST || st == SERVICE ? swcomputer : swcharger;
-            if ((sw & SW_CHARGE) && (st == HOST || st == CHARGER || st == SERVICE) && want != ma) {
+            u32 want = st == CHARGER ? swcharger : swcomputer;
+            if ((sw & SW_CHARGE) && (st == HOST || st == CHARGER || st == SERVICE || st == UNKNOWN) && want != ma) {
                 ma = want; chgset(ma); tchk = now;
-                int k = scat(b, 0, st == HOST ? "on computer " : st == SERVICE ? "on service " : "on charger "); scatn(b, k, ma);
+                int k = scat(b, 0, st == HOST ? "on computer " : st == SERVICE ? "on service " : st == UNKNOWN ?
+                             "on unknown " : "on charger "); scatn(b, k, ma);
                 cwstatus(b);
             }
         }
-        if ((st == HOST || st == CHARGER || st == SERVICE) && now - tchk >= CHECKMS) {
+        if ((st == HOST || st == CHARGER || st == SERVICE || st == UNKNOWN) && now - tchk >= CHECKMS) {
             int is = chgis(ma);
             tchk = now;
             if (!is) { cwlog("Darwin's charger setting changed: again"); chgset(ma); }

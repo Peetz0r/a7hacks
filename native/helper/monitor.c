@@ -340,10 +340,10 @@ static void build(void) {
     {
         const char *c = hw.cw;
         unsigned ma = 0;
-        int svc = same(c, "on service ", 11);
-        if (same(c, "on charger ", 11) || same(c, "on computer ", 12) || svc) {
+        int svc = same(c, "on service ", 11), unk = same(c, "on unknown ", 11);
+        if (same(c, "on charger ", 11) || same(c, "on computer ", 12) || svc || unk) {
             for (const char *p = c + (c[4] == 'o' ? 12 : 11); *p >= '0' && *p <= '9'; p++) ma = ma * 10 + (unsigned)(*p - '0');
-            const char *what = svc ? "Service mode" : c[4] == 'h' ? "Charger" : "Computer";
+            const char *what = svc ? "Service mode" : unk ? "Unknown" : c[4] == 'h' ? "Charger" : "Computer";
             if (!ma) snprintf(r->value, sizeof r->value, "%s, not charging", what);
             else if (ma >= 1000) snprintf(r->value, sizeof r->value, "%s, %u.%u A", what, ma / 1000, ma % 1000 / 100);
             else snprintf(r->value, sizeof r->value, "%s, %u mA", what, ma);

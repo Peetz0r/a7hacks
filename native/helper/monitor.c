@@ -22,10 +22,8 @@
  *   at most, we think).
  * - Darwin, the power microcontroller, which measures the battery: its RAM, peeked with adjust command 0xce (uipc.c):
  *   AN00 battery voltage at 0x20003c98 (100k/47k divider; Darwin's ADC is ratiometric to its 3.15 V supply, so
- *   3.15 V / 1024 = 3.076 mV a count), AN04 UNREG_CUR_MON at 0x20003cba (the
- *   current monitor over a 0.05 ohm shunt; not calibrated: its zero is off by some 65 counts and it follows the
- *   voltage, so only the raw count is shown), AN07 BATT_TEMP at 0x20002858 (8x averaged; 4.7k pull-up). Voltage and
- *   current every second, the temperature every 5. Darwin runs an adjust request only when its step differs from the
+ *   3.15 V / 1024 = 3.076 mV a count), AN07 BATT_TEMP at 0x20002858 (8x averaged; 4.7k pull-up). The voltage
+ *   every second, the temperature every 5. Darwin runs an adjust request only when its step differs from the
  *   one before; the charge loop counts from below 0x8000, this from 0x8000 up, so the two don't send the same step
  *   twice in a row.
  * - Linux: /proc/uptime (since the last cold start: all the camera's clocks count the time switched off), the start
@@ -42,7 +40,9 @@
  * - Android: the battery level, from its BatteryService (dumpsys battery in the Android chroot, as the SSH prompt
  *   does: Linux has no battery driver here; the service asks im.elf), every 10 s, in a child given 2 s.
  * A reading that isn't there shows as "--". Not shown, on purpose: the load average (always high: av-cam's kliro
- * threads count as running), the mode dial (unit 1 channels 2 and 3; one can look at it). */
+ * threads count as running), the mode dial (unit 1 channels 2 and 3; one can look at it), Darwin's AN04
+ * UNREG_CUR_MON at 0x20003cba (only the lens, image stabilisation and shutter unit's current, over a 0.05 ohm shunt:
+ * not the battery's; its zero follows the battery voltage). */
 #include <stdio.h>
 #include <signal.h>
 #include <poll.h>
@@ -94,8 +94,8 @@ static volatile u8 *adc, *shotpage;
 static int darwin;
 struct hw {
     int a[3];                         /* ADC: u1.11 imager, u1.9 motor, u0.3 AS; -1 none */
-    int bv, bi, bt;                   /* Darwin: AN00, AN04, BATT_TEMP; -1 none */
-    int bvage, biage, btage;          /* failed peeks since each one's last reading (peek) */
+    int bv, bt;                       /* Darwin: AN00, BATT_TEMP; -1 none */
+    int bvage, btage;          /* failed peeks since each one's last reading (peek) */
     long up, on;                      /* seconds since the cold start, and switched on since */
     int cpu;                          /* percent (-1 not yet), since the reading before */
     unsigned long long ctot, cidle;
@@ -195,29 +195,26 @@ static void wifisignal(void) {
 }
 
 /* a reading from Darwin's RAM: the word at A, KIND 'v' AN00 (the battery voltage: this reading in the low half, the
- * one before in the high half, so the two are close), 'i' AN04 (the current: the high half; the low half 0), 't'
- * BATT_TEMP (the low half; the high half 0). Darwin's reply doesn't say which peek it answers, and now and then it
- * answers the one before (after a busy reply, it seems): then the voltage showed the current's word as 0.00 V and
- * the current the voltage's as ~830. So a reply of the wrong shape counts as none, as one that doesn't come (busy
+ * one before in the high half, so the two are close), 't' BATT_TEMP (the low half; the high half 0). Darwin's reply
+ * doesn't say which peek it answers, and now and then it answers the one before (after a busy reply, it seems):
+ * the voltage then showed the word of AN04 (UNREG_CUR_MON, peeked here once) as 0.00 V. So a reply of the wrong shape counts as none, as one that doesn't come (busy
  * with the charge loop's request, say): tried once more, else the last reading OLD stays for up to 5 failed tries
  * (AGE counts them), so that a value doesn't blink to "--" or a wrong number; -1 when there is none */
 static int fits(int kind, u32 v) {
     int lo = (int)(v & 0xffff), hi = (int)(v >> 16), d = lo - hi;
     if (kind == 'v') return lo > 0 && lo < 1024 && hi > 0 && hi < 1024 && d > -64 && d < 64;
-    if (kind == 'i') return lo == 0 && hi > 0 && hi < 1024;
     return hi == 0 && lo > 0 && lo < 1024;
 }
 static int peek(u32 a, int kind, int *age, int old) {
     u32 v;
     for (int t = 0; t < 2; t++)
-        if (darwin && dpeek(a, &v) && fits(kind, v)) { *age = 0; return (int)(kind == 'i' ? v >> 16 : v & 0xffff); }
+        if (darwin && dpeek(a, &v) && fits(kind, v)) { *age = 0; return (int)(v & 0xffff); }
     return old >= 0 && ++*age <= 5 ? old : -1;
 }
 static void sample(int round) {
     static const u8 chans[3][2] = {{1, 11}, {1, 9}, {0, 3}};
     for (int i = 0; i < 3; i++) hw.a[i] = adcread(chans[i][0], chans[i][1]);
     hw.bv = peek(0x20003c98u, 'v', &hw.bvage, hw.bv);
-    hw.bi = peek(0x20003cb8u, 'i', &hw.biage, hw.bi);
     if (round % 5 == 0) hw.bt = peek(0x20002858u, 't', &hw.btage, hw.bt);
     if (round % 10 == 0) hw.level = batterylevel();
     wifisignal();
@@ -380,13 +377,6 @@ static void build(void) {
         snprintf(r->value, sizeof r->value, "%ld.%02ld V", cv / 100, cv % 100);
         more(r, "\n\nRaw: %lld", hw.bv, 0);
     } else snprintf(r->value, sizeof r->value, "%s", dash);
-    r = add("Battery current", "Measured over a 0.05 ohm shunt. Not calibrated yet, so the "
-        "raw count: higher is more current into the battery.");
-    if (hw.bi >= 0) {
-        snprintf(r->value, sizeof r->value, "%d (raw)", hw.bi);
-        more(r, "\n\nRaw: %lld", hw.bi, 0);
-    }
-    else snprintf(r->value, sizeof r->value, "%s", dash);
     r = add("USB power", "USB controller charging state: port detection and current setting.");
     {
         const char *c = hw.cw;
@@ -590,7 +580,7 @@ static void emit(int from, int to) {                /* rows FROM..TO to the term
 static void begin(int round) {
     if (!adc && round == 0) adcopen();
     if (!shotpage && round == 0) shotpage = physmap(SHOT_PA & ~0xfffu, 0x1000);
-    if (round == 0) { darwin = uopen() == 0; dstep = 0x8000 | (usnow() & 0x3fff); hw.bv = hw.bi = hw.bt = -1; }
+    if (round == 0) { darwin = uopen() == 0; dstep = 0x8000 | (usnow() & 0x3fff); hw.bv = hw.bt = -1; }
 }
 
 /* the next row with an item from FROM in direction DIR, or FROM if there is none */

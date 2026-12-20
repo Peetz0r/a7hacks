@@ -102,7 +102,8 @@ int namespace(void) {
  * number of BusyBox's links, -1 on failure */
 int applets(void) {
     static const char *const ours[][2] = {
-        {"a7hacks", LIBDIR "liba7hacks.so"},           /* the root helper: --help, --hw-monitor ... */
+        {"a7hacks", LIBDIR "liba7hacks.so"},           /* the root helper: --help ... */
+        {"a7hwmonitor", LIBDIR "liba7hwmonitor.so"},   /* the hardware monitor */
         {"a7research", LIBDIR "liba7research.so"},     /* its research and test modes */
         {"a7devname", DEVNAME},
         {"a7ssh", SELF},

@@ -1,9 +1,12 @@
 /* monitor.c: the hardware monitor: temperatures, battery, CPU, memory and a few other readings, in the style of an
  * old BIOS setup screen. Two front ends share the readings and the rows here (label, value, help text):
  *
- * --hw-monitor   the screen itself, in a terminal (an SSH session): 80x25, box drawing characters in UTF-8, ANSI
+ * liba7hwmonitor.so (a binary of its own: a7hwmonitor.c; hwmonitor here) the screen itself, in a terminal (an SSH
+ *                session): 80x25, box drawing characters in UTF-8, ANSI
  *                colours as 24-bit RGB (CGA's blue, white, red; the top line a scrolling blue-to-black gradient).
- *                New readings every second; Ctrl+C ends it, leaving the last screen there and the cursor below it.
+ *                As the app's: up and down (arrows, or k and j) move the red highlight, the help panel shows that
+ *                row's help. New readings every second; Q or Ctrl+C ends it, leaving the last screen there and the
+ *                cursor below it. Not on a terminal (stdin): no keys, no highlight, a general help text.
  * --hw-loop      for the app's screen (HwMonitor.java, which adds the selection and the help panel): the rows, once a
  *                second, to /android/dev/a7hacks.hw, one per line, "LABEL<tab>VALUE<tab>HELP" (UTF-8; a newline in
  *                HELP as the two characters \n), an empty line for a gap. Ends by itself after 10 minutes (the app starts it again while the screen is open, so a
@@ -38,6 +41,7 @@
 #include <stdio.h>
 #include <signal.h>
 #include <poll.h>
+#include <termios.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "a7hacks.h"
@@ -454,8 +458,11 @@ static int vcol(const char *label, const char *value) {
     return c < min ? min : c;
 }
 
-/* the frame, the rows, the help panel with HELP (wrapped), the footer */
-static void frame(const char *help, const char *footer) {
+/* the frame, the rows from TOP (the selected one, SEL, on red; -1 none), the help panel with SEL's help (or HELP,
+ * wrapped), the footer: as the app's screen (HwMonitor.draw) */
+#define VISIBLE 19                                    /* rows 2 to 20 */
+static void frame(int sel, int top, const char *help, const char *footer) {
+    if (sel >= 0 && sel < nrows && rows[sel].label) help = rows[sel].help;
     for (int r = 1; r < H; r++) for (int c = 0; c < W; c++) { gch[r][c] = ' '; gfg[r][c] = WHITE; gbg[r][c] = BLUE; }
     put(1, 0, "\xe2\x95\x94", WHITE, BLUE); hline(1, 1, 78, "\xe2\x95\x90"); put(1, 53, "\xe2\x95\xa4", WHITE, BLUE); put(1, 79, "\xe2\x95\x97", WHITE, BLUE);
     for (int r = 2; r <= 22; r++) { put(r, 0, "\xe2\x95\x91", WHITE, BLUE); put(r, 53, "\xe2\x94\x82", WHITE, BLUE); put(r, 79, "\xe2\x95\x91", WHITE, BLUE); }
@@ -463,13 +470,18 @@ static void frame(const char *help, const char *footer) {
     put(23, 0, "\xe2\x95\x9a", WHITE, BLUE); hline(23, 1, 78, "\xe2\x95\x90"); put(23, 53, "\xe2\x95\xa7", WHITE, BLUE); put(23, 79, "\xe2\x95\x9d", WHITE, BLUE);
     put(3, 54 + (25 - 9) / 2, "Help Item", WHITE, BLUE);
     put(24, (W - ulen(footer)) / 2, footer, WHITE, BLUE);
-    for (int i = 0; i < nrows && i < 19; i++) {
-        if (!rows[i].label) continue;
-        put(2 + i, 3, rows[i].label, WHITE, BLUE);
-        int vc = vcol(rows[i].label, rows[i].value);
-        put(2 + i, vc, rows[i].value, YELLOW, BLUE);
-        for (int c = vc; c < W; c++) if (TRACKCELL(gch[2 + i][c])) gbg[2 + i][c] = TRACK;
+    for (int i = 0; i < VISIBLE && top + i < nrows; i++) {
+        const struct row *rw = &rows[top + i];
+        if (!rw->label) continue;
+        int bg = top + i == sel ? RED : BLUE;
+        if (bg == RED) for (int c = 2; c < 50; c++) gbg[2 + i][c] = RED;
+        put(2 + i, 3, rw->label, WHITE, bg);
+        int vc = vcol(rw->label, rw->value);
+        put(2 + i, vc, rw->value, YELLOW, bg);
+        for (int c = vc; c < W && bg == BLUE; c++) if (TRACKCELL(gch[2 + i][c])) gbg[2 + i][c] = TRACK;
     }
+    if (top > 0) put(2, 50, "\xe2\x96\xb2", WHITE, BLUE);                    /* more above, more below */
+    if (top + VISIBLE < nrows) put(1 + VISIBLE, 50, "\xe2\x96\xbc", WHITE, BLUE);
     /* the help text, word by word, 21 wide from column 56, rows 7 to 22; a newline starts a new line (two: an empty
      * one between), a word longer than a line is broken with a hyphen */
     int cp[512], n = 0, row = 7, col = 0;
@@ -532,26 +544,67 @@ static void begin(int round) {
     if (round == 0) { darwin = uopen() == 0; dstep = 0x8000 | (usnow() & 0x3fff); }
 }
 
+/* the next row with an item from FROM in direction DIR, or FROM if there is none */
+static int nextrow(int from, int dir) {
+    for (int i = from + dir; i >= 0 && i < nrows; i += dir) if (rows[i].label) return i;
+    return from;
+}
+/* a key from the terminal within MS: 'u' up, 'd' down, 'q' quit, 0 none (or another key) */
+static int key(int ms) {
+    struct pollfd p = {0, POLLIN, 0};
+    if (poll(&p, 1, ms) <= 0) return 0;
+    char k[8];
+    long n = read(0, k, sizeof k);
+    if (n <= 0) return 0;
+    if (k[0] == 'q' || k[0] == 'Q') return 'q';
+    if (k[0] == 'k' || k[0] == 'K') return 'u';
+    if (k[0] == 'j' || k[0] == 'J') return 'd';
+    if (n >= 3 && k[0] == 27 && (k[1] == '[' || k[1] == 'O')) return k[2] == 'A' ? 'u' : k[2] == 'B' ? 'd' : 0;
+    return 0;
+}
+
 int hwmonitor(void) {
     hold(1);                                          /* Ctrl+C (SIGINT) and SIGTERM: looked for every 100 ms */
     begin(0);
     settitle();
+    /* keys: the terminal's raw mode, while we run (Ctrl+C still a signal, Ctrl+Z off: it would leave it raw) */
+    struct termios was, raw;
+    int keys = isatty(0) && tcgetattr(0, &was) == 0;
+    if (keys) {
+        raw = was;
+        raw.c_lflag &= ~(tcflag_t)(ICANON | ECHO);
+        raw.c_cc[VMIN] = 0; raw.c_cc[VTIME] = 0; raw.c_cc[VSUSP] = 0;
+        keys = tcsetattr(0, TCSANOW, &raw) == 0;
+    }
     o("\033[?25l\033[2J"); flush();
-    static const char help[] = "Temperatures, battery, CPU, memory and a few more, read once a second. The app's "
-        "screen of the same name has help for each item.";
-    for (int round = 0; !stopping(); round++) {
+    static const char help[] = "Temperatures, battery, CPU, memory and a few more, read once a second.";
+    const char *footer = keys ? "UP/DOWN: scroll    Q: quit" : "Ctrl+C: quit";
+    int sel = -1, top = 0, quit = 0;
+    for (int round = 0; !stopping() && !quit; round++) {
         sample(round);
         build();
-        frame(help, "Ctrl+C: quit");
-        for (int t = 0; t < 10 && !stopping(); t++) {
+        if (keys && (sel < 0 || sel >= nrows || !rows[sel].label)) sel = nextrow(-1, 1);
+        frame(sel, top, help, footer);
+        for (int t = 0; t < 10 && !stopping() && !quit; t++) {
             u32 t0 = msclock(1);
             toprow((int)(msclock(1) / 100));
             emit(0, t == 0 ? H - 1 : 0);        /* the whole screen with new readings, else the top line */
-            u32 spent = msclock(1) - t0;
-            if (spent < 100) nap(100 - spent);
+            u32 spent;
+            while ((spent = msclock(1) - t0) < 100 && !quit) {
+                int k = keys ? key((int)(100 - spent)) : (nap(100 - spent), 0);
+                if (k == 'q') quit = 1;
+                else if (k) {                       /* the selection moved: the rows in view, the screen again */
+                    sel = nextrow(sel, k == 'u' ? -1 : 1);
+                    if (sel < top) top = sel;
+                    if (sel >= top + VISIBLE) top = sel - VISIBLE + 1;
+                    frame(sel, top, help, footer);
+                    emit(1, H - 1);
+                }
+            }
         }
     }
     o("\033[0m\033[25;1H\n\033[?25h"); flush();    /* the screen stays: the cursor below it, colours reset */
+    if (keys) tcsetattr(0, TCSANOW, &was);
     return 0;
 }
 

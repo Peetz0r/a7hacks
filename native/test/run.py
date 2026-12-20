@@ -351,9 +351,9 @@ def build(src, out, work):
     if os.path.isdir(common):
         files = files + sorted(os.path.join("..", "common", f) for f in os.listdir(common) if f.endswith(".c"))
     gc = ["-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]
-    for o, left in ((out, "research.c"), (out + "-research", "a7hacks.c")):
-        k = cmd.index("-o")
-        r = subprocess.run(cmd[:k] + gc + ["-o", o] + [f for f in files if f != left], cwd=src, env=env,
+    for o, left in ((out, ("research.c", "a7hwmonitor.c")), (out + "-research", ("a7hacks.c", "a7hwmonitor.c"))):
+        k = cmd.index("-o")                     # (a7hwmonitor.c: the third binary's main, not tested here)
+        r = subprocess.run(cmd[:k] + gc + ["-o", o] + [f for f in files if f not in left], cwd=src, env=env,
                            capture_output=True, text=True)
         if r.returncode:
             die("build failed in %s:\n%s" % (src, r.stderr[-3000:]))

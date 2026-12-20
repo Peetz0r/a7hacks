@@ -18,7 +18,7 @@ import java.util.List;
  * The hardware monitor: temperatures, battery, CPU, memory and a few more, as an old BIOS setup screen (blue, box
  * drawing characters, a scrolling blue-to-black gradient on the top line). The helper does the readings and the rows
  * (native/helper/monitor.c, --hw-loop, a root loop while this screen is open: Starter.startHwLoop); this screen lays
- * them out as the helper's own terminal version does (--hw-monitor, for an SSH session), plus a highlighted row whose
+ * them out as the terminal version does (liba7hwmonitor.so, a7hwmonitor in an SSH session), plus a highlighted row whose
  * help text shows at the right. Nothing can be changed. Wheel 1 (or up and down) moves the highlight, MENU goes back.
  */
 public class HwMonitor extends Activity {

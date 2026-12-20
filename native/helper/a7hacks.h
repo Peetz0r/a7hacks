@@ -28,6 +28,7 @@ const char *xstr(u32 v, char *b);
 #define TTFILE "/android/dev/a7hacks.tt"
 #define FTSTATUS "/android/dev/a7hacks.ft"
 #define FSSTATUS "/android/dev/a7hacks.fs"
+#define CWSTATUS "/android/dev/a7hacks.cw"
 #define FONTFILE "/usr/share/app/UniversOTS-SJ_wIcon.ltt"
 #define ICONFILE "/usr/share/app/Sony_DI_Icons.ttf"
 #define AFONTFILE "/android/system/fonts/UniversOTS-SJ.ttf"
@@ -139,10 +140,12 @@ int dataopen(void);
 #define SW_NFC 128u
 #define SW_OSD 256u
 #define SW_SHUTDOWN 512u
+#define SW_CHARGE 1024u
 #define NFCW 272
 extern u32 sw;
 extern int swhue;
 extern u32 swms;
+extern u32 swcharger, swcomputer;
 extern u8 nfcw[NFCW];
 void swread(void);
 
@@ -430,4 +433,6 @@ extern u8 rowa[];
 
 /* ---- a7hacks.c ---- */
 
+/* ---- charge.c ---- */
+int chargeloop(void);
 #endif

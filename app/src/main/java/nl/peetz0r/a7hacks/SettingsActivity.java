@@ -73,6 +73,8 @@ public class SettingsActivity extends Activity {
     private CheckBox sshBox;             // "SSH/SFTP server": [ssh] enabled (Ssh)
     private Picker shellList, sftpList;  // below it: [ssh] shell and sftp, Ssh.MODES as MODE_LABELS say
     private static final String[] MODE_LABELS = {"Disabled", "Read-Only", "Read/Write"};
+    private CheckBox chargeBox;          // "Charge while on": [charge_while_on] enabled (ChargeWhileOn)
+    private Picker chargerList, computerList;   // below it: its currents, ChargeWhileOn.CURRENTS as its LABELS say
     private SeekBar hueBar;              // the accent colour's hue, -180 .. 180 (progress + HUE_MIN), while it is on
     private static final int HUE_MIN = -180;
     private int peak;                    // focus peaking's own colour (RGB): A7HACKS.INI's, or the picker's since
@@ -131,6 +133,15 @@ public class SettingsActivity extends Activity {
         sshBox.setChecked(Ssh.enabled(sshSec));
         list.addView(sshBox, p);
         list.addView(sshRow(sshSec));
+        list.addView(header("Power"));
+        chargeBox = new CheckBox(this);
+        chargeBox.setText("Charge while on");
+        chargeBox.setTextSize(15);
+        Fonts.comic(chargeBox, false);
+        String chargeSec = text != null ? ChargeWhileOn.section(text) : StartService.chargeSection;
+        chargeBox.setChecked(ChargeWhileOn.enabled(chargeSec));
+        list.addView(chargeBox, p);
+        list.addView(chargeRow(chargeSec));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
 
@@ -367,6 +378,36 @@ public class SettingsActivity extends Activity {
         sftp.setPadding(16, 0, 0, 0);
         row.addView(sftp);
         row.addView(sftpList.button, lp);
+        return row;
+    }
+
+    /** below "Charge while on": the current from a charger or power bank, and from a computer, each Off, 500 mA,
+     *  900 mA or 1.4 A; only while the checkbox is on */
+    private View chargeRow(String section) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(40, 0, 0, 8);
+        chargerList = new Picker();
+        computerList = new Picker();
+        chargerList.owner = computerList.owner = chargeBox;
+        List<String> labels = java.util.Arrays.asList(ChargeWhileOn.LABELS);
+        List<String> values = java.util.Arrays.asList(ChargeWhileOn.CURRENTS);
+        chargerList.set(labels, values.indexOf(ChargeWhileOn.current(section, "current_charger")));
+        computerList.set(labels, values.indexOf(ChargeWhileOn.current(section, "current_computer")));
+        chargeBox.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(android.widget.CompoundButton c, boolean on) {
+                chargerList.button.setEnabled(on);
+                computerList.button.setEnabled(on);
+            }
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lp.setMargins(8, 0, 0, 0);
+        row.addView(label("Charger:"));
+        row.addView(chargerList.button, lp);
+        TextView pc = label("Computer:");
+        pc.setPadding(16, 0, 0, 0);
+        row.addView(pc);
+        row.addView(computerList.button, lp);
         return row;
     }
 
@@ -699,10 +740,14 @@ public class SettingsActivity extends Activity {
         final String tz = chosenZone();
         final boolean ssh = sshBox.isChecked();
         final String shell = Ssh.MODES[Math.max(shellList.sel, 0)], sftp = Ssh.MODES[Math.max(sftpList.sel, 0)];
+        final boolean charge = chargeBox.isChecked();
+        final String charger = ChargeWhileOn.CURRENTS[Math.max(chargerList.sel, 0)];
+        final String computer = ChargeWhileOn.CURRENTS[Math.max(computerList.sel, 0)];
         apply.setEnabled(false);
         new Thread() {
             public void run() {
-                final String error = write(Ssh.with(IniFile.withConfig(text, sw, tz), ssh, sftp, shell), sw.get(Switches.FS));
+                final String error = write(ChargeWhileOn.with(Ssh.with(IniFile.withConfig(text, sw, tz), ssh, sftp, shell), charge, charger, computer),
+                    sw.get(Switches.FS));
                 if (error == null) {
                     applied = true;
                     StartService.restart(SettingsActivity.this);

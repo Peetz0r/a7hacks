@@ -24,13 +24,17 @@
  *               app (codepatch.c cpapply, NFC, NFCD; NFC only works while airplane mode is off)
  *   osd         our own things on Sony's OSD, the clock (--osd-loop; the app starts it while osd or shutdown is on)
  *   shutdown    a picture at a switch-off (shutdown=seconds, 0.5 .. 60, e.g. 2.75; plain "shutdown" is 3; see "the shutdown
- *               screen" in shutdown.c; the OSD loop does it, when the app has made the picture) */
-#define SW_ALL 1023u
+ *               screen" in shutdown.c; the OSD loop does it, when the app has made the picture)
+ *   charge      charging while on (charge=CHARGER,COMPUTER: the current in mA for a source without a computer, and for a
+ *               computer, each 0, 500, 900 or 1400; plain "charge" is 1400,500; see charge.c; from A7HACKS.INI's
+ *               [charge_while_on], the app starts --charge-loop while it is on) */
+#define SW_ALL 2047u
 #define SW_DEFAULT (SW_ALL & ~(SW_FONT | SW_ACCENT | SW_NFC | SW_OSD))
-static const char *const swnames[] = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem", "nfc", "osd", "shutdown"};
+static const char *const swnames[] = {"font", "accentcolor", "time24", "manuallens", "displevel", "peaking", "filesystem", "nfc", "osd", "shutdown", "charge"};
 u32 sw = SW_DEFAULT;
 int swhue;                         /* accentcolor's hue */
 u32 swms = 3000;                   /* shutdown's time, ms */
+u32 swcharger = 1400, swcomputer = 500;   /* charge's currents, mA */
 /* The NFC tag's link as the bytes our code in libInfraNfc.so's page starts with (codepatch.c, NFCD; at 0x4eb0, one
  * word a place): the code (Thumb: push {r4, lr}; adr r1, rec; movs r2, #N; blx memcpy@plt; movs r0, #N;
  * pop {r4, pc}; nop), then the NDEF record it copies, N bytes: one URI record (MB ME SR, type U), the link's
@@ -62,7 +66,7 @@ void swread(void) {
     int n = sc(SYS_READ, f, (long)t, sizeof t - 1, 0, 0);
     sc(SYS_CLOSE, f, 0, 0, 0, 0);
     if (n < 0) { sw = SW_DEFAULT; return; }
-    u32 v = 0; swhue = 0; swms = 3000;
+    u32 v = 0; swhue = 0; swms = 3000; swcharger = 1400; swcomputer = 500;
     for (int i = 0; i < n; ) {
         while (i < n && (t[i] == ' ' || t[i] == '\n' || t[i] == '\r' || t[i] == '\t')) i++;
         int j = i; while (j < n && t[j] != ' ' && t[j] != '\n' && t[j] != '\r' && t[j] != '\t') j++;
@@ -83,6 +87,15 @@ void swread(void) {
                 for (; m < j && t[m] >= '0' && t[m] <= '9' && ms < 100000; m++, any = 1) ms = ms * 10 + (u32)(t[m] - '0') * 1000;
                 if (m < j && t[m] == '.') for (m++; m < j && t[m] >= '0' && t[m] <= '9' && scale > 1; m++) { scale /= 10; ms += (u32)(t[m] - '0') * scale; }
                 if (any && m == j && ms >= 500 && ms <= 60000) { swms = ms; v |= SW_SHUTDOWN; }
+            }
+            else if ((1u << g) == SW_CHARGE && t[i + k] == '=') {      /* charge=CHARGER,COMPUTER: 0|500|900|1400 each */
+                u32 c[2] = {0, 0}; int m = i + k + 1, ok = 1;
+                for (int q = 0; q < 2 && ok; q++) {
+                    int any = 0;
+                    for (; m < j && t[m] >= '0' && t[m] <= '9' && c[q] < 10000; m++, any = 1) c[q] = c[q] * 10 + (u32)(t[m] - '0');
+                    ok = any && (c[q] == 0 || c[q] == 500 || c[q] == 900 || c[q] == 1400) && (q ? m == j : m < j && t[m++] == ',');
+                }
+                if (ok) { swcharger = c[0]; swcomputer = c[1]; v |= SW_CHARGE; }
             }
         }
         i = j;

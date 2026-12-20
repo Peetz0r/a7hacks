@@ -205,6 +205,27 @@ public class Starter {
         return readLine(SSH_STATUS);
     }
 
+    /**
+     * Charging while on (A7HACKS.INI [charge_while_on], ChargeWhileOn): "liba7hacks.so --charge-loop", a root loop while
+     * enabled is on. It keeps the camera UI from opening its USB screens for a cable, tells the UI itself when a
+     * computer answers (USB mode as usual), and sets the charger's current for each. A stop (SIGTERM) puts Sony's
+     * behaviour back. Status in /dev/a7hacks.cw: "on idle" | "on probing" | "on computer MA" | "on charger MA" |
+     * "on wait" | "off" | "error ...".
+     */
+    static final File CHARGE_STATUS = new File("/dev/a7hacks.cw");
+
+    static void startCharge(String tool) throws NativeException {
+        startLoop(tool, "--charge-loop", "cw");
+    }
+
+    static void stopCharge() throws NativeException {
+        stopLoop("cw");
+    }
+
+    static String chargeStatus() {
+        return readLine(CHARGE_STATUS);
+    }
+
     /** The font loop's last status line, or null. */
     static String fontStatus() {
         return readLine(FONT_STATUS);

@@ -35,6 +35,11 @@ public class StartService extends Service {
     static volatile String sshSection = null;
     /** the [ssh] section the running SSH loop was started with (null: none started) */
     static String sshRunning = null;
+    static volatile long lastChargeTry = 0;
+    /** A7HACKS.INI's [charge_while_on] section (ChargeWhileOn.section) as read last; null: not read (yet) */
+    static volatile String chargeSection = null;
+    /** the [charge_while_on] section the running charge loop was started with (null: none started) */
+    static String chargeRunning = null;
     /** From A7HACKS.INI [config]: the switches (see Switches); null until A7HACKS.INI is read. */
     static volatile Switches switches = null;
     /** The switches the helper's loops were last given (kept over a Restart, to see what went off); null: none yet. */
@@ -166,7 +171,11 @@ public class StartService extends Service {
             return true;
         }
         try {
-            sshSection = used != null ? Ssh.section(new String(readAll(used), "UTF-8")) : "";
+            String ini = used != null ? new String(readAll(used), "UTF-8") : null;
+            sshSection = ini != null ? Ssh.section(ini) : "";
+            chargeSection = ini != null ? ChargeWhileOn.section(ini) : "";
+            String bad = ChargeWhileOn.problem(chargeSection);
+            if (bad != null) AppLog.add(bad);
         } catch (IOException e) {
             AppLog.add("reading [ssh] from " + used.getName() + ": " + e);
         }
@@ -191,10 +200,27 @@ public class StartService extends Service {
      * always runs: it puts Sony's pictures back from flash, and keeps whole any of ours that couldn't be). The first
      * time (applied null) every loop counts as changed. Returns false if the helper couldn't be told (try again).
      */
+    /** The charge loop's status, for the log: "on charger 1400" is "charger, 1400 mA" and so on. */
+    static String chargeText(String cw) {
+        String[] w = cw.split(" ");
+        if (w.length >= 3 && w[0].equals("on") && (w[1].equals("charger") || w[1].equals("computer")))
+            return (w[1].equals("charger") ? "charger or power bank" : "computer") + ", "
+                + (w[2].equals("0") ? "not charging" : "charging at " + w[2] + " mA");
+        if (cw.equals("on idle")) return "ready, no cable";
+        if (cw.equals("on probing")) return "cable in, a computer?";
+        if (cw.equals("on wait")) return "a cable was in at the start: left as it is until it is unplugged";
+        return cw;
+    }
+
+    /** the switches file's words: the switches, and charging while on's "charge=CHARGER,COMPUTER" (its own section) */
+    static String helperWords(Switches sw) {
+        return sw.words() + ChargeWhileOn.word(chargeSection);
+    }
+
     static boolean applySwitches(Switches sw, String tool, LensWriter.Tool lens, boolean fsRuns) {
         Switches was = applied;
         try {
-            Starter.writeSwitches(sw.words());
+            Starter.writeSwitches(helperWords(sw));
         } catch (Throwable t) {
             AppLog.add("could not hand the switches to the helper: " + t);
             return false;
@@ -349,6 +375,7 @@ public class StartService extends Service {
         String picturesOld = null;             // the "qN" last logged
         String halvesLogged = null;            // the "xN" last logged
         String sshLogged = null;               // the SSH loop's status as last logged
+        String chargeLogged = null;            // the charge loop's status as last logged
         String ntpSeen = Starter.readLine(NetTime.STATUS);   // the time server's answer as last seen (an old one: not news)
         boolean dispLogged = false;
         String osdLogged = null;               // the OSD loop's status kind as last logged (on, off, error ...)
@@ -476,7 +503,7 @@ public class StartService extends Service {
                             try {
                                 Switches a = applied;
                                 if (a == null) Starter.clearSwitches();
-                                else Starter.writeSwitches(a.words() + (a.get(Switches.FS) ? "" : " filesystem"));
+                                else Starter.writeSwitches(helperWords(a) + (a.get(Switches.FS) ? "" : " filesystem"));
                                 Starter.startFs(tool.path());
                             } catch (Throwable t) {
                                 jlog(ctx, "file system loop start failed: " + t);
@@ -674,6 +701,37 @@ public class StartService extends Service {
                         if (off != null && nt.startsWith("ntp step ")) summer.ntp(off.doubleValue());
                         else if (off != null) AppLog.add(String.format(java.util.Locale.ROOT, "time server: the camera's clock is right (%+.3f s, %s)", off, nt.split(" ")[3]));
                         else if (!nt.startsWith("ntp step ") && !nt.startsWith("ntp same ")) AppLog.add("time server: " + nt.replaceFirst("^ntp ", ""));
+                    }
+                }
+                // charging while on: its root loop while [charge_while_on] says enabled (the default); off stops it
+                // (its stop puts Sony's USB back). New currents need no new loop: the running one reads the switches
+                // file (applySwitches wrote it) every second and sets them at once, also for a cable that is in
+                String chSec = chargeSection;
+                if (chSec != null) {
+                    boolean want = ChargeWhileOn.enabled(chSec);
+                    try {
+                        if (chargeRunning != null && !want) {
+                            Starter.stopCharge();
+                            AppLog.add("Charging while on: off");
+                            chargeRunning = null;
+                            chargeLogged = null;
+                        }
+                        if (chargeRunning != null && !chSec.equals(chargeRunning)) {
+                            AppLog.add("Charging while on: [" + ChargeWhileOn.SECTION + "] changed: " + ChargeWhileOn.word(chSec).trim());
+                            chargeRunning = chSec;
+                        }
+                        if (want && (chargeRunning == null || SystemClock.elapsedRealtime() - lastChargeTry > 30000)) {
+                            chargeRunning = chSec;
+                            lastChargeTry = SystemClock.elapsedRealtime();
+                            Starter.startCharge(tool.path());
+                        }
+                    } catch (Throwable t) {
+                        jlog(ctx, "charge loop: " + t);
+                    }
+                    String cw = chargeRunning != null ? Starter.chargeStatus() : null;
+                    if (cw != null && !cw.equals(chargeLogged)) {
+                        chargeLogged = cw;
+                        AppLog.add("Charging while on: " + chargeText(cw));
                     }
                 }
                 String ft = Starter.fontStatus();

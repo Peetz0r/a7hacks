@@ -82,6 +82,10 @@
  * camera's offset from UTC in their times. Status in /android/dev/a7hacks.fs; --fs-restore puts the camera's own back (see "the file
  * system patches" in fs.c).
  *
+ * Charging while on: --charge-loop runs forever while A7HACKS.INI's [charge_while_on] is on: the UI no longer
+ * opens its USB screens for a charger or power bank, a computer still gets USB mode, and Darwin's charger is set to
+ * the current wanted for each (see charge.c). Status in /android/dev/a7hacks.cw.
+ *
  * Static, with musl; the app's Gradle build makes both (task buildHelper, into app/build/helper/armeabi) with
  *   zig cc -target arm-linux-musleabi -mcpu=cortex_a5-neon -Os -static -s -ffunction-sections -fdata-sections \
  *          -Wl,--gc-sections -o liba7hacks.so  (every .c but research.c)
@@ -124,6 +128,8 @@ static const char usage[] =
     "  liba7hacks.so --osd-loop                      the loop for our own things on Sony's OSD (A7HACKS.INI osd): the\n"
     "                                                clock; and the shutdown screen (A7HACKS.INI shutdown); status in\n"
     "                                                " ODSTATUS "; SIGTERM: Sony's pixels and call back, end\n"
+    "  liba7hacks.so --charge-loop                   run forever: charging while on (A7HACKS.INI [charge_while_on];\n"
+    "                                                see native/helper/charge.c); status in " CWSTATUS "\n"
     "\n"
     "The patchers do what /android/dev/a7hacks.on switches on (the app writes it from A7HACKS.INI; no file:\n"
     "all but font and accentcolor; see \"the switches\" in native/helper/switches.c).\n"
@@ -149,6 +155,7 @@ static int run(int argc, char **argv) {
     if (argc == 2 && eq(o, "--fs-restore")) return fspatch(0);
     if (argc == 2 && eq(o, "--set-clock")) return setclock();
     if (argc == 2 && eq(o, "--osd-loop")) return osdrun(0, 1);
+    if (argc == 2 && eq(o, "--charge-loop")) return chargeloop();
     char m = eq(o, "--lens-write") ? 'L' : eq(o, "--lens-read") ? 'R' : 0;
     if (!m || argc < 3) { out("error usage"); return 1; }
     return lens(argc, argv, m);

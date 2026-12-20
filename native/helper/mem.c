@@ -217,3 +217,24 @@ int mountdev(const char *mnt) {
     }
     return -1;
 }
+
+/* av-cam's kernel thread AVTHREAD (a7hacks.h): made anew at every switch-on and at no other time, so its pid and
+ * start time mark the last switch-on (the clocks don't: they all count the time switched off). Whether process PID
+ * is that thread (its /proc/PID/comm): */
+int isav(int pid) {
+    char path[40], c[20];
+    procpath(path, pid, "comm");
+    int f = sc(SYS_OPEN, (long)path, 0, 0, 0, 0);
+    if (f < 0) return 0;
+    long n = sc(SYS_READ, f, (long)c, sizeof c - 1, 0, 0);
+    sc(SYS_CLOSE, f, 0, 0, 0, 0);
+    int k = 0; while (AVTHREAD[k]) k++;
+    return n == k + 1 && same(c, AVTHREAD, k) && c[k] == '\n';
+}
+/* av-cam's thread AVTHREAD's pid, from /proc; 0 if there is none (switched off, or not yet on) */
+int avfind(void) {
+    static int pids[MAXPIDS];
+    int n = numdir("/proc", pids, MAXPIDS);
+    for (int i = 0; i < n; i++) if (isav(pids[i])) return pids[i];
+    return 0;
+}

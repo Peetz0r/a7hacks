@@ -196,6 +196,20 @@ CHARGE = [
     # 1 is 1 again after the switch-on without a VBUS count, the computer answers the UI's USB mode
     ("charge-service-resume", ["--charge-loop"], cw(SERVICE_BUSY + suspend(9, 5) + jack(14, 1) + irq(15, 227, 300)),
      20),
+    # as seen 2026-12-20 (third): a computer, camsh's service mode starts (jack 1 to 0, no VBUS count) and ends (back
+    # to 1), and the UI only starts USB mode 3 s later (through playback): the computer answers after the 2 s a probe
+    # waits
+    ("charge-service-end-slow", ["--charge-loop"], cw(PLUG_COMPUTER + jack(5, 0) + jack(9, 1) + irq(12, 227, 300)), 15),
+    # the loop started under the service mode, and camsh idle (no controller interrupts): its end as above
+    ("charge-service-end-unknown", ["--charge-loop"], cw(jack(6, 1) + irq(9, 227, 300)), 12),
+    # a charger, and jack 1 to 0 and back without a VBUS count (UsbControl's own): still the charger, the UI hears
+    # nothing of it
+    ("charge-charger-same", ["--charge-loop"], cw(PLUG_CHARGER + jack(6, 0) + jack(8, 1)), 12),
+    # a charger, switched off and on: jack 1 at 0 when the loop runs again, back a second later without a VBUS count:
+    # still the charger
+    ("charge-resume-charger-late", ["--charge-loop"], cw(PLUG_CHARGER + jack(6, 0) + suspend(6, 5) + jack(12, 1)), 17),
+    # Darwin busy (the monitor's peek in flight) when the loop checks the charger setting: nothing sent, again 1 s later
+    ("charge-darwin-busy", ["--charge-loop"], cw(PLUG_CHARGER + "darwinbusy 13\n"), 17),
 ]
 
 def avthread(root):

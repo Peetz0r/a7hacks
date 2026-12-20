@@ -28,15 +28,20 @@
  *    while off, so all the loop knows is "a computer answered" or not: [charge_while_on] current_computer and
  *    current_charger (off, 500, 900, 1400 mA; the switches file's "charge=CHARGER,COMPUTER").
  *
- * Every change of jack 1 goes to the UI, as UsbControl would have sent it: 0 -> 1 as "0" then "1" and a probe as above,
- * 1 -> 0 as "0". (UsbControl also changes it without a cable moving: Sony's service mode, pmca's USB shell and camsh,
- * sets every jack to 0 while it has USB and puts them back at its end; a switch-off and on does the same. The UI hears
- * those from Sony too. An earlier version passed them on only to a computer and otherwise ignored a change without a
- * VBUS count: after a switch-on that left the UI, which waits to hear about a cable that is in, hung (no OSD, im.elf's
- * grm_gpe thread busy) until the cable was pulled; seen twice on 2026-12-20.) The VBUS count goes to the event log.
+ * Every change of jack 1 goes to the UI, as UsbControl would have sent it. (An earlier version ignored a change
+ * without a VBUS count unless a computer was in: after a switch-on that left the UI, which waits to hear about a cable
+ * that is in, hung (no OSD, im.elf's grm_gpe thread busy) until the cable was pulled; seen twice on 2026-12-20.)
+ * - With a VBUS count (a cable moved): 0 -> 1 as "0" then "1" and a probe as above, 1 -> 0 as "0".
+ * - Without one, the cable is the same: UsbControl changed it itself (Sony's service mode, pmca's USB shell and camsh,
+ *   sets every jack to 0 while it has USB and puts them back at its end; a switch-off does the same). 1 -> 0 from a
+ *   computer is the service mode starting ("on service"); 0 -> 1 is the port from before again: a computer (or not
+ *   known) gets "0" then "1" and no probe (after the service mode the UI may take longer than the probe to start USB
+ *   mode: a probe then saw no computer and its "0" ended USB mode, 2026-12-20), a charger stays one, unheard.
+ * The VBUS count goes to the event log.
  * Once a second it reads the switches file again: new currents (the settings' Apply) take effect at once, also for a
  * cable that is in. Every 10 s while plugged in it reads Darwin's register cache back (peek 0x20002838) and sends the
- * setting again if Darwin has changed it. A cable already in when the loop starts is left as it is (its USB mode may
+ * setting again if Darwin has changed it (a peek Darwin doesn't answer, busy with another request such as the
+ * hardware monitor's, says nothing: tried again a second later). A cable already in when the loop starts is left as it is (its USB mode may
  * be a computer's, which a "0" would end) until it changes.
  *
  * Switching off and on (a suspend): the loop, frozen meanwhile, may see both, one or neither of UsbControl's changes
@@ -91,7 +96,6 @@
 #define CHECKMS 10000u            /* Darwin's charger setting read back this often while plugged in */
 
 #define CWLOG CWSTATUS ".log"
-#define AVTHREAD "liro-kliro_1"  /* one of av-cam's kernel threads: made anew at every switch-on */
 
 /* one line to the event log, with the time */
 __attribute__((format(printf, 1, 2))) static void cwlog(const char *fmt, ...) {
@@ -161,10 +165,13 @@ static int chgset(u32 ma) {
     return r == 1;
 }
 /* Darwin's register cache (0x20002839: reg 4, 5) already as MA wants it */
+/* 1 yes, 0 no; Darwin's res (busy: 0x88, another request in flight, the monitor's say) as a negative number when the
+ * peek didn't get an answer: then nothing is known */
 static int chgis(u32 ma) {
     static const u8 peek[4] = {0x38, 0x28, 0x00, 0x20};
     u8 r[8];
-    if (udarwin(0x00ce, peek, 4, r) != 1) return 0;
+    int res = udarwin(0x00ce, peek, 4, r);
+    if (res != 1) return res < 0 ? -1000 : -res;
     const u8 *w = chgbytes(ma);
     return (r[1] & 7) == w[0] && (r[2] & 0x0f) == (w[1] & 0x0f);
 }
@@ -231,25 +238,6 @@ static const char *ucfind(void) {
     return 0;
 }
 
-/* whether process PID is av-cam's thread AVTHREAD (its /proc/PID/comm) */
-static int isav(int pid) {
-    char path[40], c[20];
-    procpath(path, pid, "comm");
-    int f = sc(SYS_OPEN, (long)path, 0, 0, 0, 0);
-    if (f < 0) return 0;
-    long n = sc(SYS_READ, f, (long)c, sizeof c - 1, 0, 0);
-    sc(SYS_CLOSE, f, 0, 0, 0, 0);
-    int k = 0; while (AVTHREAD[k]) k++;
-    return n == k + 1 && same(c, AVTHREAD, k) && c[k] == '\n';
-}
-/* av-cam's thread AVTHREAD's pid, from /proc; 0 if there is none (switched off, or not yet on) */
-static int avfind(void) {
-    static int pids[MAXPIDS];
-    int n = numdir("/proc", pids, MAXPIDS);
-    for (int i = 0; i < n; i++) if (isav(pids[i])) return pids[i];
-    return 0;
-}
-
 int chargeloop(void) {
     hold(1);                                          /* for good: a stop is looked for every round */
     swread();
@@ -266,6 +254,7 @@ int chargeloop(void) {
     cwstatus(st == WAIT ? "on wait" : "on idle");
     u32 i0 = 0, t0 = 0, tchk = 0, tsw = msclock(1), ma = 0, vb = irqcount(IRQ_VBUS), tav = msclock(1);
     int hits = 0;                                     /* windows with controller interrupts, while idle */
+    int keep = 0;                                     /* the port before UsbControl's own 1 -> 0 (HOST, CHARGER; 0 unknown) */
     int av = avfind(), seen = av != 0;                /* av-cam's thread now, and whether there has been one */
     cwlog("av-cam's %s: pid %d", AVTHREAD, av);
     u32 tw = msclock(1), uw = irqcount(IRQ_UDC);
@@ -289,21 +278,43 @@ int chargeloop(void) {
                 cwlog("av-cam's thread back (pid %d): switched on, jack 1 = %u", av, j);
                 fresh = seen;
                 seen = 1;
-                vb = irqcount(IRQ_VBUS);
+                if (fresh && !j && st != IDLE)        /* the port before the switch-off, for when jack 1 comes back */
+                    keep = st == CHARGER ? CHARGER : st == HOST || st == SERVICE ? HOST : keep;
+                if (j) vb = irqcount(IRQ_VBUS);   /* (no cable yet: one that comes is seen as a cable) */
             }
         }
+        int moved = 1;
         if (!fresh && j != was) {
             u32 v = irqcount(IRQ_VBUS);
-            cwlog("jack 1: %u -> %u, VBUS count %u (%s)", was, j, v, v != vb ? "moved: a cable" : "the same");
+            moved = v != vb;
+            cwlog("jack 1: %u -> %u, VBUS count %u (%s)", was, j, v, moved ? "moved: a cable" : "the same: the same port");
             vb = v;
         }
         if (fresh || j != was) { hits = 0; uw = irqcount(IRQ_UDC); tw = now; }
-        if ((fresh && j) || (!fresh && j && !was)) {  /* plugged in: tell the UI, then see whether a computer answers */
+        if (!fresh && j != was && !moved) {           /* UsbControl's own change: the service mode, a switch-off */
+            if (!j) {                                 /* from a computer: its service mode starting */
+                ujack(0);
+                keep = st == CHARGER ? CHARGER : st == HOST || st == SERVICE ? HOST : 0;
+                st = keep == HOST ? SERVICE : IDLE;
+                if (st == SERVICE) { int k = scat(b, 0, "on service "); scatn(b, k, ma); cwstatus(b); }
+                else cwstatus("on idle");
+            } else if (keep == CHARGER) {             /* the charger again: the UI hears nothing, as at its probe's end */
+                st = CHARGER; ma = swcharger; tchk = now - CHECKMS;  /* (its setting checked now) */
+                int k = scat(b, 0, "on charger "); scatn(b, k, ma); cwstatus(b);
+            } else {                                  /* the computer again (or not known: no cable moved, so the service
+                                                       * mode's end): USB mode as usual, no probe (the UI may take
+                                                       * longer than one to start it: then the "0" would end it) */
+                ujack(0); ujack(1);
+                st = HOST; ma = swcomputer; tchk = now - CHECKMS;
+                int k = scat(b, 0, "on computer "); scatn(b, k, ma); cwstatus(b);
+            }
+        } else if ((fresh && j) || (!fresh && j && !was)) {  /* plugged in: tell the UI, then see whether a computer answers */
             ujack(0); ujack(1);
             i0 = irqcount(IRQ_UDC); t0 = now; st = PROBE;
             cwstatus("on probing");
         } else if ((fresh && !j) || (!fresh && !j && was)) {   /* unplugged */
             ujack(0); st = IDLE;
+            if (!fresh) keep = 0;                     /* (a switch-on keeps it: the cable may come back unmoved) */
             cwstatus("on idle");
         } else if (st == PROBE && now - t0 >= PROBEMS) {
             u32 n = irqcount(IRQ_UDC) - i0;
@@ -316,14 +327,14 @@ int chargeloop(void) {
             cwstatus(b);
         } else if ((st == IDLE || st == SERVICE) && !j && now - tw >= PROBEMS) {   /* the service mode? see the top */
             u32 u = irqcount(IRQ_UDC), v = irqcount(IRQ_VBUS);
-            int moved = v != vb;
+            int vmoved = v != vb;
             vb = v;
-            if (st == SERVICE && moved) {             /* unplugged (or replugged: then jack 1 comes) */
+            if (st == SERVICE && vmoved) {             /* unplugged (or replugged: then jack 1 comes) */
                 cwlog("VBUS count %u in the service mode: unplugged", v);
-                st = IDLE; hits = 0;
+                st = IDLE; hits = 0; keep = 0;
                 cwstatus("on idle");
             } else if (st == IDLE) {
-                hits = u != uw && !moved ? hits + 1 : 0;
+                hits = u != uw && !vmoved ? hits + 1 : 0;
                 if (hits >= 2) {
                     cwlog("USB controller busy with jack 1 at 0 (%u interrupts in %u ms): the service mode", u - uw, now - tw);
                     st = SERVICE; ma = swcomputer;
@@ -345,8 +356,13 @@ int chargeloop(void) {
             }
         }
         if ((st == HOST || st == CHARGER || st == SERVICE) && now - tchk >= CHECKMS) {
-            if (!chgis(ma)) { cwlog("Darwin's charger setting changed: again"); chgset(ma); }
+            int is = chgis(ma);
             tchk = now;
+            if (!is) { cwlog("Darwin's charger setting changed: again"); chgset(ma); }
+            else if (is < 0) {                        /* no answer (busy): nothing known, again in a second */
+                cwlog("Darwin's charger setting not read (res %d): again in 1 s", -is);
+                tchk = now - CHECKMS + 1000;
+            }
         }
         u8 g = 0;                                     /* still ours (an old loop's stop may come late, say) */
         if ((ucstate() != 1 || pmio(obj + O_GATE, &g, 1, 0) || g != 1) && ucput(1)) { cwstatus("error patch gone"); return 2; }

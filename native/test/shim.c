@@ -34,7 +34,8 @@
  *    counts, moved by "irq SECS NUM ADD" lines; "suspend SECS DUR OLD NEW" lines: a switch-off of DUR seconds at
  *    SECS, as on the camera: every clock jumps DUR ahead (CLOCK_MONOTONIC too: the camera's counts the time switched
  *    off), av-cam's kernel thread OLD is replaced by NEW (its /proc directory renamed), Darwin's charger setting and
- *    last step are as after a switch-on;
+ *    last step are as after a switch-on; "darwinbusy SECS": Darwin's (av-cam's) next answer from SECS on is busy (res
+ *    0x88), as when another request is in flight;
  *  - writes to memory (/dev/mem, /proc/<pid>/mem), kill, settimeofday and ioctls go to /test/log in order,
  *    file pages as their file and offset.
  * /test/shim.conf, written by run.py: "stop SECONDS", "lvflip", "file PATH BASE SIZE" (hex), then "page PATH PAGE PA" lines
@@ -189,12 +190,14 @@ static unsigned long sh_evat[SH_EVS]; static int sh_evkind[SH_EVS], sh_eva[SH_EV
 static unsigned sh_irq227, sh_irq232;
 static unsigned char sh_dreg[3] = {0xb8, 0x02, 0x28};      /* Darwin's charger register cache (4, 5, 6) after a switch-on */
 static unsigned sh_dlast = 0xffff;              /* Darwin's last step ("none yet") */
+static int sh_dbusy;                            /* the next request gets "busy" */
 static unsigned long sh_ubase, sh_ulen = 0x10000, sh_upos;  /* the message pool (our own memory) */
 static int sh_ppath(char *path, long pid, const char *tail);
 static void sh_events(void) {
     for (int k = 0; k < sh_nev; k++) {
         if (sh_evdone[k] || sh_sec < sh_evat[k]) continue;
         sh_evdone[k] = 1;
+        if (sh_evkind[k] == 3) { sh_dbusy = 1; continue; }
         if (sh_evkind[k] == 1) {
             unsigned *c = sh_eva[k] == 227 ? &sh_irq227 : &sh_irq232;
             *c += (unsigned)sh_evb[k];
@@ -240,6 +243,7 @@ static long sh_uipc(unsigned long cmd, const unsigned *a) {
         unsigned step = m[2] | m[3] << 8, code = m[0x1a] | m[0x1b] << 8, n = sh_rd32(m + 4) - 4;
         sh_s("darwin step "); sh_x(step, 4); sh_s(" code "); sh_x(code, 4); sh_s(" "); sh_hex(m + 0x1c, n < 16 ? n : 16);
         if (step == sh_dlast) { m[1] = 0x88; sh_s(": ignored, the same step as before\n"); return 0; }
+        if (sh_dbusy) { sh_dbusy = 0; m[1] = 0x88; sh_s(": busy (another request in flight)\n"); return 0; }
         sh_dlast = step; m[1] = 1;
         for (int i = 0; i < 8; i++) m[0x10 + i] = 0;
         if ((code & 0xff) == 0xa0) {
@@ -314,11 +318,11 @@ static void sh_start(void) {
             }
             sh_poken[k] = n;
         }
-        else if ((sh_eq(w, "irq") || sh_eq(w, "suspend")) && sh_nev < SH_EVS) {
-            int k = sh_nev++, v[4] = {0, 0, 0, 0}, nv = sh_eq(w, "irq") ? 3 : 4;
+        else if ((sh_eq(w, "irq") || sh_eq(w, "suspend") || sh_eq(w, "darwinbusy")) && sh_nev < SH_EVS) {
+            int k = sh_nev++, v[4] = {0, 0, 0, 0}, nv = sh_eq(w, "irq") ? 3 : sh_eq(w, "darwinbusy") ? 1 : 4;
             for (int i = 0; i < nv; i++) { while (*p == ' ') p++; while (*p >= '0' && *p <= '9') v[i] = v[i] * 10 + *p++ - '0'; }
             sh_evat[k] = sh_sec + (unsigned long)v[0];             /* (seconds from the start, as stop) */
-            sh_evkind[k] = nv == 3 ? 1 : 2; sh_eva[k] = v[1]; sh_evb[k] = v[2]; sh_evc[k] = v[3];
+            sh_evkind[k] = nv == 3 ? 1 : nv == 1 ? 3 : 2; sh_eva[k] = v[1]; sh_evb[k] = v[2]; sh_evc[k] = v[3];
         }
         else if (sh_eq(w, "droppage") && ndrop < 4) {
             sh_word(&p, dropf[ndrop], sizeof dropf[0]);

@@ -122,6 +122,9 @@ extern int pids[MAXP];
 extern int npids;
 void findprocs(int all);
 int numdir(const char *dir, int *num, int max);
+#define AVTHREAD "liro-kliro_1"   /* one of av-cam's kernel threads: made anew at every switch-on (see isav) */
+int isav(int pid);
+int avfind(void);
 int mountdev(const char *mnt);
 
 /* ---- data.c ---- */

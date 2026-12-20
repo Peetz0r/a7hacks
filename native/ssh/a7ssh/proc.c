@@ -97,10 +97,23 @@ int namespace(void) {
     return 0;
 }
 /* /etc/bin: a link to libbusybox.so as busybox, and one per applet ("busybox --list"), unless the camera has a program of that
- * name in SYSPATH that isn't its busybox (a link to it, or busybox itself); the number of links, -1 on failure */
+ * name in SYSPATH that isn't its busybox (a link to it, or busybox itself); and our own programs that are any use from a
+ * shell, by their names without lib and .so (not Dropbear and sftp-server: the loop and Dropbear start those). The
+ * number of BusyBox's links, -1 on failure */
 int applets(void) {
+    static const char *const ours[][2] = {
+        {"a7hacks", LIBDIR "liba7hacks.so"},           /* the root helper: --help, --hw-monitor ... */
+        {"a7research", LIBDIR "liba7research.so"},     /* its research and test modes */
+        {"a7devname", DEVNAME},
+        {"a7ssh", SELF},
+    };
     int fd[2];
     if (mkdir(APPLETS, 0755) && errno != EEXIST) return -1;
+    for (size_t i = 0; i < sizeof ours / sizeof ours[0]; i++) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof path, APPLETS "/%s", ours[i][0]);
+        if (!access(ours[i][1], X_OK)) symlink(ours[i][1], path);
+    }
     /* BusyBox goes by the name it was started under: "libbusybox.so" is no applet, "busybox" is itself */
     if (symlink(BUSYBOX, APPLETS "/busybox") && errno != EEXIST) return -1;
     if (pipe(fd)) return -1;

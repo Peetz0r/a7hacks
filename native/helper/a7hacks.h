@@ -446,6 +446,7 @@ void ufree(u32 q, u8 *msg);
 extern u32 dstep;
 int udarwin(u32 code, const u8 *d, int n, u8 *reply);
 int dpeek(u32 a, u32 *v);
+int bkread(u32 id, u8 *b, int n);
 
 /* ---- charge.c ---- */
 int chargeloop(void);

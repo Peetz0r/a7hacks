@@ -22,7 +22,7 @@ import java.util.List;
  * help text shows at the right. Nothing can be changed. Wheel 1 (or up and down) moves the highlight, MENU goes back.
  */
 public class HwMonitor extends Activity {
-    private static final int VISIBLE = 19;              // rows 2 to 20 (21 and 22 stay empty)
+    private static final int VISIBLE = 21;              // rows 2 to 22
     // the second year is the build's (BuildConfig.BUILT, "yyyy-MM-dd HH:mm:ss" UTC); the project started in 2026
     private static final String TITLE = "α7 hacks - Hardware monitor utility - Copyright © 2026-"
         + (BuildConfig.BUILT.matches("\\d{4}-.*") ? BuildConfig.BUILT.substring(0, 4) : "2026") + " Peetz0r";

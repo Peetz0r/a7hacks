@@ -34,6 +34,11 @@
  *   (/android/storage/sdcard0), /proc/net/wireless (the signal level of any Wi-Fi connection, Sony's too: the
  *   kernel has cfg80211's wireless extensions), and our own loops' status files: a7hacks.cw (charging while on),
  *   a7hacks.sh (SSH: the addresses).
+ * - the shutter count: av-cam's record of the last photo holds the count its EXIF data gets (ShutterCount), a 32-bit
+ *   word at physical 0x83f8aa70 (through /dev/mem; found by comparing av-cam's memory before and after a shot, the
+ *   same in two more copies at 0x83f8b3f8 and 0x83f8ca38). It is 0 from a switch-on until the next photo (movies
+ *   don't count), so then the settings store's count (property 0x01850005, +0x20: the next photo's, saved at
+ *   switch-off; uipc.c, bkread) less one.
  * - Android: the battery level, from its BatteryService (dumpsys battery in the Android chroot, as the SSH prompt
  *   does: Linux has no battery driver here; the service asks im.elf), every 10 s, in a child given 2 s.
  * A reading that isn't there shows as "--". Not shown, on purpose: the load average (always high: av-cam's kliro
@@ -47,6 +52,8 @@
 #include "a7hacks.h"
 
 #define ADC_PA 0xf2406000u
+#define SHOT_PA 0x83f8aa70u           /* av-cam: the last photo's shutter count (also at 0x83f8b3f8, 0x83f8ca38) */
+#define SHOT_BK 0x01850005u           /* the settings store: +0x20 the next photo's count, as of the last switch-off */
 #define LOOP_ROUNDS 600
 #define SDCARD "/android/storage/sdcard0"
 #define SHSTATUS "/android/dev/a7hacks.sh"
@@ -83,7 +90,7 @@ static unsigned long long after(const char *t, const char *key) {
 }
 
 /* ---- the readings ---- */
-static volatile u8 *adc;
+static volatile u8 *adc, *shotpage;
 static int darwin;
 struct hw {
     int a[3];                         /* ADC: u1.11 imager, u1.9 motor, u0.3 AS; -1 none */
@@ -97,16 +104,20 @@ struct hw {
     char cw[64], sh[128];
     int level;                        /* battery %, -1 none */
     int dbm, wifi;                    /* Wi-Fi signal level; wifi: an interface is listed */
+    long shots, saved;                /* av-cam's last photo's count (0: none since switch-on), the settings
+                                         store's (the next photo's, as of the last switch-off); -1 none */
 };
 static struct hw hw;
 
-static void adcopen(void) {
+/* N bytes of physical memory from PA (page aligned), read only; 0 if not */
+static volatile u8 *physmap(u32 pa, u32 n) {
     int f = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
-    if (f < 0) return;
-    long m = sc6(SYS_MMAP2, 0, 0x2000, 1 /* PROT_READ */, 1 /* MAP_SHARED */, f, ADC_PA >> 12);
-    if ((unsigned long)m < 0xfffff000ul) adc = (volatile u8 *)m;
+    if (f < 0) return 0;
+    long m = sc6(SYS_MMAP2, 0, n, 1 /* PROT_READ */, 1 /* MAP_SHARED */, f, pa >> 12);
     sc(SYS_CLOSE, f, 0, 0, 0, 0);
+    return (unsigned long)m < 0xfffff000ul ? (volatile u8 *)m : 0;
 }
+static void adcopen(void) { adc = physmap(ADC_PA, 0x2000); }
 static int adcread(int unit, int ch) {
     if (!adc) return -1;
     volatile u8 *u = adc + 0x1000 * unit;
@@ -191,6 +202,12 @@ static void sample(int round) {
     if (round % 5 == 0) hw.bt = darwin && dpeek(0x20002858u, &v) ? (int)(v & 0xffff) : -1;
     if (round % 10 == 0) hw.level = batterylevel();
     wifisignal();
+    hw.shots = shotpage ? (long)*(volatile u32 *)(shotpage + (SHOT_PA & 0xfff)) : -1;
+    if (hw.shots > 10000000) hw.shots = -1;               /* not a count: the address isn't what we think */
+    if (round % 10 == 0) {                                /* it changes only at a switch-off */
+        u8 b[0x28];
+        hw.saved = darwin && bkread(SHOT_BK, b, sizeof b) == sizeof b ? (long)rd32(b + 0x20) : -1;
+    }
 
     char t[2048];
     hw.up = slurp("/proc/uptime", t, sizeof t) > 0 ? (long)after(t, "") : -1;     /* its first number */
@@ -294,7 +311,7 @@ static void temp(const char *label, const char *help, int n, double rp, double r
     int t = ntc(n, rp, r0, b);
     if (t == -999) snprintf(r->value, sizeof r->value, "%s", dash);
     else snprintf(r->value, sizeof r->value, "%d \xc2\xb0" "C", t);
-    if (n >= 0) more(r, "\n\nRaw value: %lld %lld \xce\xa9", n, n < 1023 ? (long long)(rp * n / (1023 - n) + 0.5) : 0);
+    if (n >= 0) more(r, "\n\nRaw: %lld (%lld \xce\xa9)", n, n < 1023 ? (long long)(rp * n / (1023 - n) + 0.5) : 0);
 }
 static void build(void) {
     struct row *r;
@@ -304,6 +321,14 @@ static void build(void) {
     hms(r->value, sizeof r->value, hw.up);
     r = add("Time switched on", "Time since the camera was last switched on.");
     hms(r->value, sizeof r->value, hw.on);
+    r = add("Shutter count", "Photos taken over the camera's life.");
+    if (hw.shots > 0) snprintf(r->value, sizeof r->value, "%ld", hw.shots);
+    else if (hw.saved > 0) {                          /* no photo since switch-on: the stored count, less one */
+        snprintf(r->value, sizeof r->value, "%ld", hw.saved - 1);
+        more(r, "\n\nNo photo since switch-on: the count saved at the last switch-off.", 0, 0);
+    } else snprintf(r->value, sizeof r->value, "%s", dash);
+    gap();
+
     r = add("CPU load", "All 4 CPU cores together.");
     bar(r->value, sizeof r->value, hw.cpu);
     if (hw.cpu >= 0) more(r, "\n\n%lld %%.", hw.cpu, 0);
@@ -319,11 +344,13 @@ static void build(void) {
         more(r, " of %lld GB free.", (long long)(t / 1000), 0);
     }
     gap();
+
     temp("Image sensor", "IMAGER_TEMP1\n\nA thermistor behind the image sensor.", hw.a[0], 4700, 10000, 3400);
     temp("Shutter motor driver", "CHARGE_MOTOR_TEMP\n\nA thermistor motor driver for the shutter winding mechanism.", hw.a[1], 4700, 10000, 3400);
     temp("Image stabilisation", "AS_TEMPERATURE\n\nA thermistor on the image stabilisation unit.", hw.a[2], 47000, 47000, 4000);
     temp("Battery bay", "BATT_TEMP\n\nA thermistor on the flatcable assembly near the top place, read via the PMIC.", hw.bt, 4700, 10000, 3400);
     gap();
+
     r = add("Battery level", "The battery charge as the stock firmware computes it.");
     if (hw.level >= 0) snprintf(r->value, sizeof r->value, "%d %%", hw.level);
     else snprintf(r->value, sizeof r->value, "%s", dash);
@@ -331,13 +358,13 @@ static void build(void) {
     if (hw.bv >= 0) {
         long mv = (long)hw.bv * 3150 * 147 / (1024 * 47);  /* 3.15 V / 1024 a count, then the 100k/47k divider */
         snprintf(r->value, sizeof r->value, "%ld.%02ld V", mv / 1000, (mv % 1000 + 5) / 10 % 100);
-        more(r, "\n\nRaw value: %lld", hw.bv, 0);
+        more(r, "\n\nRaw: %lld", hw.bv, 0);
     } else snprintf(r->value, sizeof r->value, "%s", dash);
     r = add("Battery current", "Measured over a 0.05 ohm shunt. Not calibrated yet, so the "
         "raw count: higher is more current into the battery.");
     if (hw.bi >= 0) {
         snprintf(r->value, sizeof r->value, "%d (raw)", hw.bi);
-        more(r, "\n\nRaw value: %lld", hw.bi, 0);
+        more(r, "\n\nRaw: %lld", hw.bi, 0);
     }
     else snprintf(r->value, sizeof r->value, "%s", dash);
     r = add("USB power", "USB controller charging state: port detection and current setting.");
@@ -358,6 +385,7 @@ static void build(void) {
         if (c[0] && !eq(c, "off")) { int k = 0; while (r->help[k]) k++; snprintf(r->help + k, sizeof r->help - k, "\n\nStatus:\n%s.", c); }
     }
     gap();
+
     /* the SSH loop's status while up: "up [IPV4] [IPV6] [(power saving on)]" (a7ssh.c); either address may be missing
      * (while Wi-Fi starts, IPv6 can be there before IPv4), so each by its form: with a ':' IPv6, else IPv4 */
     char v4[48] = "", v6[48] = "";
@@ -460,7 +488,7 @@ static int vcol(const char *label, const char *value) {
 
 /* the frame, the rows from TOP (the selected one, SEL, on red; -1 none), the help panel with SEL's help (or HELP,
  * wrapped), the footer: as the app's screen (HwMonitor.draw) */
-#define VISIBLE 19                                    /* rows 2 to 20 */
+#define VISIBLE 21                                    /* rows 2 to 22 */
 static void frame(int sel, int top, const char *help, const char *footer) {
     if (sel >= 0 && sel < nrows && rows[sel].label) help = rows[sel].help;
     for (int r = 1; r < H; r++) for (int c = 0; c < W; c++) { gch[r][c] = ' '; gfg[r][c] = WHITE; gbg[r][c] = BLUE; }
@@ -541,6 +569,7 @@ static void emit(int from, int to) {                /* rows FROM..TO to the term
 
 static void begin(int round) {
     if (!adc && round == 0) adcopen();
+    if (!shotpage && round == 0) shotpage = physmap(SHOT_PA & ~0xfffu, 0x1000);
     if (round == 0) { darwin = uopen() == 0; dstep = 0x8000 | (usnow() & 0x3fff); }
 }
 

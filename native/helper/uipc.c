@@ -1,7 +1,7 @@
 /* uipc.c: Sony's OSAL message queues, through /dev/uipc (the kernel side of libosal_uipc.so: Sony's processes and
  * av-cam send each other messages this way), and Darwin's adjust requests over them. Used by the charge loop
  * (charge.c: the input service's USB jack messages, the charger's setting) and the hardware monitor (monitor.c:
- * peeks of Darwin's battery readings). Darwin, the power microcontroller, runs an adjust request only when its
+ * peeks of Darwin's battery readings, and the shutter count from the settings store: bkread). Darwin, the power microcontroller, runs an adjust request only when its
  * step differs from the one before (see udarwin), so each process keeps a range of its own in dstep. */
 #include "a7hacks.h"
 
@@ -52,6 +52,24 @@ int udarwin(u32 code, const u8 *d, int n, u8 *reply) {
     ufree(DQ, m);
     return res;
 }
+/* a property of Sony's settings store (the backup: what bk.elf and libbackup.so's Backup_read read), up to N bytes of
+ * it to B: function 3 {function, result, argc 2, type, 0, 0, id, address} to the backup service's queue
+ * 0x003e014d, synchronously, as OpenMemories' backup.c sends it; the address is room in the same message (our
+ * process's view of it), and the service puts the data there. Its length, or -1. Reads only. */
+#define BQ 0x003e014du
+int bkread(u32 id, u8 *b, int n) {
+    if (n > 0x200) n = 0x200;
+    u8 *m = ualloc(BQ, 0, 0x40 + 0x200);
+    if (!m) return -1;
+    wr32(m, 3); wr32(m + 8, 2); wr32(m + 12, BQ); wr32(m + 0x18, id); wr32(m + 0x1c, (u32)(m + 0x40));
+    u32 sy[3] = {(u32)m, 0, 0}, sa[2] = {BQ, (u32)sy};
+    int r = uio(0x80000005u, sa) ? -1 : (int)rd32(m + 4);     /* the result: the property's size */
+    if (r > 0) { if (r > n) r = n; for (int i = 0; i < r; i++) b[i] = m[0x40 + i]; }
+    else r = -1;
+    ufree(BQ, m);
+    return r;
+}
+
 /* Darwin's RAM: the 32-bit word at A (adjust command 0xce, peek) to V; 1 if done */
 int dpeek(u32 a, u32 *v) {
     u8 p[4], r[8];

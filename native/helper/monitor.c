@@ -95,6 +95,7 @@ static int darwin;
 struct hw {
     int a[3];                         /* ADC: u1.11 imager, u1.9 motor, u0.3 AS; -1 none */
     int bv, bi, bt;                   /* Darwin: AN00, AN04, BATT_TEMP; -1 none */
+    int bvage, biage, btage;          /* failed peeks since each one's last reading (peek) */
     long up, on;                      /* seconds since the cold start, and switched on since */
     int cpu;                          /* percent (-1 not yet), since the reading before */
     unsigned long long ctot, cidle;
@@ -193,13 +194,31 @@ static void wifisignal(void) {
     }
 }
 
+/* a reading from Darwin's RAM: the word at A, KIND 'v' AN00 (the battery voltage: this reading in the low half, the
+ * one before in the high half, so the two are close), 'i' AN04 (the current: the high half; the low half 0), 't'
+ * BATT_TEMP (the low half; the high half 0). Darwin's reply doesn't say which peek it answers, and now and then it
+ * answers the one before (after a busy reply, it seems): then the voltage showed the current's word as 0.00 V and
+ * the current the voltage's as ~830. So a reply of the wrong shape counts as none, as one that doesn't come (busy
+ * with the charge loop's request, say): tried once more, else the last reading OLD stays for up to 5 failed tries
+ * (AGE counts them), so that a value doesn't blink to "--" or a wrong number; -1 when there is none */
+static int fits(int kind, u32 v) {
+    int lo = (int)(v & 0xffff), hi = (int)(v >> 16), d = lo - hi;
+    if (kind == 'v') return lo > 0 && lo < 1024 && hi > 0 && hi < 1024 && d > -64 && d < 64;
+    if (kind == 'i') return lo == 0 && hi > 0 && hi < 1024;
+    return hi == 0 && lo > 0 && lo < 1024;
+}
+static int peek(u32 a, int kind, int *age, int old) {
+    u32 v;
+    for (int t = 0; t < 2; t++)
+        if (darwin && dpeek(a, &v) && fits(kind, v)) { *age = 0; return (int)(kind == 'i' ? v >> 16 : v & 0xffff); }
+    return old >= 0 && ++*age <= 5 ? old : -1;
+}
 static void sample(int round) {
     static const u8 chans[3][2] = {{1, 11}, {1, 9}, {0, 3}};
     for (int i = 0; i < 3; i++) hw.a[i] = adcread(chans[i][0], chans[i][1]);
-    u32 v;
-    hw.bv = darwin && dpeek(0x20003c98u, &v) ? (int)(v & 0xffff) : -1;
-    hw.bi = darwin && dpeek(0x20003cb8u, &v) ? (int)(v >> 16) : -1;
-    if (round % 5 == 0) hw.bt = darwin && dpeek(0x20002858u, &v) ? (int)(v & 0xffff) : -1;
+    hw.bv = peek(0x20003c98u, 'v', &hw.bvage, hw.bv);
+    hw.bi = peek(0x20003cb8u, 'i', &hw.biage, hw.bi);
+    if (round % 5 == 0) hw.bt = peek(0x20002858u, 't', &hw.btage, hw.bt);
     if (round % 10 == 0) hw.level = batterylevel();
     wifisignal();
     hw.shots = shotpage ? (long)*(volatile u32 *)(shotpage + (SHOT_PA & 0xfff)) : -1;
@@ -357,7 +376,8 @@ static void build(void) {
     r = add("Battery voltage", "Measured through a 100k/47k divider.");
     if (hw.bv >= 0) {
         long mv = (long)hw.bv * 3150 * 147 / (1024 * 47);  /* 3.15 V / 1024 a count, then the 100k/47k divider */
-        snprintf(r->value, sizeof r->value, "%ld.%02ld V", mv / 1000, (mv % 1000 + 5) / 10 % 100);
+        long cv = (mv + 5) / 10;                         /* rounded to hundredths first: 7995 mV is 8.00 V */
+        snprintf(r->value, sizeof r->value, "%ld.%02ld V", cv / 100, cv % 100);
         more(r, "\n\nRaw: %lld", hw.bv, 0);
     } else snprintf(r->value, sizeof r->value, "%s", dash);
     r = add("Battery current", "Measured over a 0.05 ohm shunt. Not calibrated yet, so the "
@@ -570,7 +590,7 @@ static void emit(int from, int to) {                /* rows FROM..TO to the term
 static void begin(int round) {
     if (!adc && round == 0) adcopen();
     if (!shotpage && round == 0) shotpage = physmap(SHOT_PA & ~0xfffu, 0x1000);
-    if (round == 0) { darwin = uopen() == 0; dstep = 0x8000 | (usnow() & 0x3fff); }
+    if (round == 0) { darwin = uopen() == 0; dstep = 0x8000 | (usnow() & 0x3fff); hw.bv = hw.bi = hw.bt = -1; }
 }
 
 /* the next row with an item from FROM in direction DIR, or FROM if there is none */

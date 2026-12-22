@@ -394,6 +394,58 @@ static int adcread(int argc, char **argv) {
     return 0;
 }
 
+/* --adc-log path unit channel seconds [ms]: one ADC channel (as --adc-read; all decimal) every ms (default 5) for
+ * seconds (at most 600), to path (/android/dev is RAM), one "us value" line a sample, us since the start ("off"
+ * instead of a value while the unit isn't running). At the end, on stdout: how often each value was seen, lowest
+ * first ("value count"). Read only.
+ * Made for the EVF panel's temperature (unit 1 ch10, EVF_TEMP): with the EVF on, av-cam should have the panel put
+ * out a reference for ~4 frames and then the temperature, once a second, ~1 mV/K apart (static analysis).
+ * The kernel's sleeps are in 10 ms ticks (no high resolution timers), so the last 20 ms of every wait is polled:
+ * under 20 ms a sample one core is busy all along. */
+static u32 adcseen[1024];
+static int adclog(int argc, char **argv) {
+    u32 u, c, s, ms = 5;
+    if (!dec(argv[3], &u) || u >= ADC_UNITS || !dec(argv[4], &c) || c >= ADC_CHANNELS || !dec(argv[5], &s) || !s || s > 600 ||
+        (argc == 7 && (!dec(argv[6], &ms) || !ms || ms > 1000))) { out("error usage"); return 1; }
+    int f = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
+    if (f < 0) { out("error open /dev/mem"); return 2; }
+    long m = sc6(SYS_MMAP2, 0, 0x1000, 1 /* PROT_READ */, 1 /* MAP_SHARED */, f, (long)((0xf2406000u + 0x1000u * u) >> 12));
+    sc(SYS_CLOSE, f, 0, 0, 0, 0);
+    if ((unsigned long)m >= 0xfffff000ul) { out("error mmap"); return 2; }
+    const volatile u16 *r = (const volatile u16 *)m;
+    int o = sc(SYS_OPEN, (long)argv[2], 01 | 0100 | 01000, 0644, 0, 0);
+    if (o < 0) { sc(SYS_MUNMAP, m, 0x1000, 0, 0, 0); out("error open output"); return 2; }
+    char b[4096], d[12];
+    int k = 0, bad = 0;
+    u32 t0 = usnow(), n = 0, off = 0, prev = 0, gap = 0, end = s * 1000000u, step = ms * 1000u;
+    for (u32 next = 0; next < end && !bad; next += step) {
+        u32 t;
+        while ((t = usnow() - t0) < next) {
+            if (next - t > 20000u) { long ts[2] = {0, (long)(next - t - 20000u) * 1000L}; sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0); }
+            else sc(158 /* sched_yield */, 0, 0, 0, 0, 0);
+        }
+        int on = r[8 / 2] != 0;
+        u32 v = r[(0x14 + 4 * c) / 2] & 0x3ffu;
+        if (n && t - prev > gap) gap = t - prev;
+        prev = t; n++;
+        if (on) adcseen[v]++; else off++;
+        for (const char *p = dstr(t, d); *p; p++) b[k++] = *p;
+        b[k++] = ' ';
+        for (const char *p = on ? dstr(v, d) : "off"; *p; p++) b[k++] = *p;
+        b[k++] = '\n';
+        if (k > (int)sizeof b - 32) { bad = sc(SYS_WRITE, o, (long)b, k, 0, 0) != k; k = 0; }
+        while (next + step <= t) next += step;          /* held up: no burst of samples to catch up */
+    }
+    if (k && !bad) bad = sc(SYS_WRITE, o, (long)b, k, 0, 0) != k;
+    sc(SYS_CLOSE, o, 0, 0, 0, 0);
+    sc(SYS_MUNMAP, m, 0x1000, 0, 0, 0);
+    if (bad) { out("error write"); return 2; }
+    for (u32 v = 0; v < 1024; v++) if (adcseen[v]) { sayn(v); say(" "); sayn(adcseen[v]); say("\n"); }
+    if (off) { say("off "); sayn(off); say("\n"); }
+    out("logged "); outn(n); out(" samples to "); out(argv[2]); out(", longest gap "); outn(gap); out(" us");
+    return 0;
+}
+
 /* --off-watch path seconds: a log of what changes around a switch-off (which suspends the camera to RAM, so the
  * log in /android/dev survives it), for the shutdown screen. Every 20 ms: both OSD buffers (every 8th row: a hash and
  * how many pixels aren't fully transparent), whether the live view runs, the UI's process state, the GPIO and
@@ -1312,6 +1364,9 @@ static const char rusage[] =
     "  liba7research.so --memory-changes start len [ms]  which 64 KB blocks of physical memory change (read only)\n"
     "  liba7research.so --reg-read addr n            n 32-bit hardware registers from addr on (read only)\n"
     "  liba7research.so --adc-read [unit [channel]]  SoC ADC values, decimal (default units 0+1, all channels; read only)\n"
+    "  liba7research.so --adc-log path unit channel secs [ms]\n"
+    "                                                one ADC channel every ms (default 5) to path, and how often each\n"
+    "                                                value was seen (read only)\n"
     "  liba7research.so --mem-find hex start len     where a byte string is in physical RAM (read only)\n"
     "  liba7research.so --off-watch path seconds     log what changes around a switch-off (read only)\n"
     "  liba7research.so --off-timing path seconds    display vs power-off log line at a switch-off, ~1 ms (read only)\n"
@@ -1371,6 +1426,7 @@ static int rrun(int argc, char **argv) {
     if (eq(o, "--memory-changes") && (argc == 4 || argc == 5)) return memchanges(argv[2], argv[3], argc == 5 ? argv[4] : 0);
     if (argc == 4 && eq(o, "--reg-read")) return regread(argv[2], argv[3]);
     if (argc >= 2 && argc <= 4 && eq(o, "--adc-read")) return adcread(argc, argv);
+    if ((argc == 6 || argc == 7) && eq(o, "--adc-log")) return adclog(argc, argv);
     if (argc == 4 && eq(o, "--off-watch")) return offwatch(argv[2], argv[3]);
     if (argc == 4 && eq(o, "--off-timing")) return offtiming(argv[2], argv[3]);
     if (argc == 2 && eq(o, "--gif-bench")) return gifbench();

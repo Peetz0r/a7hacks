@@ -241,6 +241,7 @@ def avthread(root):
 
 
 # the cases that take long (all the pictures, 15-40 s each): started first when runs go side by side (-j)
+LASTMODE = "/android/data/data/com.sony.scalar.dlsys.scalaralauncher/files/last_mode"
 SLOW = {"font-half", "font-fontonly", "font-accentonly", "font-then-restore"}
 CASES = [
     ("help", ["--help"], {}, 10),
@@ -265,6 +266,11 @@ CASES = [
     ("font-half", [["--font-patcher"], ["--font-patcher"]], {"/android/dev/a7hacks.on": "font\n",
                    "shim": "droppage /usr/share/app/UniversOTS-SJ_wIcon.ltt 1f\n"}, 120),
     ("font-restore", ["--font-restore"], {}, 60),
+    # Sony's launcher on screen when Android's font is in: it's only restarted once it's hidden
+    ("font-launcher-open", ["--font-patcher"], {"/android/dev/a7hacks.on": "font\n", LASTMODE: "APP_LIST"}, 60),
+    ("font-launcher-hides", ["--font-patcher"], {"/android/dev/a7hacks.on": "font\n", LASTMODE: "APP_LIST",
+                                                 "shim": "launcherhides 40\n"}, 90),
+    ("font-launcher-hidden", ["--font-patcher"], {"/android/dev/a7hacks.on": "font\n", LASTMODE: "BLACK"}, 60),
     # also the patcher with every switch on (its first step: files, memory and log compared as they are after it)
     ("font-then-restore", [["--font-patcher"], ["--font-restore"]], {"/android/dev/a7hacks.on": ALL, "/android/dev/a7hacks.ss": SS50,
                                                                     "/android/dev/a7hacks.pk": "913622\n"}, 300),

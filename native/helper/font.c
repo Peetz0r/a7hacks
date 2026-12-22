@@ -136,9 +136,10 @@ static const u8 *forig(int f, int i) {
 }
 /* Android apps keep images of the characters they have drawn (Skia's glyph cache), so a running app goes on
  * drawing the font it had. Once Android's font changed (either way), the launcher and the soft keyboard are
- * stopped; Android starts them again, drawing with the font as it is now. That happens mostly at the start (nothing
- * of theirs on screen yet) or when the switch changes in our app (ours: they're in the background). Other apps
- * get the new font when they next start. Returns how many were stopped. */
+ * stopped; Android starts them again, drawing with the font as it is now. Never while the launcher is on screen:
+ * Android then forgets its window, and the next one it makes stays black (its last mode, see lhidden). It waits
+ * until the launcher is hidden, looking again every pass (arstep). Other apps get the new font when they next
+ * start. */
 /* Range i of file f half ours: Sony's original from flash is exactly the known one, and each page of the range in
  * memory holds either all Sony's bytes or all ours. That happens when the kernel dropped some of our pages while no
  * patcher held them (between one patcher's stop and the next one's start: a restart) and read them from flash
@@ -174,10 +175,22 @@ static int fknown(int f) {
     return 0;
 }
 static const char *const arapps[] = {"com.sony.scalar.dlsys.scalaralauncher", "com.sony.scalar.dlsys.scalarasoftkeyboard"};
-static int arestart(void) {
+/* the launcher keeps its mode in this file: "BLACK" while it's hidden (behind the camera's screen or an app). No
+ * file: it never ran, so hidden too. Anything else, also a file just being written: maybe on screen */
+#define LASTMODE "/android/data/data/com.sony.scalar.dlsys.scalaralauncher/files/last_mode"
+static int lhidden(void) {
+    char b[8];
+    int h = sc(SYS_OPEN, (long)LASTMODE, 0, 0, 0, 0);
+    if (h < 0) return h == -2;            /* ENOENT */
+    int r = sc(SYS_READ, h, (long)b, sizeof b, 0, 0);
+    sc(SYS_CLOSE, h, 0, 0, 0, 0);
+    return r >= 5 && same(b, "BLACK", 5) && (r == 5 || b[5] == '\n');
+}
+static int arwant;                        /* a restart still to do */
+static void arestart(void) {
     static char cbuf[64];
     static int all[MAXPIDS];
-    int n = numdir("/proc", all, MAXPIDS), k = 0;
+    int n = numdir("/proc", all, MAXPIDS);
     for (int i = 0; i < n; i++) {
         int pid = all[i];
         char path[64]; procpath(path, pid, "cmdline");
@@ -187,12 +200,13 @@ static int arestart(void) {
         for (int a = 0; r > 0 && a < (int)(sizeof arapps / sizeof arapps[0]); a++) {
             int m = 0; while (arapps[a][m]) m++;
             if (r > m && same(cbuf, arapps[a], m) && !cbuf[m]) {
-                if (sc(SYS_KILL, pid, 15 /* SIGTERM */, 0, 0, 0) == 0) k++;
+                sc(SYS_KILL, pid, 15 /* SIGTERM */, 0, 0, 0);
             }
         }
     }
-    return k;
 }
+/* the restart, if one is wanted and the launcher is hidden */
+static void arstep(void) { if (arwant && lhidden()) { arwant = 0; arestart(); } }
 /* puts range i of file f back as it is on flash (the file mapped): 0, or -1 */
 int funset(int f, int i) {
     const u8 *o = forig(f, i);
@@ -279,7 +293,7 @@ static int picsleft;            /* --font-restore: pictures still new (the UI ke
 static int fontwas;                     /* fontoff: font ranges that were ours when it began */
 static int afput;                       /* fontoff: ranges of Android's font put back from flash */
 static int fontoff1(void);
-static int fontoff(void) { afput = 0; int r = fontoff1(); if (afput) arestart(); return r; }
+static int fontoff(void) { afput = 0; int r = fontoff1(); if (afput) arwant = 1; arstep(); return r; }
 static int fontoff1(void) {
     int left = 0;
     fontwas = -1;
@@ -365,8 +379,9 @@ int fontstep(u32 t0) {
     if (afw) {                            /* Android's font all in: the apps that show it now draw it anew */
         int al = 0;
         for (int f = AF; f < NPF; f++) if (act[f]) for (int i = 0; i < pfs[f].count; i++) if (frange(f, i) != 1) al++;
-        if (!al) arestart();
+        if (!al) arwant = 1;
     }
+    arstep();
     return 0;
 }
 /* the UI's cached glyphs and labels, after fontstep wrote */
@@ -403,6 +418,11 @@ int fontrestore(void) {
     if (left == 0) {                 /* and the UI's cached Comic glyphs go stale */
         memfd = sc(SYS_OPEN, (long)"/dev/mem", 2, 0, 0, 0);
         if (memfd >= 0) { flushcache(); labelflush(1); }   /* and the labels drawn in Comic get drawn again */
+    }
+    for (int i = 0; arwant && i < 30; i++) {       /* the launcher on screen: up to 30 s, then it keeps our font */
+        long ts[2] = {1, 0};
+        sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0);
+        arstep();
     }
     const char *e = left == 0 ? (picsleft ? "off pics" : "off") : left == -2 ? "badfile" : left < 0 ? "error open font" : "error still in RAM";
     ftstatus(e); out(e); return left == 0 ? 0 : 2;

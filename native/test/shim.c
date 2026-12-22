@@ -38,6 +38,7 @@
  *    0x88), as when another request is in flight; "udc SECS 0|1": the USB controller's line has its name (the UI's
  *    USB gadget up) or not, from SECS (from the start: it has); "darwinmem ADDR VALUE" (hex): a word of Darwin's
  *    memory, for its peeks (0xce) and pokes (0xcf); "darwincross N": the Nth peek of those gets another one's answer;
+ *  - "launcherhides SECS": Sony's launcher writes BLACK in its last_mode file at SECS (font.c waits for that);
  *  - writes to memory (/dev/mem, /proc/<pid>/mem), kill, settimeofday and ioctls go to /test/log in order,
  *    file pages as their file and offset.
  * /test/shim.conf, written by run.py: "stop SECONDS", "lvflip", "file PATH BASE SIZE" (hex), then "page PATH PAGE PA" lines
@@ -202,6 +203,11 @@ static void sh_events(void) {
         if (sh_evdone[k] || sh_sec < sh_evat[k]) continue;
         sh_evdone[k] = 1;
         if (sh_evkind[k] == 3) { sh_dbusy = 1; continue; }
+        if (sh_evkind[k] == 5) {
+            int f = sc_real(5, (long)"/android/data/data/com.sony.scalar.dlsys.scalaralauncher/files/last_mode", 1 | SH_O_CREAT | SH_O_TRUNC, 0644, 0, 0);
+            if (f >= 0) { sc_real(4, f, (long)"BLACK", 5, 0, 0); sc_real(6, f, 0, 0, 0, 0); }
+            sh_s("launcher hidden\n"); continue;
+        }
         if (sh_evkind[k] == 4) { sh_udcup = sh_eva[k]; sh_s("usb gadget "); sh_s(sh_udcup ? "up\n" : "down\n"); continue; }
         if (sh_evkind[k] == 1) {
             unsigned *c = sh_eva[k] == 227 ? &sh_irq227 : &sh_irq232;
@@ -338,6 +344,10 @@ static void sh_start(void) {
             for (int i = 0; i < nv; i++) { while (*p == ' ') p++; while (*p >= '0' && *p <= '9') v[i] = v[i] * 10 + *p++ - '0'; }
             sh_evat[k] = sh_sec + (unsigned long)v[0];             /* (seconds from the start, as stop) */
             sh_evkind[k] = nv == 3 ? 1 : nv == 1 ? 3 : nv == 2 ? 4 : 2; sh_eva[k] = v[1]; sh_evb[k] = v[2]; sh_evc[k] = v[3];
+        }
+        else if (sh_eq(w, "launcherhides") && sh_nev < SH_EVS) {
+            int k = sh_nev++; unsigned long s = 0; while (*p >= '0' && *p <= '9') s = s * 10 + (unsigned long)(*p++ - '0');
+            sh_evat[k] = sh_sec + s; sh_evkind[k] = 5;
         }
         else if (sh_eq(w, "darwinmem") && sh_ndm < 8) {
             sh_dma[sh_ndm] = (unsigned)sh_hexv(&p); while (*p == ' ') p++;

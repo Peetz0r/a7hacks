@@ -36,7 +36,8 @@
  *    off), av-cam's kernel thread OLD is replaced by NEW (its /proc directory renamed), Darwin's charger setting and
  *    last step are as after a switch-on; "darwinbusy SECS": Darwin's (av-cam's) next answer from SECS on is busy (res
  *    0x88), as when another request is in flight; "udc SECS 0|1": the USB controller's line has its name (the UI's
- *    USB gadget up) or not, from SECS (from the start: it has);
+ *    USB gadget up) or not, from SECS (from the start: it has); "darwinmem ADDR VALUE" (hex): a word of Darwin's
+ *    memory, for its peeks (0xce) and pokes (0xcf); "darwincross N": the Nth peek of those gets another one's answer;
  *  - writes to memory (/dev/mem, /proc/<pid>/mem), kill, settimeofday and ioctls go to /test/log in order,
  *    file pages as their file and offset.
  * /test/shim.conf, written by run.py: "stop SECONDS", "lvflip", "file PATH BASE SIZE" (hex), then "page PATH PAGE PA" lines
@@ -191,6 +192,7 @@ static unsigned long sh_evat[SH_EVS]; static int sh_evkind[SH_EVS], sh_eva[SH_EV
 static unsigned sh_irq227, sh_irq232;
 static unsigned char sh_dreg[3] = {0xb8, 0x02, 0x28};      /* Darwin's charger register cache (4, 5, 6) after a switch-on */
 static unsigned sh_dlast = 0xffff;              /* Darwin's last step ("none yet") */
+static unsigned sh_dma[8], sh_dmv[8]; static int sh_ndm, sh_dcross;    /* Darwin's memory; the peek to get wrong */
 static int sh_dbusy;                            /* the next request gets "busy" */
 static int sh_udcup = 1;                        /* the USB gadget up: line 227 has its name */
 static unsigned long sh_ubase, sh_ulen = 0x10000, sh_upos;  /* the message pool (our own memory) */
@@ -255,6 +257,14 @@ static long sh_uipc(unsigned long cmd, const unsigned *a) {
             sh_dreg[2] = (sh_dreg[2] & 0xf8) | m[0x1e];
         }
         if ((code & 0xff) == 0xce && sh_rd32(m + 0x1c) == 0x20002838u) { m[0x11] = sh_dreg[0]; m[0x12] = sh_dreg[1]; m[0x13] = sh_dreg[2]; }
+        for (int i = 0; i < sh_ndm; i++) {
+            if (sh_rd32(m + 0x1c) != sh_dma[i]) continue;
+            if ((code & 0xff) == 0xcf) sh_dmv[i] = sh_rd32(m + 0x20);
+            if ((code & 0xff) == 0xce) {
+                unsigned v = sh_dcross && !--sh_dcross ? 0x03610361u : sh_dmv[i];
+                for (int b = 0; b < 4; b++) m[0x10 + b] = (unsigned char)(v >> 8 * b);
+            }
+        }
         sh_s(" -> "); sh_hex(m + 0x10, 4); sh_s("\n");
         return 0;
     }
@@ -329,6 +339,11 @@ static void sh_start(void) {
             sh_evat[k] = sh_sec + (unsigned long)v[0];             /* (seconds from the start, as stop) */
             sh_evkind[k] = nv == 3 ? 1 : nv == 1 ? 3 : nv == 2 ? 4 : 2; sh_eva[k] = v[1]; sh_evb[k] = v[2]; sh_evc[k] = v[3];
         }
+        else if (sh_eq(w, "darwinmem") && sh_ndm < 8) {
+            sh_dma[sh_ndm] = (unsigned)sh_hexv(&p); while (*p == ' ') p++;
+            sh_dmv[sh_ndm++] = (unsigned)sh_hexv(&p);
+        }
+        else if (sh_eq(w, "darwincross")) sh_dcross = (int)sh_hexv(&p);
         else if (sh_eq(w, "droppage") && ndrop < 4) {
             sh_word(&p, dropf[ndrop], sizeof dropf[0]);
             dropp[ndrop++] = (unsigned)sh_hexv(&p);

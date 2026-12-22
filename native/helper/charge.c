@@ -48,6 +48,12 @@
  * hardware monitor's, says nothing: tried again a second later). A cable already in when the loop starts is left as it is (its USB mode may
  * be a computer's, which a "0" would end) until it changes.
  *
+ * Just as often, while charging, it looks at Darwin's "battery empty" bit (unlatch). Darwin measures the battery once a
+ * second, and after 11 readings in a row under its limit (748, about 7.2 V) it reports 0% instead of what the
+ * battery's own chip says, until the next switch-on (or an AC adapter): Sony's camera never charges while on. So a
+ * battery that got that low stayed at 0% however full it was charged, and apps couldn't be installed (that takes more
+ * than 10%). The loop clears the bit once the voltage is EMPTYUP over the limit; under it again, Darwin sets it again.
+ *
  * Switching off and on (a suspend): the loop, frozen meanwhile, may see both, one or neither of UsbControl's changes
  * around it, so after a switch-on it tells the UI afresh from jack 1 as it is: "0", "1" and a probe (a computer then
  * gets USB mode again, as without us; Darwin, which forgets the charger setting at a switch-on, gets it at the probe's
@@ -100,6 +106,11 @@
 #define GADGETMS 10000u           /* the longest wait for it */
 #define UDCNAME "f_usb20hdc_udc"  /* the controller's line has its name while the gadget is up */
 #define CHECKMS 10000u            /* Darwin's charger setting read back this often while plugged in */
+#define DBATT 0x20003c90u         /* Darwin's battery state: +3 the battery in use (low 4 bits), +0x1a the "empty" limit,
+                                   * +0x1c and +0x1e the last two readings (10-bit ADC, the load made up for), +0x26 the
+                                   * "empty" bits (bit 0 battery 1), +0x24 and +0x27 other values in the same word */
+#define EMPTYBIT 0x00010000u      /* battery 1's, in the word at +0x24 */
+#define EMPTYUP 20                /* readings this far over the limit (about 0.2 V): not empty (any more) */
 
 #define CWLOG CWSTATUS ".log"
 
@@ -182,6 +193,46 @@ static int chgis(u32 ma) {
     return (r[1] & 7) == w[0] && (r[2] & 0x0f) == (w[1] & 0x0f);
 }
 
+/* Darwin's word at A, twice the same: a peek at the same moment as another process's (the hardware monitor's) can get
+ * the other one's answer. 1 if done */
+static int dsame(u32 a, u32 *v) {
+    u32 w = 0;
+    int have = 0;
+    for (int i = 0; i < 6; i++) {
+        if (i) nap(20);
+        if (!dpeek(a, v)) { have = 0; continue; }
+        if (have && *v == w) return 1;
+        w = *v; have = 1;
+    }
+    return 0;
+}
+static int emptyword(u32 *w) {                        /* the word with the "empty" bits, if it looks like it */
+    return dsame(DBATT + 0x24, w) && (*w & 0xffff) < 0x400 && (*w >> 16 & 0xff) < 8 && *w >> 24 < 8;
+}
+/* Darwin's "battery empty" bit cleared, when the voltage says otherwise (see the top) */
+static void unlatch(void) {
+    static int waiting;                               /* said that it is set but the voltage still low */
+    u32 w, use, lim, v;
+    if (!emptyword(&w)) return;                       /* not known: next time */
+    if (!(w & EMPTYBIT)) { waiting = 0; return; }
+    if (!dsame(DBATT, &use) || (use >> 24 & 15) != 1) return;       /* the readings are battery 1's */
+    if (!dsame(DBATT + 0x18, &lim) || !dsame(DBATT + 0x1c, &v)) return;
+    u32 l = lim >> 16, v0 = v & 0xffff, v1 = v >> 16;
+    if (l < 600 || l > 900 || v0 > 0x3ff || v1 > 0x3ff) return;
+    if (v0 < l + EMPTYUP || v1 < l + EMPTYUP) {
+        if (!waiting) cwlog("Darwin says battery empty: %u, limit %u, left", v0, l);
+        waiting = 1;
+        return;
+    }
+    if (!emptyword(&w) || !(w & EMPTYBIT)) return;    /* as it is now, for the other values in it */
+    u8 p[8];
+    wr32(p, DBATT + 0x24); wr32(p + 4, w & ~EMPTYBIT);
+    int r = udarwin(0x00cf, p, 8, 0);
+    int ok = emptyword(&w) && !(w & EMPTYBIT);
+    cwlog("Darwin's battery empty bit cleared (%u, limit %u): res %d, %s", v0, l, r, ok ? "done" : "not seen: again later");
+    waiting = 0;
+}
+
 /* interrupt NAME's ("227:") count, from /proc/interrupts (0 while it can't be read) */
 static int named;                 /* whether the last line irqcount found had UDCNAME on it */
 static u32 irqcount(const char *name) {
@@ -262,7 +313,7 @@ int chargeloop(void) {
     st = j ? WAIT : IDLE;
     cwlog("start: jack 1 = %u, VBUS count %u", j, irqcount(IRQ_VBUS));
     cwstatus(st == WAIT ? "on wait" : "on idle");
-    u32 i0 = 0, t0 = 0, t1 = 0, tchk = 0, tsw = msclock(1), ma = 0, vb = irqcount(IRQ_VBUS), tav = msclock(1);
+    u32 i0 = 0, t0 = 0, t1 = 0, tchk = 0, tbat = 0, tsw = msclock(1), ma = 0, vb = irqcount(IRQ_VBUS), tav = msclock(1);
     int hits = 0;                                     /* windows with controller interrupts, while idle */
     int keep = 0;                                     /* the port before UsbControl's own 1 -> 0 (HOST, CHARGER; 0 unknown) */
     int av = avfind(), seen = av != 0;                /* av-cam's thread now, and whether there has been one */
@@ -387,6 +438,10 @@ int chargeloop(void) {
                 cwlog("Darwin's charger setting not read (res %d): again in 1 s", -is);
                 tchk = now - CHECKMS + 1000;
             }
+        }
+        if ((st == HOST || st == CHARGER || st == SERVICE || st == UNKNOWN) && ma && now - tbat >= CHECKMS) {
+            tbat = now;
+            unlatch();
         }
         u8 g = 0;                                     /* still ours (an old loop's stop may come late, say) */
         if ((ucstate() != 1 || pmio(obj + O_GATE, &g, 1, 0) || g != 1) && ucput(1)) { cwstatus("error patch gone"); return 2; }

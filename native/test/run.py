@@ -166,6 +166,10 @@ def suspend(at, dur, k=1):
     return "suspend %d %d {kliro} {kliro%d}\n" % (at, dur, k)
 def cw(shim):
     return {"/android/dev/a7hacks.on": "charge=1400,500\n", "shim": shim}
+def battery(flags, v, use=1):
+    """Darwin's battery state (as read on the camera 2026-12-22: limit 748), the word with the "empty" bits FLAGS"""
+    return "".join("darwinmem %x %x\n" % w for w in ((0x20003c90, 0x60000300 | use << 24), (0x20003ca8, 748 << 16 | 732),
+                                                      (0x20003cac, v << 16 | v), (0x20003cb4, flags)))
 PLUG_COMPUTER = jack(2, 1) + irq(2, 232) + irq(3, 227, 300)        # in the computer state from ~4 s
 PLUG_CHARGER = jack(2, 1) + irq(2, 232)                             # in the charger state from ~4 s
 SERVICE_BUSY = "".join(irq(t, 227, 2) for t in range(1, 9))         # an idle camsh session: 2 interrupts every 2 s
@@ -216,6 +220,13 @@ CHARGE = [
     ("charge-no-gadget", ["--charge-loop"], cw("udc 0 0\n" + jack(2, 1) + irq(2, 232)), 15),
     # Darwin busy (the monitor's peek in flight) when the loop checks the charger setting: nothing sent, again 1 s later
     ("charge-darwin-busy", ["--charge-loop"], cw(PLUG_CHARGER + "darwinbusy 13\n"), 17),
+    # Darwin's "battery empty" bit: cleared when the voltage is well over the limit (also when a peek gets another
+    # one's answer), left when it isn't, when battery 2 is in use, and when it isn't set
+    ("charge-empty", ["--charge-loop"], cw(PLUG_CHARGER + battery(0x278 | 1 << 16, 800)), 17),
+    ("charge-empty-crossed", ["--charge-loop"], cw(PLUG_CHARGER + battery(0x278 | 1 << 16, 800) + "darwincross 1\n"), 17),
+    ("charge-empty-low", ["--charge-loop"], cw(PLUG_CHARGER + battery(0x278 | 1 << 16, 767)), 17),
+    ("charge-empty-battery2", ["--charge-loop"], cw(PLUG_CHARGER + battery(0x278 | 1 << 16, 800, 2)), 17),
+    ("charge-not-empty", ["--charge-loop"], cw(PLUG_CHARGER + battery(0x278, 800)), 17),
 ]
 
 def avthread(root):

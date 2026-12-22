@@ -367,6 +367,33 @@ static int regread(const char *s, const char *l) {
     return 0;
 }
 
+/* --adc-read [unit [channel]]: the SoC's ADC results (decimal both; no unit = units 0 and 1, no channel = all 12).
+ * Kernel arch/arm/mach-cxd90014/adc.c: unit base 0xf2406000 + 0x1000 * unit, mode at +8 (0 = off), result of
+ * channel c at +0x14 + 4 * c, 10 bits. The units convert continuously, so reading a result is all it takes. Read
+ * only, like --reg-read: one page mapped uncached per unit, 16-bit reads. Prints "unit channel value" per channel,
+ * or "unit off" for a unit that isn't running. Known lines: unit 0 ch3 AS_TEMPERATURE, ch8 AD_JACK_IN (Multi
+ * terminal; Loader3 boots into adjust mode at 309..437); unit 1 ch2/ch3 mode dial, ch9 CHARGE_MOTOR_TEMP, ch11
+ * IMAGER_TEMP1. */
+#define ADC_UNITS 3
+#define ADC_CHANNELS 12
+static int adcread(int argc, char **argv) {
+    u32 u0 = 0, u1 = 1, c0 = 0, c1 = ADC_CHANNELS - 1;
+    if (argc >= 3) { if (!dec(argv[2], &u0) || u0 >= ADC_UNITS) { out("error usage"); return 1; } u1 = u0; }
+    if (argc >= 4) { if (!dec(argv[3], &c0) || c0 >= ADC_CHANNELS) { out("error usage"); return 1; } c1 = c0; }
+    int f = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
+    if (f < 0) { out("error open /dev/mem"); return 2; }
+    for (u32 u = u0; u <= u1; u++) {
+        long m = sc6(SYS_MMAP2, 0, 0x1000, 1 /* PROT_READ */, 1 /* MAP_SHARED */, f, (long)((0xf2406000u + 0x1000u * u) >> 12));
+        if ((unsigned long)m >= 0xfffff000ul) { sc(SYS_CLOSE, f, 0, 0, 0, 0); out("error mmap"); return 2; }
+        const volatile u16 *r = (const volatile u16 *)m;
+        if (!r[8 / 2]) { sayn(u); say(" off\n"); }
+        else for (u32 c = c0; c <= c1; c++) { sayn(u); say(" "); sayn(c); say(" "); sayn(r[(0x14 + 4 * c) / 2] & 0x3ffu); say("\n"); }
+        sc(SYS_MUNMAP, m, 0x1000, 0, 0, 0);
+    }
+    sc(SYS_CLOSE, f, 0, 0, 0, 0);
+    return 0;
+}
+
 /* --off-watch path seconds: a log of what changes around a switch-off (which suspends the camera to RAM, so the
  * log in /android/dev survives it), for the shutdown screen. Every 20 ms: both OSD buffers (every 8th row: a hash and
  * how many pixels aren't fully transparent), whether the live view runs, the UI's process state, the GPIO and
@@ -1284,6 +1311,7 @@ static const char rusage[] =
     "                                                --all: and the driver memory it has mapped, RAM pages only)\n"
     "  liba7research.so --memory-changes start len [ms]  which 64 KB blocks of physical memory change (read only)\n"
     "  liba7research.so --reg-read addr n            n 32-bit hardware registers from addr on (read only)\n"
+    "  liba7research.so --adc-read [unit [channel]]  SoC ADC values, decimal (default units 0+1, all channels; read only)\n"
     "  liba7research.so --mem-find hex start len     where a byte string is in physical RAM (read only)\n"
     "  liba7research.so --off-watch path seconds     log what changes around a switch-off (read only)\n"
     "  liba7research.so --off-timing path seconds    display vs power-off log line at a switch-off, ~1 ms (read only)\n"
@@ -1342,6 +1370,7 @@ static int rrun(int argc, char **argv) {
     if (eq(o, "--memory-dump") && (argc == 3 || (argc == 4 && eq(argv[3], "--all")))) return memdump(argv[2], argc == 4);
     if (eq(o, "--memory-changes") && (argc == 4 || argc == 5)) return memchanges(argv[2], argv[3], argc == 5 ? argv[4] : 0);
     if (argc == 4 && eq(o, "--reg-read")) return regread(argv[2], argv[3]);
+    if (argc >= 2 && argc <= 4 && eq(o, "--adc-read")) return adcread(argc, argv);
     if (argc == 4 && eq(o, "--off-watch")) return offwatch(argv[2], argv[3]);
     if (argc == 4 && eq(o, "--off-timing")) return offtiming(argv[2], argv[3]);
     if (argc == 2 && eq(o, "--gif-bench")) return gifbench();

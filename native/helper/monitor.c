@@ -278,7 +278,7 @@ static void sample(int round) {
 }
 
 /* ---- the rows ---- */
-#define MAXROWS 24
+#define MAXROWS 255
 struct row { const char *label; char value[80]; char help[400]; };
 static struct row rows[MAXROWS];
 static int nrows;

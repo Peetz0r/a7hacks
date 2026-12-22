@@ -20,6 +20,10 @@
  *   The ADC is ratiometric (1023 = the pull-up's supply), so R = Rpull * N / (1023 - N); the thermistors' types
  *   aren't known: 10k B3400 on the 4.7k lines, 47k B4000 on the 47k one fit what was measured (a few degrees off
  *   at most, we think).
+ * - the viewfinder's temperature: unit 1 channel 10 (EVF_TEMP), a line from the OLED panel itself, only while the
+ *   viewfinder is on. It carries the temperature (~700-715), and once a second, for ~4 frames, a reference (~600-615)
+ *   that drifts along with it: av-cam's own formula (at its offset 0x104f10) is (temperature - reference - 90) * 3100 /
+ *   1023 degrees C, so 3 degrees a count. Averages of a minute, looked at every 50 ms, give ~0.3 (evffeed).
  * - Darwin, the power microcontroller, which measures the battery: its RAM, peeked with adjust command 0xce (uipc.c):
  *   AN00 battery voltage at 0x20003c98 (100k/47k divider; Darwin's ADC is ratiometric to its 3.15 V supply, so
  *   3.15 V / 1024 = 3.076 mV a count), AN07 BATT_TEMP at 0x20002858 (8x averaged; 4.7k pull-up). The voltage
@@ -45,6 +49,7 @@
  * not the battery's; its zero follows the battery voltage). */
 #include <stdio.h>
 #include <signal.h>
+#include <string.h>
 #include <poll.h>
 #include <termios.h>
 #include <sys/wait.h>
@@ -125,6 +130,44 @@ static int adcread(int unit, int ch) {
     if (*(volatile u16 *)(u + 8) != 2) return -1;           /* that unit isn't running */
     return *(volatile u16 *)(u + 0x14 + 4 * ch) & 0x3ff;
 }
+
+/* ---- the viewfinder's temperature ----
+ * Each reading goes into the sums of its second, the last 60 seconds count. A reading below both levels: the viewfinder
+ * is off (the line then fades from ~400 to ~80 over a minute), all forgotten. A reference counts once the temperature
+ * is back after it, so that the line's way up or down at a switch can't pass for one. */
+#define EVFSECS 60
+#define EVFSETTLE 500                 /* ms after it comes on: not yet steady */
+#define EVFREFS 3                     /* reference readings before there is a temperature (a few seconds) */
+static struct { u32 sec, tsum, rsum; u16 tn, rn; } evfs[EVFSECS];
+static u32 evfsince, evfpsum, evfpn;  /* when it came on (0: off); the reference readings not counted yet */
+static void evffeed(int v, u32 ms) {
+    if (v < 560 || v > 760) {
+        memset(evfs, 0, sizeof evfs);
+        evfsince = evfpsum = evfpn = 0;
+        return;
+    }
+    if (!evfsince) evfsince = ms | 1;
+    if (ms - evfsince < EVFSETTLE) return;
+    if (v < 660) { evfpsum += (u32)v; evfpn++; return; }
+    if (v < 680) return;                                  /* between the two levels: neither */
+    u32 sec = ms / 1000;
+    int i = (int)(sec % EVFSECS);
+    if (evfs[i].sec != sec) { evfs[i].sec = sec; evfs[i].tsum = evfs[i].rsum = 0; evfs[i].tn = evfs[i].rn = 0; }
+    evfs[i].tsum += (u32)v; evfs[i].tn++;
+    evfs[i].rsum += evfpsum; evfs[i].rn = (u16)(evfs[i].rn + evfpn);
+    evfpsum = evfpn = 0;
+}
+/* the averages of the last minute: 1, or 0 when there are none (off, or only just on) */
+static int evfmean(u32 ms, double *temp, double *ref) {
+    u32 sec = ms / 1000, ts = 0, rs = 0, tn = 0, rn = 0;
+    for (int i = 0; i < EVFSECS; i++)
+        if (sec - evfs[i].sec < EVFSECS) { ts += evfs[i].tsum; tn += evfs[i].tn; rs += evfs[i].rsum; rn += evfs[i].rn; }
+    if (!tn || rn < EVFREFS) return 0;
+    *temp = (double)ts / tn; *ref = (double)rs / rn;
+    return 1;
+}
+static double evfdegrees(double temp, double ref) { return (temp - ref - 90) * 3100 / 1023; }
+static void evftick(void) { evffeed(adcread(1, 10), msclock(1)); }
 
 /* the battery level from Android's BatteryService ("level: 83" in dumpsys battery), or -1 */
 static int batterylevel(void) {
@@ -386,6 +429,13 @@ static void build(void) {
     temp("Shutter motor driver", "CHARGE_MOTOR_TEMP\n\nA thermistor motor driver for the shutter winding mechanism.", hw.a[1], 4700, 10000, 3400);
     temp("Image stabilisation", "AS_TEMPERATURE\n\nA thermistor on the image stabilisation unit.", hw.a[2], 47000, 47000, 4000);
     temp("Battery bay", "BATT_TEMP\n\nA thermistor on the flatcable assembly near the top place, read via the PMIC.", hw.bt, 4700, 10000, 3400);
+    r = add("Viewfinder OLED", "EVF_TEMP\n\nA sensor inside the OLED panel, averaged over a minute. Only works while the viewfinder is on.");
+    double et, er;
+    if (evfmean(msclock(1), &et, &er)) {
+        double t = evfdegrees(et, er);
+        snprintf(r->value, sizeof r->value, "%d \xc2\xb0" "C", (int)(t < 0 ? t - 0.5 : t + 0.5));
+        more(r, "\n\nRaw: %lld, reference %lld", (long long)(et + 0.5), (long long)(er + 0.5));
+    } else snprintf(r->value, sizeof r->value, "%s", dash);
     gap();
 
     r = add("Battery level", "The battery charge as the stock firmware computes it.");
@@ -668,7 +718,9 @@ int hwmonitor(void) {
             if (t) emit(H - 1, H - 1);          /* ...and the EV bar */
             u32 spent;
             while ((spent = msclock(1) - t0) < 100 && !quit) {
-                int k = keys ? key((int)(100 - spent)) : (nap(100 - spent), 0);
+                u32 left = 100 - spent < 50 ? 100 - spent : 50;     /* every 50 ms: evftick */
+                int k = keys ? key((int)left) : (nap(left), 0);
+                evftick();
                 if (k == 'q') quit = 1;
                 else if (k) {                       /* the selection moved: the rows in view, the screen again */
                     sel = nextrow(sel, k == 'u' ? -1 : 1);
@@ -710,6 +762,7 @@ int hwloop(void) {
         fbuf[k] = 0;
         statusto(HWSTATUS, HWSTATUS ".t", fbuf);
         for (u32 t = 1; t <= 20 && !stopping(); t++) {
+            evftick();
             int e = evbar();
             if (e != laste) { char b[12]; snprintf(b, sizeof b, "%d", e); statusto(HWSTATUS ".ev", HWSTATUS ".evt", b); laste = e; }
             u32 spent = msclock(1) - t0;

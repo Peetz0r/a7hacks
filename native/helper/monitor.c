@@ -687,7 +687,7 @@ int hwmonitor(void) {
 
 /* ---- the app's loop ---- */
 static char fbuf[MAXROWS * 520];
-/* the rows to HWSTATUS once a second; the EV bar (evbar, a number) to HWSTATUS.ev every 100 ms when it changed */
+/* the rows to HWSTATUS once a second; the EV bar (evbar, a number) to HWSTATUS.ev every 50 ms when it changed */
 int hwloop(void) {
     hold(1);
     begin(0);
@@ -709,11 +709,11 @@ int hwloop(void) {
         }
         fbuf[k] = 0;
         statusto(HWSTATUS, HWSTATUS ".t", fbuf);
-        for (u32 t = 1; t <= 10 && !stopping(); t++) {
+        for (u32 t = 1; t <= 20 && !stopping(); t++) {
             int e = evbar();
             if (e != laste) { char b[12]; snprintf(b, sizeof b, "%d", e); statusto(HWSTATUS ".ev", HWSTATUS ".evt", b); laste = e; }
             u32 spent = msclock(1) - t0;
-            if (spent < 100 * t) nap(100 * t - spent);
+            if (spent < 50 * t) nap(50 * t - spent);
         }
     }
     return 0;

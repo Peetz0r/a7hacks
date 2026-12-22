@@ -31,6 +31,7 @@ public class HwMonitor extends Activity {
     private static final String FOOTER = "MENU: back    WHEEL1: scroll";
     private static final String[] SHADES = {" ", "░", "▒", "▓", "█"};
     private static final long FRAME = 100;              // ms per step of the gradient
+    private static final long EVPOLL = 50;              // ms between looks at the EV bar's file (monitor.c's hwloop: as often)
     private static final long STALE = 3000;             // ms: the loop's file older than this: start it again
 
     private TextScreen screen;
@@ -46,9 +47,25 @@ public class HwMonitor extends Activity {
             if (!resumed) return;
             topRow(SystemClock.uptimeMillis() / FRAME);
             screen.topChanged();
+            handler.postDelayed(this, FRAME);
+        }
+    };
+    private boolean drawPending;
+    private final Runnable redraw = new Runnable() {
+        public void run() { drawPending = false; draw(); }
+    };
+    /** draw() after the events already waiting: a quick turn of the wheel gives many steps, one draw() for them all
+     *  (one each took longer than the steps came, and they piled up for seconds) */
+    private void drawSoon() {
+        if (!drawPending) { drawPending = true; handler.post(redraw); }
+    }
+
+    private final Runnable dial = new Runnable() {      // the EV bar: the loop's file every EVPOLL ms (a small read)
+        public void run() {
+            if (!resumed) return;
             int e = readEv();
             if (e != ev) { ev = e; evRow(); screen.done(); }
-            handler.postDelayed(this, FRAME);
+            handler.postDelayed(this, EVPOLL);
         }
     };
     private final Runnable refresh = new Runnable() {
@@ -78,6 +95,7 @@ public class HwMonitor extends Activity {
         loop(true);
         refresh.run();
         animate.run();
+        dial.run();
     }
 
     @Override
@@ -85,6 +103,7 @@ public class HwMonitor extends Activity {
         resumed = false;
         handler.removeCallbacks(refresh);
         handler.removeCallbacks(animate);
+        handler.removeCallbacks(dial);
         loop(false);
         super.onPause();
     }
@@ -183,7 +202,7 @@ public class HwMonitor extends Activity {
         if (w != 0 || dir != 0) {               // clockwise is down, as in the settings
             if (dir != 0 && e.getAction() == KeyEvent.ACTION_DOWN) {
                 sel = next(sel, dir);
-                draw();
+                drawSoon();
             }
             return true;
         }

@@ -7,13 +7,16 @@ import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.view.View;
 
+import java.util.HashMap;
+
 /**
  * An 80x25 text screen, as a PC's text mode: each cell a character, a foreground and a background colour, drawn in
  * Fira Mono (its box drawing characters join up when the cells are as high as two widths: 1.2 em, from the font's
  * line height). On the camera's 640x480 a cell is 8 x 19.2 pixels, so the font is drawn 1.2 times as high as it is
  * wide, as VGA's 9x16 cells were on a 4:3 screen. Row 0 is drawn on every frame (it is animated); rows 1 to 24 come
- * from a picture made again only when they change (set() then done()). A cell holds a Unicode code point (also past
- * U+FFFF); U+00A0 is an empty cell, as a space.
+ * from a picture in which only the cells that changed are drawn again (put() then done()), and every cell is a
+ * copy of a small picture made once (cell()): the camera draws apps in software, and its drawText is slow. A cell
+ * holds a Unicode code point (also past U+FFFF); U+00A0 is an empty cell, as a space.
  */
 final class TextScreen extends View {
     static final int W = 80, H = 25;
@@ -27,7 +30,11 @@ final class TextScreen extends View {
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private final Paint fill = new Paint();
     private Bitmap body;
-    private boolean bodyDirty = true;
+    private final HashMap<Long, Bitmap> cells = new HashMap<Long, Bitmap>();     // cell(): the pictures made so far
+    private final HashMap<Integer, Integer> colours = new HashMap<Integer, Integer>();
+    private final boolean[] dirty = new boolean[H];    // rows 1-24 to draw again into BODY: columns from0 .. to0-1
+    private final int[] from0 = new int[H], to0 = new int[H];
+    private final int[][] shownCh = new int[H][W], shownFg = new int[H][W], shownBg = new int[H][W];   // as of done()
     private float cw, chh, size, sy, base, lineDx, lineDy;
 
     TextScreen(Context c, Typeface face) {
@@ -43,11 +50,29 @@ final class TextScreen extends View {
             if (x < 0) continue;
             ch[row][x] = s.codePointAt(i); fg[row][x] = f; bg[row][x] = b;
         }
-        if (row > 0) bodyDirty = true;
     }
 
-    /** rows 1-24 changed: drawn anew */
-    void done() { bodyDirty = true; invalidate(); }
+    /** rows 1-24 changed: those that differ from what BODY shows are drawn anew (a caller may clear the screen and
+     *  write it all again: only the result counts) */
+    void done() {
+        int a = H, z = 0;
+        for (int r = 1; r < H; r++) {
+            int x0 = W, x1 = -1;
+            for (int x = 0; x < W; x++) {
+                if (ch[r][x] == shownCh[r][x] && fg[r][x] == shownFg[r][x] && bg[r][x] == shownBg[r][x]) continue;
+                shownCh[r][x] = ch[r][x]; shownFg[r][x] = fg[r][x]; shownBg[r][x] = bg[r][x];
+                if (x0 == W) x0 = x;
+                x1 = x;
+            }
+            if (x1 < 0) continue;
+            x1++;
+            if (dirty[r]) { x0 = Math.min(x0, from0[r]); x1 = Math.max(x1, to0[r]); }
+            dirty[r] = true; from0[r] = x0; to0[r] = x1;
+            a = Math.min(a, r); z = r;
+        }
+        if (body == null) invalidate();
+        else if (a <= z) invalidate(0, (int) (a * chh), getWidth(), (int) Math.ceil((z + 1) * chh));
+    }
 
     /** row 0 changed: only it is drawn again */
     void topChanged() { invalidate(0, 0, getWidth(), (int) Math.ceil(chh)); }
@@ -66,44 +91,68 @@ final class TextScreen extends View {
         lineDx = Math.round(x) - x;
         lineDy = (Math.round(y) - y) / sy;
         body = null;
-        bodyDirty = true;
+        cells.clear();
     }
 
     @Override
     protected void onDraw(Canvas c) {
         if (cw <= 0) return;
-        if (bodyDirty || body == null) {
-            if (body == null) body = Bitmap.createBitmap(getWidth(), getHeight(), Bitmap.Config.ARGB_8888);
-            Canvas bc = new Canvas(body);
-            bc.drawColor(BLUE);
-            for (int r = 1; r < H; r++) row(bc, r);
-            bodyDirty = false;
+        if (body == null) {
+            body = Bitmap.createBitmap(getWidth(), getHeight(), Bitmap.Config.ARGB_8888);
+            body.eraseColor(BLUE);
+            for (int r = 1; r < H; r++) { dirty[r] = true; from0[r] = 0; to0[r] = W; }
+        }
+        Canvas bc = null;
+        for (int r = 1; r < H; r++) {
+            if (!dirty[r]) continue;
+            if (bc == null) bc = new Canvas(body);
+            row(bc, r, from0[r], to0[r]);
+            dirty[r] = false;
         }
         c.drawBitmap(body, 0, 0, null);
-        row(c, 0);
+        row(c, 0, 0, W);
     }
 
-    private void row(Canvas c, int r) {
-        float y = r * chh;
-        c.save();
-        c.clipRect(0, y, getWidth(), y + chh);
-        for (int x = 0; x < W; ) {          // backgrounds, a run of one colour at a time
-            int b = bg[r][x], e = x + 1;
-            while (e < W && bg[r][e] == b) e++;
-            fill.setColor(b);
-            c.drawRect(x * cw, y, e * cw, y + chh, fill);
-            x = e;
+    /** row R's cells FROM .. TO-1 */
+    private void row(Canvas c, int r, int from, int to) {
+        for (int x = from; x < to; x++) {
+            float px = x * cw, py = r * chh;
+            c.drawBitmap(cell(ch[r][x], fg[r][x], bg[r][x], px, py), (float) Math.floor(px), (float) Math.floor(py), null);
         }
-        c.translate(0, y);
-        c.scale(1, sy);
-        for (int x = 0; x < W; x++) {
-            int k = ch[r][x];
-            if (k == ' ' || k == 0xA0) continue;
-            text.setColor(fg[r][x]);
+    }
+
+    /** a cell's picture: character K in F on B, for a cell whose corner is at PX, PY (its whole pixels are where the
+     *  picture goes; the fractions, in 64ths, are part of the key: a row starts every 19.2 pixels). Made once: drawText
+     *  takes the camera about half a millisecond a call (Android 4.1 lays out and shapes every one), a picture is a
+     *  copy. The background covers the cell; the pixels outside it are transparent (the neighbours' own). */
+    private Bitmap cell(int k, int f, int b, float px, float py) {
+        if (k == ' ' || k == 0xA0) { k = ' '; f = 0; }
+        int xf = Math.round((px - (float) Math.floor(px)) * 64), yf = Math.round((py - (float) Math.floor(py)) * 64);
+        long key = ((((long) k * 65 + yf) * 65 + xf) * 256 + colour(f)) * 256 + colour(b);
+        Bitmap bm = cells.get(key);
+        if (bm != null) return bm;
+        float ox = xf / 64f, oy = yf / 64f;
+        bm = Bitmap.createBitmap((int) Math.ceil(ox + cw), (int) Math.ceil(oy + chh), Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bm);
+        c.clipRect(ox, oy, ox + cw, oy + chh);
+        fill.setColor(b);
+        c.drawRect(ox, oy, ox + cw, oy + chh, fill);
+        if (k != ' ') {
+            c.translate(ox, oy);
+            c.scale(1, sy);
+            text.setColor(f);
             boolean line = k >= 0x2500 && k <= 0x257F;
             char[] one = Character.toChars(k);
-            c.drawText(one, 0, one.length, x * cw + (line ? lineDx : 0), base + (line ? lineDy : 0), text);
+            c.drawText(one, 0, one.length, line ? lineDx : 0, base + (line ? lineDy : 0), text);
         }
-        c.restore();
+        cells.put(key, bm);
+        return bm;
+    }
+
+    /** a small number for colour C (the cells' key) */
+    private int colour(int c) {
+        Integer i = colours.get(c);
+        if (i == null) { i = colours.size() & 0xff; colours.put(c, i); }
+        return i;
     }
 }

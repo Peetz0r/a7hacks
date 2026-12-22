@@ -109,6 +109,7 @@ def ush(b, cmd, timeout=60):
 def serve_updater():
     sys.path.insert(0, pmca_path())
     from pmca.commands.usb import updaterShellCommand
+    only_newest()
     from pmca.platform.backend.usb import UsbPlatformBackend
 
     def run(device):
@@ -156,19 +157,37 @@ MODES = {'07e1': 'mass storage', '0336': 'service', '06a8': 'app install'}
 WAIT = 60                                    # how long a command waits for a session (s)
 
 
+SYSFS = '/sys/bus/usb/devices'
+
+
 def sony_usb():
     """the Sony device on USB, from sysfs: (product id, 'bus-devnum'; a new number after every replug or mode
-    switch), or None without one"""
-    for d in sorted(os.listdir('/sys/bus/usb/devices')):
-        f = os.path.join('/sys/bus/usb/devices', d)
+    switch), or None without one. A VM can keep dead entries of the camera (an unplug it missed) or get one the
+    kernel can't configure: so the newest one with a configuration (by connection time: device
+    numbers start again after 127)"""
+    best = None
+    for d in os.listdir(SYSFS):
+        r = lambda n: open(os.path.join(SYSFS, d, n)).read().strip()
         try:
-            if open(os.path.join(f, 'idVendor')).read().strip() != '054c':
+            if r('idVendor') != '054c' or not r('bConfigurationValue'):
                 continue
-            r = lambda n: open(os.path.join(f, n)).read().strip()
-            return r('idProduct'), '%s-%s' % (r('busnum'), r('devnum'))
-        except OSError:
+            age = int(r('power/connected_duration'))
+            if best is None or age < best[0]:
+                best = age, r('idProduct'), '%s-%s' % (r('busnum'), r('devnum'))
+        except (OSError, ValueError):
             continue
-    return None
+    return best and best[1:]
+
+
+def only_newest():
+    """make pmca see only the device sony_usb() picks: it takes the first one it finds, dead or not"""
+    import usb.core
+    real = usb.core.find
+    def find(find_all=False, **k):
+        dev = sony_usb()
+        r = [d for d in real(find_all=True, **k) if dev and '%d-%d' % (d.bus, d.address) == dev[1]]
+        return iter(r) if find_all else (r[0] if r else None)
+    usb.core.find = find
 
 
 class Lost(Exception):
@@ -180,6 +199,7 @@ def serve():
     from pmca.commands.usb import senserShellCommand
     from pmca.platform.backend.senser import SenserPlatformBackend
     from pmca.usb.sony import SonySenserAuthDevice
+    only_newest()
     end = {'how': None}                          # quit's option: None or '--no-stop'
 
     def log(msg):

@@ -277,6 +277,27 @@ static void sample(int round) {
     for (char *p = hw.sh; *p; p++) if (*p == '\n') *p = 0;
 }
 
+/* ---- the EV dial (an easter egg: a bar along the bottom line) ----
+ * The exposure compensation dial is a real potentiometer over two ADC lines (u1.7 and u1.8; KEY_AD_4/5), with
+ * mechanical detents but every position in between readable. Below 0 u1.7 stays at ~982 and u1.8 rises from 0
+ * (-3.0) to 982 (0.0); above 0 the other way round. The values at the detents, 1/3 EV apart (Peter's, measured):
+ * about 1024/9 a step, except the last one, as neither line tops out at full scale. */
+static const short evsteps[10] = {0, 116, 232, 346, 458, 570, 682, 792, 904, 982};
+#define EVHALF 40                                     /* cells each side of the middle: 3 EV */
+/* where the bar ends, in eighths of a cell from the middle: -8*EVHALF (-3 EV) to 8*EVHALF (+3 EV), 0 at 0.0 EV;
+ * towards 0 (part of an eighth draws nothing), 0 without the ADC */
+static int evbar(void) {
+    int a = adcread(1, 7), b = adcread(1, 8);
+    if (a < 0 || b < 0) return 0;
+    int neg = b < a, v = neg ? b : a;                 /* the line that moves on this side */
+    int t = 9 * 256;                                  /* 1/256ths of a third of a stop from the end (+-3.0) */
+    if (v < evsteps[9] - 4)                           /* (a few counts of noise at 0.0: nothing) */
+        for (int i = 0; i < 9; i++)
+            if (v < evsteps[i + 1]) { t = i * 256 + (v - evsteps[i]) * 256 / (evsteps[i + 1] - evsteps[i]); break; }
+    int e = (9 * 256 - t) * 8 * EVHALF / (9 * 256);   /* from the middle: 9 thirds = EVHALF cells */
+    return neg ? -e : e;
+}
+
 /* ---- the rows ---- */
 #define MAXROWS 255
 struct row { const char *label; char value[80]; char help[400]; };
@@ -496,18 +517,32 @@ static int vcol(const char *label, const char *value) {
     return c < min ? min : c;
 }
 
+/* the bottom line: the EV dial's bar (evbar's E) from the middle, yellow; nothing (all blue) at 0.0 EV. Left of
+ * the middle a partial cell is a left block in blue on yellow (there are no right-aligned eighth blocks). As the
+ * app's HwMonitor.evRow. */
+static void evrow(int e) {
+    for (int c = 0; c < W; c++) { gch[H - 1][c] = ' '; gfg[H - 1][c] = WHITE; gbg[H - 1][c] = BLUE; }
+    int m = e < 0 ? -e : e, full = m / 8, part = m % 8;
+    for (int i = 0; i < full && i < EVHALF; i++) put(H - 1, e < 0 ? EVHALF - 1 - i : EVHALF + i, "\xe2\x96\x88", YELLOW, BLUE);
+    if (part && full < EVHALF) {
+        int c = e < 0 ? EVHALF - 1 - full : EVHALF + full;
+        gch[H - 1][c] = 0x2590u - (u32)(e < 0 ? 8 - part : part);     /* U+258F 1/8 .. U+2589 7/8, from the left */
+        gfg[H - 1][c] = (u8)(e < 0 ? BLUE : YELLOW); gbg[H - 1][c] = (u8)(e < 0 ? YELLOW : BLUE);
+    }
+}
+
 /* the frame, the rows from TOP (the selected one, SEL, on red; -1 none), the help panel with SEL's help (or HELP,
- * wrapped), the footer: as the app's screen (HwMonitor.draw) */
-#define VISIBLE 21                                    /* rows 2 to 22 */
+ * wrapped), the footer; the bottom line (the EV bar) is evrow's: as the app's screen (HwMonitor.draw) */
+#define VISIBLE 20                                    /* rows 2 to 21 */
 static void frame(int sel, int top, const char *help, const char *footer) {
     if (sel >= 0 && sel < nrows && rows[sel].label) help = rows[sel].help;
-    for (int r = 1; r < H; r++) for (int c = 0; c < W; c++) { gch[r][c] = ' '; gfg[r][c] = WHITE; gbg[r][c] = BLUE; }
+    for (int r = 1; r < H - 1; r++) for (int c = 0; c < W; c++) { gch[r][c] = ' '; gfg[r][c] = WHITE; gbg[r][c] = BLUE; }
     put(1, 0, "\xe2\x95\x94", WHITE, BLUE); hline(1, 1, 78, "\xe2\x95\x90"); put(1, 53, "\xe2\x95\xa4", WHITE, BLUE); put(1, 79, "\xe2\x95\x97", WHITE, BLUE);
-    for (int r = 2; r <= 22; r++) { put(r, 0, "\xe2\x95\x91", WHITE, BLUE); put(r, 53, "\xe2\x94\x82", WHITE, BLUE); put(r, 79, "\xe2\x95\x91", WHITE, BLUE); }
+    for (int r = 2; r <= 21; r++) { put(r, 0, "\xe2\x95\x91", WHITE, BLUE); put(r, 53, "\xe2\x94\x82", WHITE, BLUE); put(r, 79, "\xe2\x95\x91", WHITE, BLUE); }
     put(5, 53, "\xe2\x94\x9c", WHITE, BLUE); hline(5, 54, 78, "\xe2\x94\x80"); put(5, 79, "\xe2\x95\xa2", WHITE, BLUE);
-    put(23, 0, "\xe2\x95\x9a", WHITE, BLUE); hline(23, 1, 78, "\xe2\x95\x90"); put(23, 53, "\xe2\x95\xa7", WHITE, BLUE); put(23, 79, "\xe2\x95\x9d", WHITE, BLUE);
+    put(22, 0, "\xe2\x95\x9a", WHITE, BLUE); hline(22, 1, 78, "\xe2\x95\x90"); put(22, 53, "\xe2\x95\xa7", WHITE, BLUE); put(22, 79, "\xe2\x95\x9d", WHITE, BLUE);
     put(3, 54 + (25 - 9) / 2, "Help Item", WHITE, BLUE);
-    put(24, (W - ulen(footer)) / 2, footer, WHITE, BLUE);
+    put(23, (W - ulen(footer)) / 2, footer, WHITE, BLUE);
     for (int i = 0; i < VISIBLE && top + i < nrows; i++) {
         const struct row *rw = &rows[top + i];
         if (!rw->label) continue;
@@ -520,11 +555,11 @@ static void frame(int sel, int top, const char *help, const char *footer) {
     }
     if (top > 0) put(2, 50, "\xe2\x96\xb2", WHITE, BLUE);                    /* more above, more below */
     if (top + VISIBLE < nrows) put(1 + VISIBLE, 50, "\xe2\x96\xbc", WHITE, BLUE);
-    /* the help text, word by word, 21 wide from column 56, rows 7 to 22; a newline starts a new line (two: an empty
+    /* the help text, word by word, 21 wide from column 56, rows 7 to 21; a newline starts a new line (two: an empty
      * one between), a word longer than a line is broken with a hyphen */
     int cp[512], n = 0, row = 7, col = 0;
     for (const char *p = help; n < 512 && (cp[n] = u8next(&p)); n++) {}
-    for (int i = 0; i < n && row <= 22;) {
+    for (int i = 0; i < n && row <= 21;) {
         while (i < n && cp[i] == ' ') i++;
         if (i < n && cp[i] == '\n') { row++; col = 0; i++; continue; }
         int j = i; while (j < n && cp[j] != ' ' && cp[j] != '\n') j++;
@@ -532,13 +567,13 @@ static void frame(int sel, int top, const char *help, const char *footer) {
         if (!wl) break;
         if (col && col + 1 + wl > 21) { row++; col = 0; }
         else if (col) col++;
-        while (row <= 22 && wl > 21 - col) {          /* too long for the line: a piece, a hyphen */
+        while (row <= 21 && wl > 21 - col) {          /* too long for the line: a piece, a hyphen */
             int k = 21 - col - 1;
             for (int m = 0; m < k; m++) gch[row][56 + col + m] = (u32)cp[i + m];
             gch[row][56 + col + k] = '-';
             i += k; wl -= k; row++; col = 0;
         }
-        if (row > 22) break;
+        if (row > 21) break;
         for (int m = 0; m < wl; m++) gch[row][56 + col + m] = (u32)cp[i + m];
         col += wl; i += wl;
     }
@@ -619,6 +654,7 @@ int hwmonitor(void) {
     static const char help[] = "Temperatures, battery, CPU, memory and a few more, read once a second.";
     const char *footer = keys ? "UP/DOWN: scroll    Q: quit" : "Ctrl+C: quit";
     int sel = -1, top = 0, quit = 0;
+    evrow(evbar());
     for (int round = 0; !stopping() && !quit; round++) {
         sample(round);
         build();
@@ -627,7 +663,9 @@ int hwmonitor(void) {
         for (int t = 0; t < 10 && !stopping() && !quit; t++) {
             u32 t0 = msclock(1);
             toprow((int)(msclock(1) / 100));
-            emit(0, t == 0 ? H - 1 : 0);        /* the whole screen with new readings, else the top line */
+            evrow(evbar());
+            emit(0, t == 0 ? H - 1 : 0);        /* the whole screen with new readings, else the top line... */
+            if (t) emit(H - 1, H - 1);          /* ...and the EV bar */
             u32 spent;
             while ((spent = msclock(1) - t0) < 100 && !quit) {
                 int k = keys ? key((int)(100 - spent)) : (nap(100 - spent), 0);
@@ -637,7 +675,7 @@ int hwmonitor(void) {
                     if (sel < top) top = sel;
                     if (sel >= top + VISIBLE) top = sel - VISIBLE + 1;
                     frame(sel, top, help, footer);
-                    emit(1, H - 1);
+                    emit(1, H - 2);
                 }
             }
         }
@@ -649,9 +687,11 @@ int hwmonitor(void) {
 
 /* ---- the app's loop ---- */
 static char fbuf[MAXROWS * 520];
+/* the rows to HWSTATUS once a second; the EV bar (evbar, a number) to HWSTATUS.ev every 100 ms when it changed */
 int hwloop(void) {
     hold(1);
     begin(0);
+    int laste = 1 << 30;
     for (int round = 0; round < LOOP_ROUNDS && !stopping(); round++) {
         u32 t0 = msclock(1);
         sample(round);
@@ -669,8 +709,12 @@ int hwloop(void) {
         }
         fbuf[k] = 0;
         statusto(HWSTATUS, HWSTATUS ".t", fbuf);
-        u32 spent = msclock(1) - t0;
-        if (spent < 1000) nap(1000 - spent);
+        for (u32 t = 1; t <= 10 && !stopping(); t++) {
+            int e = evbar();
+            if (e != laste) { char b[12]; snprintf(b, sizeof b, "%d", e); statusto(HWSTATUS ".ev", HWSTATUS ".evt", b); laste = e; }
+            u32 spent = msclock(1) - t0;
+            if (spent < 100 * t) nap(100 * t - spent);
+        }
     }
     return 0;
 }

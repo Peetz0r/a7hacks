@@ -22,7 +22,9 @@ import java.util.List;
  * help text shows at the right. Nothing can be changed. Wheel 1 (or up and down) moves the highlight, MENU goes back.
  */
 public class HwMonitor extends Activity {
-    private static final int VISIBLE = 21;              // rows 2 to 22
+    private static final int VISIBLE = 20;              // rows 2 to 21
+    private static final int EVHALF = 40;               // the EV bar: cells each side of the middle (3 EV), as monitor.c
+    private static final File EV = new File(Starter.HW_STATUS.getPath() + ".ev");
     // the second year is the build's (BuildConfig.BUILT, "yyyy-MM-dd HH:mm:ss" UTC); the project started in 2026
     private static final String TITLE = "α7 hacks - Hardware monitor utility - Copyright © 2026-"
         + (BuildConfig.BUILT.matches("\\d{4}-.*") ? BuildConfig.BUILT.substring(0, 4) : "2026") + " Peetz0r";
@@ -35,7 +37,7 @@ public class HwMonitor extends Activity {
     private final Handler handler = new Handler();
     private boolean resumed;
     private List<String[]> rows = new ArrayList<String[]>();   // {label, value, help}; null: a gap
-    private int sel = -1, top;
+    private int sel = -1, top, ev;
     private long lastRead, lastStart;
     private Starter.Tool tool;
 
@@ -44,6 +46,8 @@ public class HwMonitor extends Activity {
             if (!resumed) return;
             topRow(SystemClock.uptimeMillis() / FRAME);
             screen.topChanged();
+            int e = readEv();
+            if (e != ev) { ev = e; evRow(); screen.done(); }
             handler.postDelayed(this, FRAME);
         }
     };
@@ -139,6 +143,32 @@ public class HwMonitor extends Activity {
         }
     }
 
+    /** the EV dial's bar from the loop's EV file (monitor.c's evbar: eighths of a cell from the middle), 0 without it */
+    private static int readEv() {
+        String t = read(EV);
+        if (t == null) return 0;
+        try {
+            return Math.max(-8 * EVHALF, Math.min(8 * EVHALF, Integer.parseInt(t.trim())));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    /** the bottom line: the EV dial's bar from the middle, yellow; all blue at 0.0 EV. Left of the middle a partial cell
+     *  is a left block in blue on yellow (there are no right-aligned eighth blocks). As monitor.c's evrow. */
+    private void evRow() {
+        final int B = TextScreen.BLUE, Y = TextScreen.YELLOW, row = TextScreen.H - 1;
+        screen.put(row, 0, rep(" ", TextScreen.W), TextScreen.WHITE, B);
+        int m = Math.abs(ev), full = m / 8, part = m % 8;
+        for (int i = 0; i < full && i < EVHALF; i++) screen.put(row, ev < 0 ? EVHALF - 1 - i : EVHALF + i, "\u2588", Y, B);
+        if (part != 0 && full < EVHALF) {
+            int c = ev < 0 ? EVHALF - 1 - full : EVHALF + full;
+            String k = new String(Character.toChars(0x2590 - (ev < 0 ? 8 - part : part)));   // U+258F 1/8 .. U+2589 7/8
+            if (ev < 0) screen.put(row, c, k, B, Y);
+            else screen.put(row, c, k, Y, B);
+        }
+    }
+
     /** the next row with an item from FROM in direction DIR, or FROM if there is none */
     private int next(int from, int dir) {
         for (int i = from + dir; i >= 0 && i < rows.size(); i += dir) if (rows.get(i) != null) return i;
@@ -191,16 +221,18 @@ public class HwMonitor extends Activity {
         return b.toString();
     }
 
-    /** rows 1-24: the frame, the rows (the selected one on red), the help panel, the footer; as monitor.c's frame */
+    /** rows 1-24: the frame, the rows (the selected one on red), the help panel, the footer, the EV bar; as monitor.c's
+     *  frame and evrow */
     private void draw() {
         final int Wh = TextScreen.WHITE, B = TextScreen.BLUE;
-        for (int r = 1; r < TextScreen.H; r++) screen.put(r, 0, rep(" ", TextScreen.W), Wh, B);
+        for (int r = 1; r < TextScreen.H - 1; r++) screen.put(r, 0, rep(" ", TextScreen.W), Wh, B);
         screen.put(1, 0, "╔" + rep("═", 52) + "╤" + rep("═", 25) + "╗", Wh, B);
-        for (int r = 2; r <= 22; r++) { screen.put(r, 0, "║", Wh, B); screen.put(r, 53, "│", Wh, B); screen.put(r, 79, "║", Wh, B); }
+        for (int r = 2; r <= 21; r++) { screen.put(r, 0, "║", Wh, B); screen.put(r, 53, "│", Wh, B); screen.put(r, 79, "║", Wh, B); }
         screen.put(5, 53, "├" + rep("─", 25) + "╢", Wh, B);
-        screen.put(23, 0, "╚" + rep("═", 52) + "╧" + rep("═", 25) + "╝", Wh, B);
+        screen.put(22, 0, "╚" + rep("═", 52) + "╧" + rep("═", 25) + "╝", Wh, B);
         screen.put(3, 54 + (25 - 9) / 2, "Help Item", Wh, B);
-        screen.put(24, (TextScreen.W - FOOTER.length()) / 2, FOOTER, Wh, B);
+        screen.put(23, (TextScreen.W - FOOTER.length()) / 2, FOOTER, Wh, B);
+        evRow();
 
         if (sel >= 0) {                         // the selected row in view
             if (sel < top) top = sel;
@@ -229,7 +261,7 @@ public class HwMonitor extends Activity {
         String help = sel >= 0 && sel < rows.size() && rows.get(sel) != null ? rows.get(sel)[2]
             : rows.isEmpty() ? "Starting the readings..." : "";
         List<String> lines = wrap(help, 21);
-        for (int i = 0; i < lines.size() && 7 + i <= 22; i++) screen.put(7 + i, 56, lines.get(i), Wh, B);
+        for (int i = 0; i < lines.size() && 7 + i <= 21; i++) screen.put(7 + i, 56, lines.get(i), Wh, B);
         screen.done();
     }
 

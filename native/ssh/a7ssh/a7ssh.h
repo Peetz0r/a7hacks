@@ -45,7 +45,7 @@
 #define LOG "/android/dev/a7hacks.sh.log"
 #define WORK "/android/dev/a7hacks.sh.d"          /* wpa_supplicant's configuration and control socket */
 #define HOSTKEY "/android/data/ssh/dropbear_ed25519_host_key"
-#define NETWORKS "/android/data/system/wpa_supplicant.conf"
+#define NETWORKS "/proc/1/root/android/data/system/wpa_supplicant.conf"   /* init's view: not mounted in ours (see letgo) */
 #define KMOD "/usr/kmod/"
 #define HOTPLUG "/proc/sys/kernel/hotplug"
 #define FWLOADER "/usr/bin/compat_firmware.sh"

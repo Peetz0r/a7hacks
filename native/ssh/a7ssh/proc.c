@@ -4,7 +4,9 @@
  * Everything runs in a mount namespace of its own: /etc there is a RAM copy with a root account (the camera's
  * /etc has no passwd, which Dropbear and sftp-server need) and root's authorized_keys, and /tmp_network (where
  * pump keeps its socket, as with Sony) is RAM too. Outside, nothing changes but the network itself, the host
- * name, the host key (/android/data/ssh, flash, made once) and the status file. */
+ * name, the host key (/android/data/ssh, flash, made once) and the status file.
+ *
+ * Sony's RAM disks (/android/data/data and /android/data/system) are not in it: see letgo(). */
 #include "a7ssh.h"
 
 /* ---- children ---- */
@@ -78,11 +80,26 @@ static const char profile[] =
     "}\n"
     "PS1='[\\[\\e[$(_bc)m\\]$(_bl)\\[\\e[0m\\]] \\[\\e[1;34m\\]\\w\\[\\e[0m\\] \\$ '\n"
     "[ -r /android/data/ssh/profile ] && . /android/data/ssh/profile\n";
+/* Our copies of Sony's two RAM disk mounts away. At every switch-off Sony unmounts ram8 and ram9, saves them to flash
+ * (bk1.bak, bk2.bak), writes the saved image back and mounts them again. A mount of ours keeps the file system alive
+ * through that: Sony's umount succeeds, but the kernel goes on with the old one and its stale caches, and the next save
+ * writes damaged files (packages.xml: the boot loop of 2026-12-06). So a program in a namespace of its own must never
+ * keep them. -1 if one is still there */
+static int letgo(void) {
+    static const char *const ram[] = {"/android/data/data", "/android/data/system", 0};
+    for (int i = 0; ram[i]; i++)
+        while (!umount2(ram[i], 0)) ;               /* until it is no mount point any more (EINVAL) */
+    char *m = readfile("/proc/self/mounts", 0);
+    int left = !m || strstr(m, "/dev/ram8 ") || strstr(m, "/dev/ram9 ");
+    free(m);
+    if (left) errno = EBUSY;
+    return left ? -1 : 0;
+}
 int namespace(void) {
     size_t nd = 0, nt = 0;
     char *dh = readfile("/etc/dhcpd.conf", &nd), *tp = readfile("/etc/toprc", &nt);
-    if (unshare(CLONE_NEWNS)) return -1;
-    mount(0, "/", 0, MS_REC | MS_PRIVATE, 0);
+    if (chdir("/") || unshare(CLONE_NEWNS)) return -1;
+    if (mount(0, "/", 0, MS_REC | MS_PRIVATE, 0) || letgo()) return -1;
     if (mount("tmpfs", "/etc", "tmpfs", MS_NOSUID | MS_NODEV, "mode=755,size=256k")) return -1;
     if (mount("tmpfs", "/tmp_network", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=256k")) return -1;
     mkdir("/tmp_network/run", 0755);

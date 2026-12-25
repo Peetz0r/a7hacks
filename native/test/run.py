@@ -302,6 +302,7 @@ CASES = [
     ("clock-test", ["--clock-test", "3"], {"/android/dev/a7hacks.on": "osd\n", "shim": "lvflip\n"}, 30),
     ("osd-probe", ["--osd-probe"], {}, 30),
     ("reg-read", ["--reg-read", "f3441200", "16"], {}, 10),
+    ("reg-log", ["--reg-log", "/android/dev/r.txt", "f3441200", "10", "2"], {"shim": "lvflip\n"}, 10),
     ("mem-find", ["--mem-find", "53746561647953", "83541000", "c80000"], {}, 30),
     ("ui-find", ["--ui-find", "53746561647953"], {}, 30),
     ("memory-changes", ["--memory-changes", "83dc0000", "100000", "500"], {}, 30),
@@ -326,7 +327,7 @@ def localprop(name):
 # ---- builds ----
 # the cases that use the research binary (liba7research.so, research.c) since it has one; before, the helper
 RESEARCH = {"label-find", "label-find-all", "android-font", "android-font-off", "pic-flash", "glyph-cache", "glyph-cache-list", "pic-census", "pic-bench",
-            "screenshot", "clock-test", "osd-probe", "reg-read", "mem-find", "ui-find", "memory-changes"}
+            "screenshot", "clock-test", "osd-probe", "reg-read", "reg-log", "mem-find", "ui-find", "memory-changes"}
 
 
 def build(src, out, work):

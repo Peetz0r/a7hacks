@@ -346,24 +346,36 @@ static int memfind(const char *h, const char *s0, const char *l0) {
     return 0;
 }
 
+/* the page with the registers S (address) .. N of them (L), as --reg-read says: 0 = refused, said why, *err to return */
+static const volatile u32 *regmap(const char *s, const char *l, u32 *ap, u32 *np, int *err) {
+    u32 a = 0, n = 0;
+    *err = 1;
+    for (const char *p = s; *p; p++) { int v = hexv(*p); if (v < 0) { out("error usage"); return 0; } a = a << 4 | (u32)v; }
+    for (const char *p = l; *p; p++) { int v = hexv(*p); if (v < 0) { out("error usage"); return 0; } n = n << 4 | (u32)v; }
+    if (!*s || !*l || !n || a & 3 || n > 1024) { out("error usage"); return 0; }
+    if (a < 0xf0000000u || (a & 0xfffu) + n * 4 > 0x1000u) { out("error not in one page of I/O space"); *err = 2; return 0; }
+    *err = 2;
+    int f = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
+    if (f < 0) { out("error open /dev/mem"); return 0; }
+    long m = sc6(SYS_MMAP2, 0, 0x1000, 1 /* PROT_READ */, 1 /* MAP_SHARED */, f, (long)(a >> 12));
+    sc(SYS_CLOSE, f, 0, 0, 0, 0);
+    if ((unsigned long)m >= 0xfffff000ul) { out("error mmap"); return 0; }
+    *ap = a; *np = n;
+    return (const volatile u32 *)(m + (a & 0xfffu));
+}
+static void regunmap(const volatile u32 *r) { sc(SYS_MUNMAP, (long)r & ~0xfffl, 0x1000, 0, 0, 0); }
+
 /* --reg-read addr n: n 32-bit hardware registers from addr on (hex both; for the display hardware's peaking and
  * zebra registers at 0xf3445100 / 0xf3446100, set by av-cam). Read only: /dev/mem opened read only, one page mapped
  * uncached (O_SYNC) and read, and only I/O space (0xf0000000 and up, never RAM) within that one page. /dev/mem's
  * read() refuses addresses above RAM ("Bad address"), hence the mapping. Prints "addr value" per register. */
 static int regread(const char *s, const char *l) {
-    u32 a = 0, n = 0;
-    for (const char *p = s; *p; p++) { int v = hexv(*p); if (v < 0) { out("error usage"); return 1; } a = a << 4 | (u32)v; }
-    for (const char *p = l; *p; p++) { int v = hexv(*p); if (v < 0) { out("error usage"); return 1; } n = n << 4 | (u32)v; }
-    if (!*s || !*l || !n || a & 3 || n > 1024) { out("error usage"); return 1; }
-    if (a < 0xf0000000u || (a & 0xfffu) + n * 4 > 0x1000u) { out("error not in one page of I/O space"); return 2; }
-    int f = sc(SYS_OPEN, (long)"/dev/mem", 0x101000 /* O_RDONLY | O_SYNC */, 0, 0, 0);
-    if (f < 0) { out("error open /dev/mem"); return 2; }
-    long m = sc6(SYS_MMAP2, 0, 0x1000, 1 /* PROT_READ */, 1 /* MAP_SHARED */, f, (long)(a >> 12));
-    sc(SYS_CLOSE, f, 0, 0, 0, 0);
-    if ((unsigned long)m >= 0xfffff000ul) { out("error mmap"); return 2; }
-    const volatile u32 *r = (const volatile u32 *)(m + (a & 0xfffu));
+    u32 a, n;
+    int e;
+    const volatile u32 *r = regmap(s, l, &a, &n, &e);
+    if (!r) return e;
     for (u32 i = 0; i < n; i++) { u32 v = r[i]; sayx(a + i * 4); say(" "); sayx(v); say("\n"); }
-    sc(SYS_MUNMAP, m, 0x1000, 0, 0, 0);
+    regunmap(r);
     return 0;
 }
 
@@ -394,6 +406,15 @@ static int adcread(int argc, char **argv) {
     return 0;
 }
 
+static u32 waitnext(u32 t0, u32 next) {              /* until next us after t0; returns the time (us after t0) */
+    u32 t;
+    while ((t = usnow() - t0) < next) {
+        if (next - t > 20000u) { long ts[2] = {0, (long)(next - t - 20000u) * 1000L}; sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0); }
+        else sc(158 /* sched_yield */, 0, 0, 0, 0, 0);
+    }
+    return t;
+}
+
 /* --adc-log path unit channel seconds [ms]: one ADC channel (as --adc-read; all decimal) every ms (default 5) for
  * seconds (at most 600), to path (/android/dev is RAM), one "us value" line a sample, us since the start ("off"
  * instead of a value while the unit isn't running). At the end, on stdout: how often each value was seen, lowest
@@ -419,11 +440,7 @@ static int adclog(int argc, char **argv) {
     int k = 0, bad = 0;
     u32 t0 = usnow(), n = 0, off = 0, prev = 0, gap = 0, end = s * 1000000u, step = ms * 1000u;
     for (u32 next = 0; next < end && !bad; next += step) {
-        u32 t;
-        while ((t = usnow() - t0) < next) {
-            if (next - t > 20000u) { long ts[2] = {0, (long)(next - t - 20000u) * 1000L}; sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0); }
-            else sc(158 /* sched_yield */, 0, 0, 0, 0, 0);
-        }
+        u32 t = waitnext(t0, next);
         int on = r[8 / 2] != 0;
         u32 v = r[(0x14 + 4 * c) / 2] & 0x3ffu;
         if (n && t - prev > gap) gap = t - prev;
@@ -443,6 +460,54 @@ static int adclog(int argc, char **argv) {
     for (u32 v = 0; v < 1024; v++) if (adcseen[v]) { sayn(v); say(" "); sayn(adcseen[v]); say("\n"); }
     if (off) { say("off "); sayn(off); say("\n"); }
     out("logged "); outn(n); out(" samples to "); out(argv[2]); out(", longest gap "); outn(gap); out(" us");
+    return 0;
+}
+
+/* --reg-log path addr n seconds [ms]: n hardware registers from addr on (hex both, limits as --reg-read), looked at
+ * every ms (default 5) for seconds (at most 600; decimal), to path (/android/dev is RAM): "us addr value" for each
+ * at the start and then for every change, us since the start (the clock stands still in a suspend). Changes that
+ * come and go between two looks are missed: see the longest gap, on stdout at the end. Read only; the waiting is
+ * --adc-log's (under 20 ms one core is busy all along).
+ * Made for the shown OSD buffer (f3441320 1): does Android flip it while the shutdown screen is up? */
+static int reglog(int argc, char **argv) {
+    static u32 was[1024];
+    u32 a, n, s, ms = 5;
+    int e;
+    if (!dec(argv[5], &s) || !s || s > 600 || (argc == 7 && (!dec(argv[6], &ms) || !ms || ms > 1000))) { out("error usage"); return 1; }
+    const volatile u32 *r = regmap(argv[3], argv[4], &a, &n, &e);
+    if (!r) return e;
+    int o = sc(SYS_OPEN, (long)argv[2], 01 | 0100 | 01000, 0644, 0, 0);
+    if (o < 0) { regunmap(r); out("error open output"); return 2; }
+    char b[4096], d[12];
+    int bad = 0;
+    u32 t0 = usnow(), looks = 0, changes = 0, prev = 0, gap = 0, end = s * 1000000u, step = ms * 1000u;
+    for (u32 next = 0; next < end && !bad; next += step) {
+        u32 t = waitnext(t0, next);
+        int k = 0;
+        if (looks && t - prev > gap) gap = t - prev;
+        prev = t;
+        for (u32 i = 0; i < n && !bad; i++) {
+            u32 v = r[i];
+            if (looks && v == was[i]) continue;
+            if (looks) changes++;
+            was[i] = v;
+            for (const char *p = dstr(t, d); *p; p++) b[k++] = *p;
+            b[k++] = ' ';
+            for (const char *p = xstr(a + i * 4, d); *p; p++) b[k++] = *p;
+            b[k++] = ' ';
+            for (const char *p = xstr(v, d); *p; p++) b[k++] = *p;
+            b[k++] = '\n';
+            if (k > (int)sizeof b - 32) { bad = sc(SYS_WRITE, o, (long)b, k, 0, 0) != k; k = 0; }
+        }
+        if (k && !bad) bad = sc(SYS_WRITE, o, (long)b, k, 0, 0) != k;   /* (at once: nothing lost if it is stopped) */
+        looks++;
+        while (next + step <= t) next += step;          /* held up: no burst of looks to catch up */
+    }
+    sc(SYS_CLOSE, o, 0, 0, 0, 0);
+    regunmap(r);
+    if (bad) { out("error write"); return 2; }
+    out("logged "); outn(changes); out(" changes in "); outn(looks); out(" looks to "); out(argv[2]);
+    out(", longest gap "); outn(gap); out(" us");
     return 0;
 }
 
@@ -1363,6 +1428,9 @@ static const char rusage[] =
     "                                                --all: and the driver memory it has mapped, RAM pages only)\n"
     "  liba7research.so --memory-changes start len [ms]  which 64 KB blocks of physical memory change (read only)\n"
     "  liba7research.so --reg-read addr n            n 32-bit hardware registers from addr on (read only)\n"
+    "  liba7research.so --reg-log path addr n secs [ms]\n"
+    "                                                those registers' changes to path, looked at every ms (default 5;\n"
+    "                                                read only)\n"
     "  liba7research.so --adc-read [unit [channel]]  SoC ADC values, decimal (default units 0+1, all channels; read only)\n"
     "  liba7research.so --adc-log path unit channel secs [ms]\n"
     "                                                one ADC channel every ms (default 5) to path, and how often each\n"
@@ -1425,6 +1493,7 @@ static int rrun(int argc, char **argv) {
     if (eq(o, "--memory-dump") && (argc == 3 || (argc == 4 && eq(argv[3], "--all")))) return memdump(argv[2], argc == 4);
     if (eq(o, "--memory-changes") && (argc == 4 || argc == 5)) return memchanges(argv[2], argv[3], argc == 5 ? argv[4] : 0);
     if (argc == 4 && eq(o, "--reg-read")) return regread(argv[2], argv[3]);
+    if ((argc == 6 || argc == 7) && eq(o, "--reg-log")) return reglog(argc, argv);
     if (argc >= 2 && argc <= 4 && eq(o, "--adc-read")) return adcread(argc, argv);
     if ((argc == 6 || argc == 7) && eq(o, "--adc-log")) return adclog(argc, argv);
     if (argc == 4 && eq(o, "--off-watch")) return offwatch(argv[2], argv[3]);

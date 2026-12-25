@@ -263,6 +263,28 @@ static void sdlog(u32 t, int due, int was, u32 dec_us, u32 show_us) {
     k = scat(b, k, " ms\n");
     sc(SYS_WRITE, sdlogf, (long)b, k, 0, 0);
 }
+/* after the hold: the display's layers (0xf3440144) T us after it began, and what that made us do */
+static void sdloglayers(u32 t, u32 v, const char *what) {
+    if (sdlogf < 0) return;
+    char b[80], x[12]; int k = scatn(b, 0, t / 1000); k = scat(b, k, " ms: layers "); k = scat(b, k, xstr(v, x));
+    k = scat(b, k, what); k = scat(b, k, "\n");
+    sc(SYS_WRITE, sdlogf, (long)b, k, 0, 0);
+}
+/* an app's frame painted over after the hold: was that buffer on screen before, and after */
+static void sdlogfix(u32 t, int before, int after, u32 us) {
+    if (sdlogf < 0) return;
+    char b[80]; int k = scatn(b, 0, t / 1000); k = scat(b, k, " ms: app's frame painted over, ");
+    k = scat(b, k, before ? "shown already" : after ? "shown meanwhile" : "hidden"); k = scat(b, k, ", in ");
+    k = scatn(b, k, us / 1000); k = scat(b, k, " ms\n");
+    sc(SYS_WRITE, sdlogf, (long)b, k, 0, 0);
+}
+static void sdlogpaused(const int *pid, int n, u32 us) {
+    if (sdlogf < 0) return;
+    char b[80]; int k = scat(b, 0, "app stopped:");
+    for (int i = 0; i < n; i++) { k = scat(b, k, " "); k = scatn(b, k, (u32)pid[i]); }
+    k = scat(b, k, " in "); k = scatn(b, k, us / 1000); k = scat(b, k, " ms\n");
+    sc(SYS_WRITE, sdlogf, (long)b, k, 0, 0);
+}
 /* the loop's status: "on PLACE FONT", then " shutdown WHAT" while the switch is on (sdin's answer) */
 static void odsay(const char *place, const char *font, const char *sdwhat) {
     char b[80]; int k = scat(b, scat(b, 0, "on "), place); k = scat(b, scat(b, k, " "), font);
@@ -349,6 +371,7 @@ int osdrun(u32 secs_, int loop) {
     /* the shutdown screen (see there), while its switch is on; the clock and toasts only while osd is */
     int osdon = (sw & SW_OSD) != 0, sdst = 0;      /* sdst: 0 waiting, 1 showing (Sony held), 2 showing (let go) */
     u32 sdt = 0, sdt0 = 0, sdnext = 0;               /* sdnext: when the next frame is due (usnow) */
+    int sdapp = 0; u32 sdlay = 0;                    /* an app is stopped (sdpause); the layers as last logged */
     const char *sds = sw & SW_SHUTDOWN ? sdin(pids[0]) : 0;
     if (sd.fd >= 0 && sd.gif) sd.thr = sdspawn();      /* (without it, this loop decodes itself: slower) */
     if (loop) odsay("none", fname, sds);
@@ -365,6 +388,10 @@ int osdrun(u32 secs_, int loop) {
                     sdrw(sd.base + SD_DATA + 4, &one, 4, 1);
                     int j = *reg == buf[1];
                     sdlogf = sc(SYS_OPEN, (long)SDLOG, 01 | 0100 | 01000, 0644, 0, 0);   /* (anew each switch-off) */
+                    int fp[4], fn = sdpause(fp, 4);   /* the Android app in front: its frames would flip the picture away */
+                    sdapp = fn > 0;
+                    if (fn) sdlogpaused(fp, fn, usnow() - t0 - now);
+                    if (fn) j = *reg == buf[1];       /* (a last frame of it may have come through) */
                     u32 ta = usnow();
                     sdsnapshot(o[j], j);
                     if (sd.thr) {                      /* frame 0 from the thread (decoded long before; else wait) */
@@ -401,17 +428,26 @@ int osdrun(u32 secs_, int loop) {
                         u32 d = sdf.ms[fi] * 1000;
                         sdnext = tn - sdnext > d ? tn + d : sdnext + d;   /* more than a frame late: on from when it was shown */
                     }
-                    else for (int k = 0; k < 2; k++) if ((sdst == 2 || k == j) && sddamaged(o[k])) sdpaint(o[k], k);
+                    else for (int k = 0; k < 2; k++) if ((sdst == 2 || k == j) && sddamaged(o[k], sdapp)) {
+                        u32 ta = usnow();
+                        sdpaint(o[k], k);
+                        if (sdapp && sdst == 2) sdlogfix(now - sdt0, k == j, (*reg == buf[1]) == k, usnow() - ta);
+                    }
                     if (sdst == 1 && (!w[0] || now - sdt >= swms * 1000u)) {
                         sdpaint(o[!j], !j);               /* the other buffer too, before Sony draws and flips */
                         sdrw(sd.base + SD_DATA + 4, &two, 4, 1); sdst = 2; sdt = now;
+                        sdlay = *layers; sdloglayers(now - sdt0, sdlay, ", Sony goes on");
+                        sdresume();                       /* now: Sony's switch-off waits for the app */
                     }
                     else if (sdst == 2 && (!(*layers & 3) || now - sdt > 1500000u)) {
+                        u32 l = *layers;
+                        sdloglayers(now - sdt0, l, l & 3 ? ", still on: picture away" : ", off: picture away");
                         sdclear(o[0]); sdclear(o[1]);
                         clk.on = tbox.on = 0; place = 0; tplace = 0; sdst = 0;
                         if (sdlogf >= 0) { sc(SYS_CLOSE, sdlogf, 0, 0, 0, 0); sdlogf = -1; }
                         if (sd.thr) { sd.gen++; sdpoke(); }          /* the thread: frame 0 again, for the next time */
                     }
+                    else if (sdst == 2 && *layers != sdlay) { sdlay = *layers; sdloglayers(now - sdt0, sdlay, ""); }
                 }
             }
         }
@@ -447,6 +483,9 @@ int osdrun(u32 secs_, int loop) {
             if (tplace) { tmake(fbig, tq[tcur].text, tcx[tplace], tl[tplace], tr[tplace], ty[tplace]); bplace(o, &tbox); tfresh = 1; }
         }
         if (!place) {                                     /* no clock: only a change of screen (or a switch-off) to notice */
+            /* the app goes on and draws a few more frames until the display is off: no sleep then (10 ms at least),
+             * its frame in the hidden buffer has to be painted over before the flip */
+            if (sdst == 2 && sdapp) { sc(158 /* sched_yield */, 0, 0, 0, 0, 0); continue; }
             long ts[2] = {0, sdst ? 5000000 : 30000000};
             sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0);
             continue;
@@ -511,6 +550,7 @@ int osdrun(u32 secs_, int loop) {
         sdclear(o[0]); sdclear(o[1]);
         if (sdst == 1) sdrw(sd.base + SD_DATA + 4, &two, 4, 1);
     }
+    sdresume();
     sdstop();                                         /* (before this thread ends: the process would stay) */
     sdout();
     for (int j = 0; j < 2; j++) sc(SYS_MUNMAP, (long)o[j], OSDLEN, 0, 0, 0);

@@ -177,10 +177,11 @@ void cpb(volatile u32 *d, const volatile u32 *s, u32 n) {    /* n: a multiple of
         : "+r"(d), "+r"(s), "+r"(n) : : "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "memory", "cc");
 }
 /* Sony painted over it? ~64 words, in rows 160..319 only: our clock and toasts are above and below (taking them
- * for Sony's made the two repaint each other in turn: the clock flickered) */
-int sddamaged(const volatile u16 *ob) {
+ * for Sony's made the two repaint each other in turn: the clock flickered). WHOLE: every row's band, for an Android app
+ * (no clock or toast of ours over those), which may draw only a part, and may still be drawing while we paint */
+int sddamaged(const volatile u16 *ob, int whole) {
     const volatile u32 *o = (const volatile u32 *)ob;
-    for (u32 i = 160 * OSDW / 2; i < 320 * OSDW / 2; i += 797) if (o[i] != sdf.comp[i]) return 1;
+    for (u32 i = whole ? 0 : 160 * OSDW / 2, e = (whole ? OSDH : 320) * OSDW / 2; i < e; i += 797) if (o[i] != sdf.comp[i]) return 1;
     return 0;
 }
 static const u32 sdzero[OSDW / 2];
@@ -259,4 +260,81 @@ void sdstop(void) {
     sdqquit = 1; sdpoke();
     for (int i = 0; i < 200 && !sdqgone; i++) { long ts[2] = {0, 5000000}; sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0); }
     sd.thr = 0;
+}
+
+/* ---- the Android app in front, stopped while the picture is up ----
+ * The cave holds only Sony's switch-off, not its window server: that goes on taking Android's frames, and each one
+ * flips the OSD to the buffer without the picture (the hardware monitor: 8 a second all through the hold, the picture
+ * flickered; live view and an app that doesn't redraw: none; --reg-log, 2026-12-25). So the app in front (one of
+ * Android's app uids with oom_adj 0; an app behind Sony's own screens has a higher one) gets SIGSTOP when the hold
+ * begins and SIGCONT when it ends: Sony's switch-off waits for the app (stopped, the display was still on 5 s later;
+ * going again, off in ~0.3 s). Its few frames in between are painted over (osd.c). SurfaceFlinger isn't stopped: it shares a lock with
+ * Sony's window server.
+ * The app must never stay stopped, and it can be ours, which is what restarts this loop: so a guard, a process of its
+ * own, holds the other end of a pipe and sends the SIGCONT when this process is gone, however that came (or after
+ * SDGUARDMS). No guard, no stop: a flicker is better than a frozen app. */
+#define SYS_FORK 2
+#define SYS_PIPE 42
+#define SYS_WAIT4 114
+#define SYS_POLL 168
+#define SYS_STAT64 195
+#define SDPAUSED 4
+#define SDGUARDMS 70000                           /* (the longest shutdown there is: 60 s) */
+#define APPUID 10000u                             /* Android's first app uid; below: the system's */
+static int sdpid[SDPAUSED], sdnpid, sdgfd = -1, sdgpid;
+/* the apps in front into PID (at most MAX): how many */
+static int sdfront(int *pid, int max) {
+    static int all[MAXPIDS];
+    int n = numdir("/proc", all, MAXPIDS), k = 0;
+    for (int i = 0; i < n && k < max; i++) {
+        char path[40], b[8];
+        u32 st[26];                               /* struct stat64: 104 bytes, st_uid at 24 */
+        procpath(path, all[i], "");
+        if (sc(SYS_STAT64, (long)path, (long)st, 0, 0, 0) != 0 || st[6] < APPUID) continue;
+        procpath(path, all[i], "oom_adj");
+        int f = sc(SYS_OPEN, (long)path, 0, 0, 0, 0);
+        if (f < 0) continue;
+        int r = sc(SYS_READ, f, (long)b, sizeof b, 0, 0);
+        sc(SYS_CLOSE, f, 0, 0, 0, 0);
+        if (r >= 1 && b[0] == '0') pid[k++] = all[i];
+    }
+    return k;
+}
+static void sdcont(const int *pid, int n) { for (int i = 0; i < n; i++) sc(SYS_KILL, pid[i], 18 /* SIGCONT */, 0, 0, 0); }
+/* the guard for PID[N]: 1 it's there (it goes when sdresume closes the pipe, or this process ends) */
+int sdguard(const int *pid, int n) {
+    int p[2];
+    if (sc(SYS_PIPE, (long)p, 0, 0, 0, 0) != 0) return 0;
+    long g = sc(SYS_FORK, 0, 0, 0, 0, 0);
+    if (g == 0) {
+        struct { int fd; short events, revents; } w = {p[0], 1 /* POLLIN; POLLHUP comes anyway */, 0};
+        sc(SYS_CLOSE, p[1], 0, 0, 0, 0);
+        sc(SYS_POLL, (long)&w, 1, SDGUARDMS, 0, 0);
+        sdcont(pid, n);
+        for (;;) sc(SYS_EXIT, 0, 0, 0, 0, 0);
+    }
+    sc(SYS_CLOSE, p[0], 0, 0, 0, 0);
+    if (g < 0) { sc(SYS_CLOSE, p[1], 0, 0, 0, 0); return 0; }
+    sdgfd = p[1]; sdgpid = (int)g;
+    return 1;
+}
+/* stops the apps in front, their pids into PID (at most MAX): how many */
+int sdpause(int *pid, int max) {
+    sdresume();
+    int n = sdfront(sdpid, max < SDPAUSED ? max : SDPAUSED);
+    if (!n) return 0;
+#ifdef A7TEST
+    if (sh_threads())                             /* (nor a second process there) */
+#endif
+    if (!sdguard(sdpid, n)) return 0;
+    sdnpid = n;
+    for (int i = 0; i < n; i++) { sc(SYS_KILL, sdpid[i], 19 /* SIGSTOP */, 0, 0, 0); pid[i] = sdpid[i]; }
+    return n;
+}
+void sdresume(void) {
+    sdcont(sdpid, sdnpid);
+    sdnpid = 0;
+    if (sdgfd < 0) return;
+    sc(SYS_CLOSE, sdgfd, 0, 0, 0, 0); sdgfd = -1;
+    sc(SYS_WAIT4, sdgpid, 0, 0, 0, 0);
 }

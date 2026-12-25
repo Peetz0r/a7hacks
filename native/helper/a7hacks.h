@@ -409,13 +409,16 @@ void sdclearmap(void);
 void sdcompose(void);
 void cpw(volatile u32 *d, const volatile u32 *s, u32 n);
 void cpb(volatile u32 *d, const volatile u32 *s, u32 n);
-int sddamaged(const volatile u16 *ob);
+int sddamaged(const volatile u16 *ob, int whole);
 void sdclear(volatile u16 *ob);
 void sdpoke(void);
 int sdspawn(void);
 int sdready(void);
 void sdtaken(void);
 void sdstop(void);
+int sdguard(const int *pid, int n);
+int sdpause(int *pid, int max);
+void sdresume(void);
 
 /* ---- osd.c ---- */
 #define CKW 112

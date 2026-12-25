@@ -141,6 +141,8 @@ def sdpicture(kind):
 
 SDPIC = "/android/mnt/wv_cache/a7hacks-shutdown.bin"
 SDOFF = "lvflip\npoke 3 {ui} 0700000000000000\n"      # at 3 s: OFF_BY_KEY (7), not answered yet (0)
+APPS = {"/proc/%d/oom_adj" % p: "%d\n" % adj for p, adj in ((30001, 0), (30002, 7), (30003, 0))}
+APPS.update({"/test/uid-%d" % p: "%d\n" % u for p, u in ((30001, 10013), (30002, 10012), (30003, 1000))})
 
 
 def uidata(root):
@@ -285,6 +287,11 @@ CASES = [
                                       SDPIC: lambda: sdpicture("gif")}, 5),
     ("shutdown-gif640", ["--osd-loop"], {"/android/dev/a7hacks.on": "shutdown=2.5\n", "shim": SDOFF,
                                          SDPIC: lambda: sdpicture("gif640")}, 4),
+    # an Android app in front (oom_adj 0): stopped for the hold; not the one behind it, nor a system process
+    ("shutdown-app", ["--osd-loop"], dict({"/android/dev/a7hacks.on": "shutdown=2.5\n", "shim": SDOFF,
+                                           SDPIC: lambda: sdpicture("gif")}, **APPS), 12),
+    ("shutdown-app-stop", ["--osd-loop"], dict({"/android/dev/a7hacks.on": "shutdown=2.5\n", "shim": SDOFF,
+                                                SDPIC: lambda: sdpicture("gif")}, **APPS), 4),
     ("android-font-off", [["--android-font"], ["--android-font", "--off"]], {}, 30),
     ("pic-flash", ["--pic-flash"], {}, 120),
     ("fs-patcher", ["--fs-patcher"], {}, 60),

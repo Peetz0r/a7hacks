@@ -662,6 +662,24 @@ long sc(long n, long a, long b, long c, long d, long e) {
     case 79: {                                  /* settimeofday */
         sh_s("settimeofday "); sh_d(a ? ((const long *)a)[0] : -1); sh_s("\n"); return 0;
     }
+    case 195: {                                 /* stat64 of /proc/<pid>/: its owner from /test/uid-<pid>, if there */
+        long r = sc_real(195, a, b, 0, 0, 0);
+        int pid = sh_procpid((const char *)a, "/");
+        if (r == 0 && pid >= 0) {
+            char path[32], t[12] = {0}; const char *q = "/test/uid-"; int k = 0;
+            while (*q) path[k++] = *q++;
+            for (const char *s = (const char *)a + 6; *s >= '0' && *s <= '9'; ) path[k++] = *s++;
+            path[k] = 0;
+            int f = sc_real(5, (long)path, SH_O_RDONLY, 0, 0, 0);
+            if (f >= 0) {
+                unsigned u = 0;
+                sc_real(3, f, (long)t, sizeof t - 1, 0, 0); sc_real(6, f, 0, 0, 0, 0);
+                for (const char *s = t; *s >= '0' && *s <= '9'; s++) u = u * 10 + (unsigned)(*s - '0');
+                ((unsigned *)b)[6] = u;
+            }
+        }
+        return r;
+    }
     case 37:                                    /* kill: only ever ourselves; the others are logged */
         if (a == sh_pid || a == 0) break;
         sh_s("kill "); sh_d(a); sh_s(" "); sh_d(b); sh_s("\n");

@@ -58,7 +58,7 @@ public class SettingsActivity extends Activity {
     private static final int[] NOW = {Switches.TIME24, Switches.LENS, Switches.DISP, Switches.OSD, Switches.SHUTDOWN,
         Switches.FS, Switches.NFC};
     private static final String[] NOW_LABELS = {"24-hour clock", "Vintage lens improvements",
-        "Histogram on Level display", "On Screen Display enhancements", "Shutdown screen (SHUTDOWN.PNG)",
+        "Histogram on Level display", "On Screen Display enhancements", "Shutdown screen (SHUTDOWN.GIF or .PNG)",
         "Filesystem driver fixes", "Custom NFC tag, http(s):// or tel: or mailto:"};
     /** the shutdown screen's slider: 0.5 .. 10 s in quarters (A7HACKS.INI may say more, up to 60 s) */
     private static final int SHUTDOWN_STEP = 250, SHUTDOWN_SLIDER_MAX = 10000;

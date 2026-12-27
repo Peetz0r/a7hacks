@@ -205,17 +205,27 @@ static int loop(void) {
         }
         if (mono() < holdoff) status("waiting suspend");          /* first: nothing slow while a suspend comes */
         else if (!lockok) { down(); status("error wlanlock"); }
-        else if (sony) { if (st.on) tend(); else if (!leftovers()) status("waiting sony"); }  /* Sony uses ours: leave it be */
+        else if (sony) {                             /* Sony uses ours: leave it be; not connected: step aside */
+            if (st.on && !st.assoc && sonywifi(1, 0)) stepaside();
+            if (st.aside) status("waiting sony");
+            else if (st.on) tend();
+            else if (!leftovers()) status("waiting sony");
+        }
         else if (!cfg.nkeys) { down(); status("nokeys"); }
         else if (air != 0) { down(); status(air < 0 ? "waiting airplane (unknown)" : "waiting airplane"); }
         else if (!st.on) { if (!st.failat) status("starting"); if (!up()) tend(); }
-        else tend();
+        else { stepback(); tend(); }
         for (int i = 0; i < 13 && !quit; i++) {        /* ~2 s, the power-off warnings every 150 ms */
             if (test) { test = 0; suspenddown("test"); }
             if (susp || offsoon()) {
                 if (mono() >= holdoff) { suspenddown("suspend"); status("waiting suspend"); }
                 else holdoff = mono() + 10;       /* the same pulse, still: only the hold-off longer */
                 susp = 0;
+            }
+            /* not connected, or just now not any more: out of the way of Sony's menu at once, before it connects */
+            if (st.on && !st.half && !st.aside && st.evfd >= 0) {
+                wpaevents();
+                if (!st.assoc && sonywifi(1, 0)) stepaside();
             }
             msleep(150);
         }

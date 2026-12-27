@@ -163,3 +163,30 @@ void wpaevents(void) {
         }
     }
 }
+/* Sony's Wi-Fi menu open while we aren't connected: our wpa_supplicant and DHCP client stop until it is done.
+ * Sony's wpa_supplicant runs on the same interface, and each sees every connection on it: ours disconnects one to a
+ * network it doesn't know ("No network configuration found for the current AP"), so a new network could never be
+ * added while we ran (seen 2026-12-27: Sony's DHCP got no answer, "verify the IP address"). SIGKILL: a polite end
+ * would take the interface down under Sony's. Addresses and routes stay as they are: they may be Sony's by now. */
+void stepaside(void) {
+    if (st.aside) return;
+    st.aside = 1;
+    wpaclose();
+    if (st.wpa > 0) { kill(-st.wpa, SIGKILL); waitpid(st.wpa, 0, 0); st.wpa = 0; }
+    if (st.pumpc > 0) { kill(st.pumpc, SIGKILL); waitpid(st.pumpc, 0, 0); }
+    if (st.pumpd > 0) kill(st.pumpd, SIGKILL);
+    st.pumpc = st.pumpd = 0;
+    st.link = 0;
+    unlink(WORK "/ctrl/" IFACE);
+    if (logfd >= 0) dprintf(logfd, "a7ssh: Sony's Wi-Fi menu: our wpa_supplicant stepped aside\n");
+}
+/* Sony's done and left our Wi-Fi up (mostly it takes it down, see gone): on again (tend starts wpa_supplicant),
+ * with the networks as they are saved now */
+void stepback(void) {
+    if (!st.aside) return;
+    st.aside = 0;
+    st.pumpat = 0;
+    st.link = 1;                   /* no carrier: tend sees the link drop and clears what Sony left (netforget) */
+    wpaconf();
+    if (logfd >= 0) dprintf(logfd, "a7ssh: Sony's Wi-Fi menu done: our wpa_supplicant again\n");
+}

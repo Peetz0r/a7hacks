@@ -142,6 +142,8 @@ void v6restart(void);
 void linkdown(void);
 void resync(void);
 void wpaevents(void);
+void stepaside(void);
+void stepback(void);
 
 /* ---- updown.c ---- */
 extern int susp;
@@ -152,7 +154,7 @@ struct state {
     pid_t wpa, sshd, mdns, pumpd, pumpc, ntp;
     char oldhost[65], host[64], hotplug[256];
     time_t pumpat, sshdat, mdnsat, failat, ntpat;
-    int ps, half, ntptries, ntpdone, conn, link, rs, assoc, evfd;
+    int ps, half, ntptries, ntpdone, conn, link, rs, assoc, evfd, aside;
     pid_t evpid;
     char ssid[64];
     double addrat, linkat;

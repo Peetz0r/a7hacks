@@ -87,6 +87,7 @@ void battery(int want) {
 /* FAST: a suspend is coming (some 0.5 s left): no polite stops, no waits (150 ms for the lock at most) */
 void down2(int fast) {
     apo(0);
+    st.aside = 0;
     if (!st.on) return;
     if (st.conn) { st.conn = 0; if (!fast) toast("WiFi off"); }    /* fast: the camera is about to sleep anyway */
     st.addrat = 0; st.assoc = 0; st.ssid[0] = 0;
@@ -206,6 +207,7 @@ int leftovers(void) {
 }
 void forget(void) {
     wpaclose();
+    st.aside = 0;
     st.assoc = st.conn = 0; st.ssid[0] = 0;
     if (st.pumpc > 0) { kill(st.pumpc, SIGTERM); waitpid(st.pumpc, 0, 0); }
     if (st.pumpd > 0) kill(st.pumpd, SIGTERM);

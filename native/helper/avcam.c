@@ -84,6 +84,21 @@ u32 steadyshot(void) {
     return v < 10000 ? v : 0;
 }
 
+/* The camera empties the lens block when it wakes up (libObj's SeqSetExifInfo: state 0, name "----", focal length 0),
+ * and the app looks only every 10 s: put back what was in it. A block switched off by the app keeps its name and
+ * numbers, so that one stays off. Only for the loop: checksigs passed. */
+static void keepblock(void) {
+    static u8 good[BLEN];                            /* the block as last seen switched on; state 0: none */
+    u8 b[BLEN];
+    if (pread_(BLOCK, b, BLEN) < 0 || !sane(b)) return;
+    if (rd32(b)) { for (int i = 0; i < BLEN; i++) good[i] = b[i]; return; }
+    static const u8 none[] = {'-', '-', '-', '-', 0};
+    if (!same(b + NAME, none, 5) || rd32(b + NUMS)) { wr32(good, 0); return; }
+    if (!rd32(good)) return;
+    /* contents first, then switch it on */
+    if (pwrite_(BLOCK + 4, good + 4, BLEN - 4) >= 0) pwrite_(BLOCK, good, 4);
+}
+
 /* keep: run forever (--exposure-patcher); 0: put the camera's own back and end (--exposure-restore), as the
  * patcher does with the manuallens switch off */
 int exposure(int keep) {
@@ -129,6 +144,7 @@ int exposure(int keep) {
         for (int i = 0; ; i++) { if (st[i] != last[i]) { changed = 1; break; } if (!st[i]) break; }
         if (changed) { exstatus(st); for (int i = 0; i <= k; i++) last[i] = st[i]; }
         if (off) { out(st); return 0; }
+        keepblock();
         long ts[2] = {0, 250000000};
         sc(SYS_NANOSLEEP, (long)ts, 0, 0, 0, 0);
     }

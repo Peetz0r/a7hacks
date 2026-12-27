@@ -9,7 +9,7 @@
  *    its file's bytes, or zeros, in a page of its own from FAULTS on, and the fake pagemap says so from then on),
  *    mlock, mincore (all present), drop_caches;
  *  - "poke SECS PID VA HEXBYTES" lines: those bytes into the process's memory when the fake clock reaches SECS
- *    (a switch-off: the shutdown screen's cave in Sony's UI asking for the picture);
+ *    (a switch-off: the shutdown screen's cave in Sony's UI asking for the picture); PID 0: VA is a physical address;
  *  - no second thread (sh_threads, which the shutdown screen's decoder asks first): one fake clock, one log, and
  *    a test that comes out the same each time (the loop then decodes the frames itself);
  *  - time: a fake clock that only moves when the helper looks at it (100 us) or sleeps (no real sleeping), and a
@@ -499,7 +499,8 @@ static void sh_tick(unsigned long s, unsigned long ns) {
         if (!sh_poked[k] && sh_sec >= sh_pokeat[k]) {
             sh_poked[k] = 1;
             sh_s("poke "); sh_d(sh_pokepid[k]); sh_s(" "); sh_x(sh_pokeva[k], 8); sh_s("\n");
-            sh_pmem(sh_pokepid[k], sh_pokeva[k], sh_pokeb[k], sh_poken[k], 1);
+            if (!sh_pokepid[k]) sh_pwrite(sh_mem, sh_pokeb[k], sh_poken[k], sh_pokeva[k]);
+            else sh_pmem(sh_pokepid[k], sh_pokeva[k], sh_pokeb[k], sh_poken[k], 1);
         }
     if (sh_lvflip) {                            /* the live view: a new frame every 33 ms */
         unsigned ms = (unsigned)sh_sec * 1000u + (unsigned)sh_ns / 1000000u;

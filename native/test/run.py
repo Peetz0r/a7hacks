@@ -242,6 +242,18 @@ def avthread(root):
     die("no liro-kliro_1 in the capture")
 
 
+def lensblock(at, state, name=None, nums=()):
+    """the manual lens block (avcam.c's BLOCK) changed at AT s: its state word, or all of it (name, six numbers)"""
+    poke = lambda off, b: "poke %d 0 %x %s\n" % (at, 0x83f22c10 + off, b.hex())
+    s = ""
+    if name:
+        b = struct.pack("<6I", *nums)
+        s = poke(4, name.encode() + b"\0") + poke(0x48, b[:16]) + poke(0x58, b[16:])
+    return s + poke(0, struct.pack("<I", state))
+LENS_ON = lensblock(2, 1, "Test 135mm", (135, 1, 0, 10, 297, 100))
+LENS_EMPTIED = lambda at: lensblock(at, 0, "----", (0, 1, 0, 1, 0, 1))        # as the camera does when it wakes up
+
+
 # the cases that take long (all the pictures, 15-40 s each): started first when runs go side by side (-j)
 LASTMODE = "/android/data/data/com.sony.scalar.dlsys.scalaralauncher/files/last_mode"
 SLOW = {"font-half", "font-fontonly", "font-accentonly", "font-then-restore"}
@@ -256,6 +268,9 @@ CASES = [
     ("exposure", ["--exposure-patcher"], {"/android/dev/a7hacks.ss": SS50}, 20),
     ("exposure-nofl", ["--exposure-patcher"], {}, 20),
     ("exposure-restore", ["--exposure-restore"], {}, 10),
+    # the lens block emptied by the camera twice: put back; switched off by the app, then emptied: stays off
+    ("exposure-emptied", ["--exposure-patcher"], {"/android/dev/a7hacks.ss": SS50, "shim": LENS_ON + LENS_EMPTIED(5) + LENS_EMPTIED(8)}, 12),
+    ("exposure-lensoff", ["--exposure-patcher"], {"/android/dev/a7hacks.ss": SS50, "shim": LENS_ON + lensblock(5, 0) + LENS_EMPTIED(8)}, 12),
     ("label-find", ["--label-find"], {}, 30),
     ("label-find-all", ["--label-find", "--all"], {}, 30),
     ("label-patcher", ["--label-patcher"], {}, 120),

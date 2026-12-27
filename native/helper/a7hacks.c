@@ -24,6 +24,7 @@
  * lenses always use their own focal length. Enabling writes the mailbox before the call site, disabling
  * restores the call site before the mailbox. Status lines (on N | lens | off | badsig | badsite | error ...) go
  * to /android/dev/a7hacks.ex when they change.
+ * The same loop puts the manual lens block back when the camera has emptied it (keepblock, avcam.c).
  *
  * Menu labels (--label-patcher): the English menu item for the SteadyShot focal length reads "SteadyS. Focal
  * Len.", and the peaking colour menu's third choice "Yellow" (its colour is ours: see codepatch.c, peaking). The

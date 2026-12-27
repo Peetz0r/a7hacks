@@ -1,11 +1,10 @@
 # α7 hacks
 
-This is an app for my camera that makes it better (and adds some silly customisations).
+This is an app for my camera that makes it better (and adds some silly customisations). **It doesn't replace the firmware** of the camera, unlike most other firmware mods for these cameras.
 
-**Disclaimer: Although I do my best to make this app and its patches as safe as possible, I cannot guarantee that it will never brick a camera. Proceed on your own risk!** It has already [bricked mine](https://github.com/Peetz0r/sony-cxd90014-swd-recovery/blob/main/docs/a7ii-bootloop.md) once.
+**[User Manual](UserManual.md) | [License (AGPL-3)](../License.md)**
 
 ## Introduction
-
 My camera is a Sony α7 II, a full-frame mirrorless camera from 2014. It probably doesn't work on any other model or even firmware versions (I run 4.01) without modifications.
 
 I got this camera used for relatively cheap, and I use it mostly with even cheaper vintage manual lenses. These contain no electronics. While they work very well, they leave the camera in a slightly degraded state. Occasionally I use newer lenses but on a dumb adapter, so that's effectively the same.
@@ -49,7 +48,6 @@ Warning: these are silly, but they can be disabled
 * Repurpose the NFC tag with your own URL (website, email, phone number, etc)
 
 ## Screenshots
-
 <p>
 <img src="menu.png" alt="The camera setting menu" width="49%"> <img src="app.png" alt="The app" width="49%">
 <img src="lcd.png" alt="LCD live view" width="49%"> <img src="evf.png" alt="EVF live view" width="49%">
@@ -60,59 +58,24 @@ Warning: these are silly, but they can be disabled
 3. The view on the LCD with the level and histogram tool
 4. The view on the EVF with all the settings and icons
 
-## Configuration
-Most options can be controlled with the Settings panel in the app. But for full control and especially adding lenses, you can do that on a PC with any text editor.
-
-Create a file `A7hacks.ini` with the following contents on the SD card root:
-```
-[config]
-font = off                        # Univers → Comic Relief. For different fonts, see Generate.md
-accentcolor = off                 # Any hue shift you'd like, or 'off'
-time24 = on                       # 24h time notation regardless of selected date notation
-manuallens = on                   # Features that make vintage/adapted lenses more usable
-displevel = on                    # DISP mode Level also shows Histogram
-peaking = accent                  # Custom Focus Peaking color in RRGGBB, or 'accent' to copy the accent color, or 'off'
-filesystem = on                   # File names are case insensitive and preserving, file times are timezone aware
-timezone = Europe/Amsterdam       # Automatically toggle DST for your timezone, in the form of 'Europe/Amsterdam'
-nfc = https://example.com/        # Any URL you'd like the NFC tag to show. Could be any scheme including mailto: and tel:
-
-[135]                             # Focal length of the lens, this has to be a value available in the menu
-model = Yashica ML 135mm f/2.8    # Name of the lens as it should appear in the EXIF field LensModel
-aperture = 2.8                    # Widest aperture of the lens, appears in the EXIF field MaxApertureValue
-
-[ssh]
-enabled = off                       # SSH/SFTP server over Wi-Fi, while airplane mode is off
-sftp = ro                           # off, ro (nothing written) or rw
-shell = off                         # root shell: off, ro (card and flash read-only) or rw
-#key = ssh-ed25519 AAAA... you@pc   # a public key allowed in as root, one line per key
-
-```
-
-All settings are optional, the `[config]` settings default to the values in the example above. Values cannot contain `#` anywhere.
-
-## Installation
-
-You'll need tools from the [PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE/) project to install this app. See the [Usage chapter in their readme](https://github.com/ma1co/Sony-PMCA-RE#usage).
-
 ## In case of emergency
 It shouldn't happen, but if the camera ever freezes or keeps rebooting, you can try this.
 
 1. Turn off the camera with the power switch.
 2. Remove the battery, SD card, and any USB cable.
-3. Turn on the camera without SD card. The patcher should not run.
+3. Turn on the camera without any SD card. The patcher should not run.
 4. Optionally remove the app using `Menu -> Application List -> Application Management`.
 
-The app doesn't change any system files and only runs in-memory patches. So, acold boot should always restore the camera to stock. However, the app autostarts and then quickly starts patching again. If any patch leads to a crash, then that behaviour could effectively result in a reboot loop.
+The app doesn't change any system files and only runs in-memory patches. So, a cold boot should always restore the camera to stock. However, the app autostarts and then quickly starts patching again. If any patch leads to a crash, then that behaviour could effectively result in a reboot loop.
 
 So for safety, the app checks the precense of the SD card first, and refuses to run if it isn't. So ejecting the card and rebooting works as an emergency stop button.
 
 However, the power switch doesn't reboot the camera. It only suspends or wakes it. So you'll have to **pull the battery to actually reboot the camera.** And it can remain suspended when powered from USB, so unplug that too.
 
 ## Some background
-
 The firmware of this camera is an embedded Linux 3.0.27 from 2014. It has published firmware updates until 2019, but all the components still date to around 2014. It comes with an Android 4.1.2 subsystem that allows users to install apps (made by Sony) to add some (mostly gimmicky) features. These are not that great.
 
-Some of them end up re-creating the entire (native) camera UI as an android app, so you end up with a sliugtly worse (and notably slower) version with some missing features and added clunkyness. There is even an app that implented the EXIF writing for vintage lenses, but only when using the worse camera. I never used it beyond a single test.
+Some of them end up re-creating the entire (native) camera UI as an android app, so you end up with a sliugtly worse (and notably slower) version with some missing features and added clunkyness. There is even an app that implemented the EXIF writing for vintage lenses, but only when using the worse camera. I never used it beyond a single test.
 
 Sony named it PlayMemories, and they [shut it down in 2024](https://www.sony.com/electronics/support/articles/00289030).
 
@@ -143,9 +106,12 @@ There is a glue layer between that driver and the rest of the system which adds 
 	* Comic Relief is [Copyright 2013 The Comic Relief Project Authors](https://github.com/loudifier/Comic-Relief)
 	* Fira Mono is Copyright (c) 2012-2015, The Mozilla Foundation and Telefonica S.A.
 
-## Full disclosure
+## Disclaimer
+Although I do my best to make this app and its patches as safe as possible, I cannot guarantee that it will never brick a camera. Proceed on your own risk!** It has already [bricked mine](https://github.com/Peetz0r/sony-cxd90014-swd-recovery/blob/main/docs/a7ii-bootloop.md) once.
 
-This project was made with extensive help of an LLM. I don't like it, but I would not have been able to do all the reverse engineering and memory patching without any external help. This Readme is 100% human written.
+
+## Full disclosure
+This project was made with extensive help of an LLM. I don't like it, but I would not have been able to do all the reverse engineering and memory patching trickery without any external help. This Readme is 100% human written, any user-facing text that isn't is clearly indicated.
 
 I don't name them here because they don't need any more free advertising. Their company is not friend shaped. But I also don't want to hide anything and lie about what I did. That wouldn't work anyway.
 

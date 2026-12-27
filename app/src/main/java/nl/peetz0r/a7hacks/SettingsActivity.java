@@ -48,7 +48,7 @@ import java.util.TreeMap;
  * timezone as two lists (area, then place). Apply writes
  * them into A7HACKS.INI (IniFile: only the values in [config] change, comments and lenses stay) and restarts the loops
  * (StartService.restart), which reads it again. The file is written by root (the camera's SD card layer, under the
- * name it already has), the only file on the card the app writes.
+ * name it already has); besides it the app only writes to photos, their lens (LensFixActivity).
  */
 public class SettingsActivity extends Activity {
     private static final String OTHER = "Other";

@@ -137,6 +137,11 @@ public class MainActivity extends Activity {
             public void onClick(View v) { startActivity(new Intent(MainActivity.this, SettingsActivity.class)); }
         });
         bottom.addView(settings);
+        View fix = iconButton(android.R.drawable.ic_menu_edit, "Correct lens");      // of photos already taken
+        fix.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { startActivity(new Intent(MainActivity.this, LensFixActivity.class)); }
+        });
+        bottom.addView(fix, bottom.getChildCount() - 1);        // left of the settings
         View monitor = iconButton(R.drawable.ic_menu_monitor, "Hardware monitor");   // our own thermometer, in Holo's style
         monitor.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { startActivity(new Intent(MainActivity.this, HwMonitor.class)); }

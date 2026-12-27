@@ -275,6 +275,14 @@ public class Starter {
         return readLine(FS_STATUS);
     }
 
+    /** What the card's file times count from as we see them, in minutes east of UTC: the file system loop's "z+60"; without
+     *  its patch 0 (Sony's card layer takes them for UTC). */
+    static int cardOffset() {
+        String s = fsStatus();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(" z([+-])(\\d+)( |$)").matcher(s != null ? s : "");
+        return !m.find() ? 0 : Integer.parseInt(m.group(2)) * (m.group(1).equals("-") ? -1 : 1);
+    }
+
     /** The camera finds the SD card's file names in any case (the file system loop's "l"). */
     static boolean caseBlind() {
         String s = fsStatus();

@@ -23,7 +23,7 @@ public class Navigation {
      *  as key 0 with these scan codes (ScalarInput's ISV_DIAL_1/2/3, ISV_KEY_CUSTOM1; seen with getevent 2026-12-16).
      *  Each click of a wheel is a down and an up. */
     static final int WHEEL1_CW = 525, WHEEL1_CCW = 526, WHEEL2_CW = 528, WHEEL2_CCW = 529, WHEEL3_CW = 635,
-        WHEEL3_CCW = 634, C1 = 622;
+        WHEEL3_CCW = 634, C1 = 622, C3 = 588;      // C3: ISV_KEY_CUSTOM (getevent 2026-12-27; not _CUSTOM3)
 
     /** which wheel a scan code is (1, 2, 3), and which way: +1 clockwise, -1 the other; 0 for any other key */
     static int wheel(int scan) {

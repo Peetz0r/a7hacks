@@ -49,8 +49,9 @@ Warning: these are silly, but they can be disabled
 
 ## Screenshots
 <p>
-<img src="menu.png" alt="The camera setting menu" width="49%"> <img src="app.png" alt="The app" width="49%">
-<img src="lcd.png" alt="LCD live view" width="49%"> <img src="evf.png" alt="EVF live view" width="49%">
+<img src="img/menu_app_list.png" alt="The app list item in the camera setting menu" width="49%"> <img src="img/app_main.png" alt="The app's main screen" width="49%">
+<img src="img/lcd.png" alt="Live view on the LCD with level and histogram tools in the same view" width="49%"> <img src="img/evf.png" alt="EVF live view" width="49%">
+<img src="img/app_hwmonitor.png" alt="Hardware Monitor" width="49%"> <img src="img/app_correct_lens.png" alt="Correct lens screen" width="49%">
 </p>
 
 1. The first page of the menu with patched font and color

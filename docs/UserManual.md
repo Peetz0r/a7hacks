@@ -1,3 +1,5 @@
+<img align="right" src="img/menu_app_list.png" width="32%">
+
 # α7 hacks - user manual
 
 ## Installation
@@ -5,12 +7,23 @@ You'll need tools from the [PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE/) pro
 
 After installation, you can find the app in the apps tab, "Application List", "α7 hacks". Start it once by hand, it should then start automatically in the background.
 
-## Features
+
+## Main screen
+<img align="right" src="img/app_main.png" width="32%">
+
+This shows a list of all configured lenses, with the currently selected one highlighted, and it shows a log.
+
+## [🔧] Settings
+The settings screen let's you enable and disable and configure the patches.
+
+Use `Wheel1` to quickly scroll trough the settings, and use `Wheel2` to quickly change dropdowns and sliders, and `C1` to jump to Save/Apply.
 
 ### 24-hour clock
 Normally, the camera decides if you want a 12- or 24-hour time notation based on your selected date notation. This option forces 24-hour notation.
 
 ### Vintage lens improvements
+<img align="right" src="img/app_settings.png" width="32%">
+
 This setting makes the camera work better with non-electronic lenses. It does many things.
 
 - Renames the "SteadyS. Focal Len." setting to "Manual Focal Length".
@@ -65,7 +78,7 @@ By default, this camera will only charge on USB while it is switched off. This s
 
 Be aware that not every USB port can supply more than 500 mA!
 
-## Configuration and lenses
+## [📃] Configuration and lenses
 Most options can be controlled with the Settings panel in the app. But for full control and especially adding lenses, you can do that on a PC with any text editor.
 
 Create a file `A7hacks.ini` with the following contents on the SD card root:
@@ -101,8 +114,20 @@ current_computer = 1400           # computer (USB mode as usual): off, 500, 900 
 
 All settings are optional, the `[config]` settings default to the values in the example above. Values cannot contain `#` anywhere.
 
+<img align="right" src="img/app_correct_lens.png" width="32%">
+
+## [✏️] Correct lens
+If you use the manual lens patches, and switch lenses often, you might occasionally forget to set the focal length for the new lens and then record the wrong lens info. So there is a correction tool in the app, to overwrite the lens info in recent photos with another lens from the ini file.
+
+Use `Wheel1` to scroll quickly, and `Wheel2` to scroll and mark at the same time, to quickly select a group. Use `C3 🔍` to view a photo full-screen.
+
+## [🌡️] Hardware Monitor
+<img align="right" src="img/app_hwmonitor.png" width="42%">
+
+This screen displays the uptime, some other stats and sensor values including temperatures.
+
 ## In case of emergency
-It shouldn't happen, but if the camera ever freezes or keeps rebooting, you can try this.
+It shouldn't happen, but if the camera ever freezes or keeps rebooting, you can try this:
 
 1. Turn off the camera with the power switch.
 2. Remove the battery, SD card, and any USB cable.
